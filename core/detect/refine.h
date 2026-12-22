@@ -80,6 +80,7 @@
 
 #include "core/characterise/catalogue.h"
 #include "core/characterise/characterise.h"
+#include "core/characterise/speech.h"
 #include "core/dsp/types.h"
 #include "core/identify/identify.h"
 
@@ -198,9 +199,37 @@ struct NodeState {
     bool confirmed = false;
 };
 
+// What the listening probes heard on an emitter, folded the way a node's
+// evidence is: old looks fade by kRetain, a look that heard speech supports
+// and one that did not counts against.
+//
+// ONE LOOK IS NOT ENOUGH, by arithmetic: a perfect one gives 0.67 and two give
+// 0.79, so kSpeechConfirmed needs two that agree. One look in thirty at a
+// piece of music hears speech in it, and two in a row is much rarer.
+//
+// A MISS COUNTS A THIRD OF A HIT, because a talker who stops for breath, or a
+// controller waiting for a reply, is a miss as often as music is.
+struct SpeechTally {
+    float support = 0.0F;
+    float against = 0.0F;
+    std::uint32_t looks = 0;
+
+    [[nodiscard]] double confidence() const;
+};
+
+inline constexpr double kSpeechConfirmed = 0.75;
+inline constexpr double kSpeechMissWeight = 0.3;
+
+void observe_speech(SpeechTally& tally, double confidence);
+
 struct Refinement {
     std::array<NodeState, kNodeCount> nodes{};
     std::uint32_t observations = 0;
+
+    // Kept here so it follows the emitter between tracks as the label does.
+    // Nothing in the tree reads it: whether a voice is on an AM carrier says
+    // nothing about its being AM.
+    SpeechTally speech;
 
     // The NAC the emitter's P25 census last read. A different NAC on the same
     // frequency is a different system, and the role evidence is cleared.
@@ -256,6 +285,18 @@ void observe(Refinement& refinement, const Reading& reading);
 // kMaxRefineObservations times.
 inline constexpr std::uint32_t kMaxRefineObservations = 12;
 [[nodiscard]] bool wants_refinement(const Refinement& refinement);
+
+// How to listen to what this refinement says the emitter is: None unless its
+// deepest confirmed node is AM, NFM, USB or LSB. Broadcast FM is left out, as
+// it is from transcription, and so is an FM channel confirmed as anything
+// digital, which has a deeper node.
+[[nodiscard]] characterise::SpeechDemod listenable(const Refinement& refinement);
+
+// Whether signal ID has read one of those four modes and not yet confirmed it:
+// nothing is confirmed, and the best supported node is one of them. What a
+// watch for speech asks about again, because a talker on FM reads at a half and
+// one such reading never reaches kPromote.
+[[nodiscard]] bool leans_to_voice(const Refinement& refinement);
 
 // The emitters this detector has seen, by frequency.
 struct EmitterMemory {

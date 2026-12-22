@@ -454,3 +454,78 @@ TEST_CASE("the P25 row's census tells a control channel from a voice channel",
     detect::refine::observe(voice_refinement, reading_of(on_voice));
     CHECK(label_of(voice_refinement).name == "P25 voice");
 }
+
+// REJECTS: a tally one look can confirm, one a single miss undoes, and one that
+// never lets go of a frequency the talking has left for good.
+TEST_CASE("two looks that agree confirm speech and one does not", "[detect][refine][speech]") {
+    using detect::refine::kSpeechConfirmed;
+    using detect::refine::observe_speech;
+    detect::refine::SpeechTally tally;
+    CHECK(tally.confidence() == 0.0);
+
+    observe_speech(tally, 1.0);
+    CHECK(tally.looks == 1);
+    CHECK(tally.confidence() > 0.0);
+    CHECK(tally.confidence() < kSpeechConfirmed);
+
+    observe_speech(tally, 0.95);
+    CHECK(tally.confidence() >= kSpeechConfirmed);
+
+    // The talker draws breath.
+    detect::refine::SpeechTally pause;
+    observe_speech(pause, 1.0);
+    observe_speech(pause, 0.0);
+    observe_speech(pause, 1.0);
+    observe_speech(pause, 1.0);
+    CHECK(pause.confidence() >= kSpeechConfirmed);
+
+    // Music from then on.
+    for (int i = 0; i < 12; ++i) {
+        observe_speech(tally, 0.02);
+    }
+    CHECK(tally.confidence() < kSpeechConfirmed);
+
+    // Music all along, with the one look in thirty that hears a voice in it.
+    detect::refine::SpeechTally music;
+    for (int i = 0; i < 60; ++i) {
+        observe_speech(music, i % 30 == 10 ? 0.9 : 0.05);
+        CHECK(music.confidence() < kSpeechConfirmed);
+    }
+}
+
+// REJECTS: listening where signal ID has not confirmed a voice mode, which
+// would be speech deciding by itself, and listening to digital voice.
+TEST_CASE("only a confirmed analogue voice mode is listened to", "[detect][refine][speech]") {
+    using characterise::SpeechDemod;
+    using detect::refine::listenable;
+    Refinement r;
+    CHECK(listenable(r) == SpeechDemod::None);
+
+    detect::refine::observe(r, family(ModulationFamily::AnalogueFm, 0.5, 11'000.0));
+    REQUIRE(r.deepest() == Node::Root);
+    CHECK(listenable(r) == SpeechDemod::None);
+
+    for (int i = 0; i < 4; ++i) {
+        detect::refine::observe(r, family(ModulationFamily::AnalogueFm, 0.9, 11'000.0));
+    }
+    REQUIRE(r.deepest() == Node::Nfm);
+    CHECK(listenable(r) == SpeechDemod::Fm);
+
+    // Speech is not evidence about the mode, whichever way it goes.
+    const double before = r.confidence(Node::Nfm);
+    detect::refine::observe_speech(r.speech, 1.0);
+    detect::refine::observe_speech(r.speech, 0.0);
+    CHECK(r.confidence(Node::Nfm) == before);
+
+    Refinement digital;
+    detect::refine::observe(digital, p25(0, 9));
+    detect::refine::observe(digital, p25(0, 9));
+    REQUIRE(digital.deepest() != Node::Root);
+    CHECK(listenable(digital) == SpeechDemod::None);
+
+    Refinement broadcast;
+    for (int i = 0; i < 4; ++i) {
+        detect::refine::observe(broadcast, family(ModulationFamily::AnalogueFm, 0.9, 180'000.0));
+    }
+    CHECK(listenable(broadcast) == SpeechDemod::None);
+}

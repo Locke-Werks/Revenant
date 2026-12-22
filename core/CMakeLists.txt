@@ -105,6 +105,7 @@ add_library(revenant_core STATIC
     characterise/characterise.cpp
     characterise/cyclostationary.cpp
     characterise/periodicity.cpp
+    characterise/speech.cpp
     characterise/tones.cpp
     characterise/transform.cpp
     decode/ais.cpp

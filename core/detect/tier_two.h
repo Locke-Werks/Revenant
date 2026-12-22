@@ -165,7 +165,21 @@ struct TierTwoConfig {
     // and nothing yet has measured a cluster of independent carriers. The HF
     // corpus is where that measurement belongs; docs/detection.md, "Voice".
     double emitter_min_fill = 0.6;
+
+    // How long between two listening looks at one talker while the watch is
+    // on, and how long once the answer has settled: confirmed, or still not
+    // after kListenPatience looks. Short enough that two looks fit in one
+    // over; the longer one keeps a music station from holding a receiver of
+    // the pool while anything else is waiting.
+    double listen_seconds = 4.0;
+    double listen_settled_seconds = 30.0;
 };
+
+// Looks at a talker that has not been confirmed before the watch slows down.
+inline constexpr std::uint32_t kListenPatience = 6;
+
+// The same for the looks that ask signal ID again.
+inline constexpr std::uint32_t kConfirmPatience = 8;
 
 // A stretch of spectrum a client has on screen, absolute hertz, low to high.
 struct ViewedSpan {
@@ -186,6 +200,12 @@ struct ScheduleEntry {
     // retry. A first dwell ranks behind the never-probed: see step().
     int tier = 0;
     bool refine = false;
+
+    // A look the speech watch wants: a listening one, engine::ProbeRequest::
+    // listen, or a second opinion on a voice mode not yet confirmed. Which is
+    // decided when it is submitted. Always refine as well, so it ranks behind
+    // everything that still wants a name.
+    bool listen = false;
     bool viewed = false;
     double snr_db = 0.0;
 
@@ -261,6 +281,13 @@ struct TierTwoStats {
     // See kIdentifyDwells.
     std::uint64_t identify_retried = 0;
 
+    // Of submitted, the listening looks, and how many of those heard speech.
+    std::uint64_t listens = 0;
+    std::uint64_t listens_heard = 0;
+
+    // Of submitted, the watch's second opinions.
+    std::uint64_t confirms = 0;
+
     // An emitter's answer recorded on one of its lines other than the one the
     // probe was tagged with, either when it came back or when the line joined
     // later.
@@ -314,6 +341,27 @@ public:
     // Call after a decision: the answers land on the tracks that decision
     // published, and the schedule reads them.
     [[nodiscard]] Status step(Detector& detector, engine::Engine& engine);
+
+    // THE LISTENING WATCH, off by default. While on, every live track or
+    // emitter whose label is confirmed AM, NFM, USB or LSB is given listening
+    // looks, and what they hear goes to Detector::record_speech. One that reads as
+    // one of those and is not confirmed is characterised again until it is,
+    // because the ordinary schedule stops at a talker's first answer, and
+    // those answers go to Detector::record_confirmation. Up to
+    // half the pool is theirs, or a band busy enough to keep the pool on
+    // unnamed tracks would never be listened to at all; the rest rank with the label's own refinement looks, behind every track that
+    // is still unnamed. Off, the schedule is what it was before there was a
+    // watch.
+    void set_speech_watch(bool on) { speech_watch_ = on; }
+    [[nodiscard]] bool speech_watch() const { return speech_watch_; }
+
+    // Whether a track is due a listening look at `now`. Pure, for a test.
+    [[nodiscard]] static bool due_listen(const Track& track, dsp::SampleIndex now,
+                                         const TierTwoConfig& config);
+
+    // Whether it is due a second opinion. Likewise.
+    [[nodiscard]] static bool due_confirm(const Track& track, dsp::SampleIndex now,
+                                          const TierTwoConfig& config);
 
     // The schedule on its own, for a test to referee. Track ids to probe, in
     // the order they would be submitted, at most `free` of them.
@@ -412,6 +460,14 @@ private:
 
     std::vector<std::uint64_t> in_flight_;
     std::vector<ViewedSpan> viewed_;
+    bool speech_watch_ = false;
+
+    // The tags of in_flight_ that are the watch's looks, those of them that
+    // are second opinions, and when each tag last had one submitted: a look
+    // that never came back with an answer is not asked for again at once.
+    std::vector<std::uint64_t> listening_;
+    std::vector<std::uint64_t> confirming_;
+    std::unordered_map<std::uint64_t, dsp::SampleIndex> watched_at_;
     std::unordered_map<std::uint64_t, dsp::SampleIndex> attempts_;
     std::unordered_map<std::uint64_t, engine::ProbeStatus> statuses_;
     std::unordered_map<std::uint64_t, std::uint32_t> identify_dwells_;

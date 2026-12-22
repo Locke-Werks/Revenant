@@ -18,11 +18,13 @@ namespace {
 
 constexpr dsp::SampleRate kEmitterRate = 48'000;
 
-[[nodiscard]] std::vector<float> speech(std::size_t count, std::uint64_t seed) {
+[[nodiscard]] std::vector<float> speech(const VoiceSceneSpec& scene, std::size_t count,
+                                        std::uint64_t seed) {
     siggen_speech::SpeechSpec spec;
     spec.rate = kEmitterRate;
     spec.samples = count;
     spec.seed = seed;
+    spec.accent_semitones = scene.accent_semitones;
     return siggen_speech::synthesise_speech(spec).audio;
 }
 
@@ -60,7 +62,7 @@ Expected<VoiceScene> build_voice_scene(const VoiceSceneSpec& spec) {
         common.seed = next_seed();
         siggen::AmParams am;
         am.modulation_index = 0.8;
-        if (auto s = add("am", -450'000, siggen::generate_am(common, am, count, speech(count, next_seed())),
+        if (auto s = add("am", -450'000, siggen::generate_am(common, am, count, speech(spec, count, next_seed())),
                          -3'000, 3'000, "AM");
             !s) {
             return std::unexpected(s.error());
@@ -71,7 +73,7 @@ Expected<VoiceScene> build_voice_scene(const VoiceSceneSpec& spec) {
         siggen::NfmParams nfm;
         nfm.deviation = 2'500;
         if (auto s = add("nfm2.5", -300'000,
-                         siggen::generate_nfm(common, nfm, count, speech(count, next_seed())),
+                         siggen::generate_nfm(common, nfm, count, speech(spec, count, next_seed())),
                          -5'500, 5'500, "NFM");
             !s) {
             return std::unexpected(s.error());
@@ -82,7 +84,7 @@ Expected<VoiceScene> build_voice_scene(const VoiceSceneSpec& spec) {
         siggen::NfmParams nfm;
         nfm.deviation = 5'000;
         if (auto s = add("nfm5", -150'000,
-                         siggen::generate_nfm(common, nfm, count, speech(count, next_seed())),
+                         siggen::generate_nfm(common, nfm, count, speech(spec, count, next_seed())),
                          -8'000, 8'000, "NFM");
             !s) {
             return std::unexpected(s.error());
@@ -92,7 +94,7 @@ Expected<VoiceScene> build_voice_scene(const VoiceSceneSpec& spec) {
         common.seed = next_seed();
         siggen::SsbParams ssb;
         if (auto s = add("usb", 50'000,
-                         siggen::generate_ssb(common, ssb, true, count, speech(count, next_seed())),
+                         siggen::generate_ssb(common, ssb, true, count, speech(spec, count, next_seed())),
                          300, 3'000, "USB");
             !s) {
             return std::unexpected(s.error());
@@ -102,7 +104,7 @@ Expected<VoiceScene> build_voice_scene(const VoiceSceneSpec& spec) {
         common.seed = next_seed();
         siggen::SsbParams ssb;
         if (auto s = add("lsb", 200'000,
-                         siggen::generate_ssb(common, ssb, false, count, speech(count, next_seed())),
+                         siggen::generate_ssb(common, ssb, false, count, speech(spec, count, next_seed())),
                          -3'000, -300, "LSB");
             !s) {
             return std::unexpected(s.error());

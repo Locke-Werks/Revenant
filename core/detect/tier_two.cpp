@@ -118,6 +118,14 @@ std::vector<Track> fold_emitters(std::span<const Track> tracks,
         }
 
         Track out = tracks[base];
+
+        // Every line was given every look its emitter had while it was in it,
+        // so the best informed one speaks for all of them.
+        for (const std::size_t at : present) {
+            if (tracks[at].refinement.speech.confidence() > out.refinement.speech.confidence()) {
+                out.refinement.speech = tracks[at].refinement.speech;
+            }
+        }
         out.center = emitter.low_edge + (emitter.high_edge - emitter.low_edge) / 2;
         out.bandwidth = emitter.high_edge - emitter.low_edge;
         out.merged_into = 0;
@@ -366,6 +374,8 @@ void TierTwo::take(Detector& detector, engine::Engine& engine) {
             const bool ours =
                 std::find(in_flight_.begin(), in_flight_.end(), outcome.tag) != in_flight_.end();
             std::erase(in_flight_, outcome.tag);
+            std::erase(listening_, outcome.tag);
+            const bool confirming = std::erase(confirming_, outcome.tag) > 0;
             if (!ours) {
                 ++stats_.stale;
                 continue;
@@ -387,6 +397,26 @@ void TierTwo::take(Detector& detector, engine::Engine& engine) {
                 case engine::ProbeStatus::Failed: ++stats_.failed; continue;
             }
 
+            // A listening look says what the audio is and nothing about the
+            // signal, so it is recorded as that and goes no further.
+            if (outcome.listen != characterise::SpeechDemod::None) {
+                const double heard = outcome.speech_measured ? outcome.speech_confidence : 0.0;
+                bool landed = static_cast<bool>(detector.record_speech(outcome.tag, heard));
+                if (emitter.has_value()) {
+                    for (const std::uint64_t line : emitter->tracks) {
+                        if (line != outcome.tag && detector.record_speech(line, heard)) {
+                            landed = true;
+                        }
+                    }
+                }
+                if (!landed) {
+                    ++stats_.orphaned;
+                } else if (heard >= characterise::kSpeechHeard) {
+                    ++stats_.listens_heard;
+                }
+                continue;
+            }
+
             ProbeFinding finding;
             finding.family = classification_of(outcome.family);
             finding.confidence = outcome.confidence;
@@ -406,6 +436,21 @@ void TierTwo::take(Detector& detector, engine::Engine& engine) {
             finding.p25.nac = outcome.p25_nac;
             finding.p25.nac_steady = outcome.p25_nac_steady;
             finding.occupied_hz = static_cast<double>(outcome.occupied_hz);
+
+            // A second opinion moves the label tree and nothing else, unless it
+            // verified a protocol, which is news whoever asked.
+            if (confirming && finding.protocol == identify::Protocol::None) {
+                bool landed = static_cast<bool>(detector.record_confirmation(outcome.tag, finding));
+                if (emitter.has_value()) {
+                    for (const std::uint64_t line : emitter->tracks) {
+                        if (line != outcome.tag && detector.record_confirmation(line, finding)) {
+                            landed = true;
+                        }
+                    }
+                }
+                ++(landed ? stats_.recorded : stats_.orphaned);
+                continue;
+            }
 
             // Whether this is the track's first family, read before the
             // detector writes it, so the time to first classification is
@@ -474,6 +519,33 @@ void TierTwo::take(Detector& detector, engine::Engine& engine) {
             break;
         }
     }
+}
+
+bool TierTwo::due_listen(const Track& track, dsp::SampleIndex now, const TierTwoConfig& config) {
+    if (track.state != TrackState::Live ||
+        refine::listenable(track.refinement) == characterise::SpeechDemod::None) {
+        return false;
+    }
+    if (track.listened_at == 0) {
+        return true;
+    }
+    const refine::SpeechTally& speech = track.refinement.speech;
+    const bool settled =
+        speech.confidence() >= refine::kSpeechConfirmed || speech.looks >= kListenPatience;
+    const double wait = settled ? config.listen_settled_seconds : config.listen_seconds;
+    return now >= track.listened_at + static_cast<dsp::SampleIndex>(
+                                          wait * static_cast<double>(config.source_rate));
+}
+
+bool TierTwo::due_confirm(const Track& track, dsp::SampleIndex now, const TierTwoConfig& config) {
+    if (track.state != TrackState::Live || !refine::leans_to_voice(track.refinement)) {
+        return false;
+    }
+    const double wait = track.refinement.observations >= kConfirmPatience
+                            ? config.listen_settled_seconds
+                            : config.listen_seconds;
+    return now >= std::max(track.listened_at, track.last_probe.at) +
+                      static_cast<dsp::SampleIndex>(wait * static_cast<double>(config.source_rate));
 }
 
 bool TierTwo::is_emitter(const LineGroup& group) const {
@@ -591,6 +663,7 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
                             [&](const Track& track) { return track.id == entry.first; });
     };
     std::erase_if(attempts_, gone);
+    std::erase_if(watched_at_, gone);
     std::erase_if(statuses_, gone);
     std::erase_if(inherited_, gone);
     std::vector<std::uint64_t> live_groups;
@@ -617,7 +690,7 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
     if (pool.size == 0 || in_flight_.size() >= pool.size) {
         return {};
     }
-    const std::size_t free = pool.size - in_flight_.size();
+    std::size_t free = pool.size - in_flight_.size();
     const auto listed = [](std::span<const std::uint64_t> ids, std::uint64_t id) {
         return std::find(ids.begin(), ids.end(), id) != ids.end();
     };
@@ -678,6 +751,69 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
                 .key = key,
                 .waiting_since = fresh ? key : key + reprobe_samples});
         }
+    }
+
+    // THE LISTENING LOOKS, only while somebody asked for them. One per
+    // emitter, on its anchor, and never beside another look at the same unit:
+    // a tag has one probe in flight.
+    std::vector<ScheduleEntry> reserved;
+    if (speech_watch_) {
+        std::vector<ScheduleEntry> listens;
+        const auto listen_to = [&](const Track& track, dsp::Hertz low, dsp::Hertz high) {
+            const bool taken = std::any_of(looks.begin(), looks.end(), [&](const auto& entry) {
+                return entry.tag == track.id;
+            });
+            const auto last = watched_at_.find(track.id);
+            const bool recent =
+                last != watched_at_.end() &&
+                now < last->second +
+                          static_cast<dsp::SampleIndex>(config_.listen_seconds *
+                                                        static_cast<double>(config_.source_rate));
+            if (taken || recent ||
+                (!due_listen(track, now, config_) && !due_confirm(track, now, config_))) {
+                return;
+            }
+            listens.push_back(ScheduleEntry{.tag = track.id,
+                                            .refine = true,
+                                            .listen = true,
+                                            .viewed = in_view(viewed_, low, high),
+                                            .snr_db = track.snr_2500_db,
+                                            .key = track.listened_at,
+                                            .waiting_since = track.listened_at});
+        };
+        for (const Track& track : alone) {
+            if (!listed(in_flight_, track.id)) {
+                const dsp::Hertz half = track.bandwidth / 2;
+                listen_to(track, track.center - half, track.center + half);
+            }
+        }
+        for (const auto& [anchor_id, group] : group_of) {
+            const std::span<const GroupMember> members = grouper_->members(*group);
+            const auto anchor = std::find_if(tracks.begin(), tracks.end(), [&](const Track& t) {
+                return t.id == group->anchor;
+            });
+            if (anchor == tracks.end() ||
+                std::any_of(members.begin(), members.end(), [&](const GroupMember& member) {
+                    return listed(in_flight_, member.track);
+                })) {
+                continue;
+            }
+            listen_to(*anchor, group->low_edge, group->high_edge);
+        }
+        // Half the pool, less what is listening already; free is not zero
+        // here.
+        const std::size_t share = static_cast<std::size_t>(pool.size) / 2;
+        if (listening_.size() < share) {
+            reserved = merge_schedule(listens, {}, std::min(free, share - listening_.size()), now,
+                                      starve_samples);
+            std::erase_if(listens, [&](const ScheduleEntry& entry) {
+                return std::any_of(reserved.begin(), reserved.end(), [&](const auto& kept) {
+                    return kept.tag == entry.tag;
+                });
+            });
+            free -= reserved.size();
+        }
+        looks.insert(looks.end(), listens.begin(), listens.end());
     }
 
     // THE IDENTIFICATION DWELLS, ranked with the looks above rather than given
@@ -772,19 +908,30 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
     struct Unit {
         std::uint64_t tag = 0;
         const LineGroup* group = nullptr;
+        bool listen = false;
     };
     std::vector<Unit> units;
     std::vector<std::uint64_t> identifying;
     std::vector<const LineGroup*> identifying_groups;
-    for (const ScheduleEntry& entry :
-         merge_schedule(std::move(looks), dwells, free, now, starve_samples)) {
+    std::vector<ScheduleEntry> chosen =
+        merge_schedule(std::move(looks), dwells, free, now, starve_samples);
+    for (const ScheduleEntry& listen : reserved) {
+        // Unless its long dwell was picked, which holds the tag's one probe.
+        const bool taken = std::any_of(chosen.begin(), chosen.end(), [&](const auto& entry) {
+            return entry.tag == listen.tag;
+        });
+        if (!taken) {
+            chosen.insert(chosen.begin(), listen);
+        }
+    }
+    for (const ScheduleEntry& entry : chosen) {
         // A tag names an emitter when it is an emitter's anchor and that
         // anchor is not also a line on its own, which it never is: grouped
         // lines are left out of `alone`.
         const auto grouped_at = group_of.find(entry.tag);
         const LineGroup* group = grouped_at == group_of.end() ? nullptr : grouped_at->second;
         if (!entry.identify) {
-            units.push_back(Unit{.tag = entry.tag, .group = group});
+            units.push_back(Unit{.tag = entry.tag, .group = group, .listen = entry.listen});
         } else if (group != nullptr) {
             identifying_groups.push_back(group);
             group_dwell_owed_since_.erase(group->id);
@@ -810,25 +957,36 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
 
     const dsp::Hertz source_center = engine.info().source_center;
     const auto submit = [&](std::uint64_t tag, dsp::Hertz center, dsp::Hertz occupied,
-                            bool long_dwell) -> Status {
+                            bool long_dwell, characterise::SpeechDemod listen) -> Status {
         engine::ProbeRequest request{};
         request.tag = tag;
         request.center = center - source_center;
         request.occupied_hz = occupied;
         request.dwell_seconds = long_dwell ? engine::kProbeIdentifyDwellSeconds : 0.0;
+        request.listen = listen;
         if (auto submitted = engine.submit_probe(request); !submitted) {
             ++stats_.refused;
             return std::unexpected(with_context(submitted.error(), "tier two"));
         }
         in_flight_.push_back(tag);
         ++stats_.submitted;
+        if (listen != characterise::SpeechDemod::None) {
+            ++stats_.listens;
+            listening_.push_back(tag);
+        }
         return {};
     };
-    const auto submit_group = [&](const LineGroup& group, bool long_dwell) -> Status {
+    const auto confirm = [&](std::uint64_t tag) {
+        ++stats_.confirms;
+        listening_.push_back(tag);
+        confirming_.push_back(tag);
+    };
+    const auto submit_group = [&](const LineGroup& group, bool long_dwell,
+                                  characterise::SpeechDemod listen) -> Status {
         const dsp::Hertz extent = std::max<dsp::Hertz>(1, group.high_edge - group.low_edge);
         const dsp::Hertz occupied = widest > 0 ? std::min(extent, widest) : extent;
         const dsp::Hertz center = group.low_edge + extent / 2;
-        if (auto sent = submit(group.anchor, center, occupied, long_dwell); !sent) {
+        if (auto sent = submit(group.anchor, center, occupied, long_dwell, listen); !sent) {
             return sent;
         }
         GroupProbe probe;
@@ -842,22 +1000,43 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
     };
 
     for (const Unit& unit : units) {
-        if (unit.group != nullptr) {
-            if (auto sent = submit_group(*unit.group, false); !sent) {
-                return sent;
-            }
-            group_attempts_[unit.group->id] = now;
-            continue;
-        }
         const auto found = std::find_if(tracks.begin(), tracks.end(),
                                         [&](const Track& track) { return track.id == unit.tag; });
+        if (unit.listen) {
+            watched_at_[unit.tag] = now;
+        }
+        const characterise::SpeechDemod listen =
+            unit.listen && found != tracks.end() ? refine::listenable(found->refinement)
+                                                 : characterise::SpeechDemod::None;
+        if (unit.group != nullptr) {
+            if (auto sent = submit_group(*unit.group, false, listen); !sent) {
+                return sent;
+            }
+            // A listening look is not an attempt at a name, so it does not put
+            // off the next one.
+            if (!unit.listen) {
+                group_attempts_[unit.group->id] = now;
+            } else if (listen == characterise::SpeechDemod::None) {
+                confirm(unit.tag);
+            }
+            continue;
+        }
         if (found == tracks.end()) {
             continue;
         }
-        if (auto sent = submit(unit.tag, found->center, found->bandwidth, false); !sent) {
+        // A line wider than any bucket is refused a name, but its talker can
+        // still be heard through the widest one.
+        const dsp::Hertz occupied = unit.listen && widest > 0
+                                        ? std::min(found->bandwidth, widest)
+                                        : found->bandwidth;
+        if (auto sent = submit(unit.tag, found->center, occupied, false, listen); !sent) {
             return sent;
         }
-        attempts_[unit.tag] = now;
+        if (!unit.listen) {
+            attempts_[unit.tag] = now;
+        } else if (listen == characterise::SpeechDemod::None) {
+            confirm(unit.tag);
+        }
     }
     for (const std::uint64_t id : identifying) {
         const auto found = std::find_if(tracks.begin(), tracks.end(),
@@ -865,7 +1044,9 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
         if (found == tracks.end()) {
             continue;
         }
-        if (auto sent = submit(id, found->center, found->bandwidth, true); !sent) {
+        if (auto sent = submit(id, found->center, found->bandwidth, true,
+                               characterise::SpeechDemod::None);
+            !sent) {
             return sent;
         }
         attempts_[id] = now;
@@ -875,7 +1056,7 @@ Status TierTwo::step(Detector& detector, engine::Engine& engine) {
         ++stats_.identify_submitted;
     }
     for (const LineGroup* group : identifying_groups) {
-        if (auto sent = submit_group(*group, true); !sent) {
+        if (auto sent = submit_group(*group, true, characterise::SpeechDemod::None); !sent) {
             return sent;
         }
         if (group_identify_dwells_[group->id]++ > 0) {

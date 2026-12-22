@@ -767,6 +767,9 @@ void write_detection(schema::Detection::Builder out, const detect::Track& in) {
     out.setConcentration(in.shape.concentration);
     out.setShapeMeasured(in.shape.measured);
 
+    out.setSpeechConfidence(in.refinement.speech.confidence());
+    out.setSpeechLooks(in.refinement.speech.looks);
+
     const detect::TrackLabel label = detect::label_track(in);
     auto wire = out.initLabel();
     wire.setKind(static_cast<schema::LabelKind>(static_cast<std::uint16_t>(label.kind)));

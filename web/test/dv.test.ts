@@ -103,8 +103,8 @@ test("events parse into rows, switches and the trunk line", () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.state, "granted");
   assert.equal(rows[0]?.alias, null);
-  const dv = parseDv({ event: "dv", autoDv: true, follow: { vrx: 3, maxFollowers: 4 }, maxFollowers: 2 });
-  assert.deepEqual(dv, { autoDv: true, follow: { vrx: 3, maxFollowers: 4 }, maxFollowers: 2 });
+  const dv = parseDv({ event: "dv", autoDv: true, autoVoice: true, follow: { vrx: 3, maxFollowers: 4 }, maxFollowers: 2 });
+  assert.deepEqual(dv, { autoDv: true, autoVoice: true, follow: { vrx: 3, maxFollowers: 4 }, maxFollowers: 2 });
   assert.equal(parseTrunk({ event: "trunk", enabled: false, note: "" }).text, "Not following");
   assert.match(parseTrunk({ event: "trunk", enabled: true, controlVrx: 3, tsbks: 9, grants: 2, calls: [{ active: true }] }).text, /#3.*1 on the air/);
   assert.match(parseTrunk({ event: "trunk", fault: "old engine" }).text, /old engine/);
@@ -116,6 +116,7 @@ function replayRig(stored: string | null) {
   const replay = new DvReplay(
     {
       autoDv: (on) => sent.push(`autoDv ${on}`),
+      autoVoice: (on) => sent.push(`autoVoice ${on}`),
       follow: (vrx, on, max) => sent.push(`follow ${vrx} ${on} ${max}`),
       rules: (r) => sent.push(r ? `rules ${r.allow}` : "rules desktop"),
     },
@@ -153,6 +154,22 @@ test("the phone's switches are saved and re-sent on every ready", () => {
   assert.deepEqual(d.sent, ["autoDv true"]);
 });
 
+test("auto voice is kept, replayed, and turns neither of the others off", () => {
+  const a = replayRig(null);
+  a.replay.setFollow(3, 851_000_000, true, 2);
+  a.replay.setAutoVoice(true);
+  assert.deepEqual(a.sent, ["follow 3 true 2", "autoVoice true"]);
+  a.replay.setAutoDv(true);
+  assert.equal(a.replay.state.autoVoice, true);
+  const b = replayRig(a.stored());
+  b.replay.ready([]);
+  assert.deepEqual(b.sent, ["autoDv true", "autoVoice true"]);
+  // A store from before the switch existed has it off.
+  const old = replayRig(JSON.stringify({ autoDv: true, follow: null }));
+  old.replay.ready([]);
+  assert.deepEqual(old.sent, ["autoDv true"]);
+});
+
 test("Auto DV and trunk following are exclusive: one on turns the other off", () => {
   const r = replayRig(null);
   r.replay.setFollow(3, 851_000_000, true, 2);
@@ -177,7 +194,7 @@ test("a store saved with both on comes back as Auto DV only", () => {
 test("follow already on at the gateway is not sent again", () => {
   const r = replayRig(JSON.stringify({ autoDv: false, follow: { hz: 851_000_000, maxFollowers: 2 } }));
   r.replay.ready([]);
-  r.replay.gateway({ autoDv: false, follow: { vrx: 5, maxFollowers: 2 }, maxFollowers: 2 });
+  r.replay.gateway({ autoDv: false, autoVoice: false, follow: { vrx: 5, maxFollowers: 2 }, maxFollowers: 2 });
   r.replay.receivers([{ vrx: 5, hz: 851_000_000, mode: "p25p1" }]);
   assert.deepEqual(r.sent, []);
 });

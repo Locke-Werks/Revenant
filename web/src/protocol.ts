@@ -51,6 +51,7 @@ export const OPS = [
   "setDecoders",
   "takeOver",
   "autoDv",
+  "autoVoice",
   "trunkFollow",
   "trunkStatus",
   "setTrunkRules",

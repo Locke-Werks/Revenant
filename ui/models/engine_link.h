@@ -1291,6 +1291,12 @@ class EngineLink : public QObject {
     // acting on a band nobody has looked at yet.
     Q_PROPERTY(bool autoDv READ autoDv WRITE setAutoDv NOTIFY autoDvChanged)
 
+    // The same for analog voice: while on, the engine listens to every AM, NFM,
+    // USB and LSB signal it has labelled, and each one it hears speech on gets
+    // a held receiver. models/voice_spawn.h has the rule. Independent of
+    // autoDv, and not remembered across a restart, for its reason.
+    Q_PROPERTY(bool autoVoice READ autoVoice WRITE setAutoVoice NOTIFY autoVoiceChanged)
+
     // The focused receiver's key and colour slot, zero and zero with none.
     Q_PROPERTY(qulonglong focusedKey READ focusedKey NOTIFY rackChanged)
     Q_PROPERTY(int focusedSlot READ focusedSlot NOTIFY rackChanged)
@@ -2843,17 +2849,19 @@ public:
     // removeRackReceiver, or removeReceiver for key zero, the focused one.
     // Kept apart from those two because the engine's own removals go through
     // them as well, and only this one means "not that frequency": while
-    // autoDv is on, the frequency is not spawned on again until the switch
-    // is turned on afresh.
+    // autoDv or autoVoice is on, the frequency is not spawned on again until
+    // that switch is turned on afresh.
     Q_INVOKABLE void dismissReceiver(qulonglong key);
 
     // Every receiver out of the rack at once, bar the plugin's adopted ones.
-    // Turns autoDv off first, or its next pass would open them all again,
-    // and leaves its hold on plugin receivers in place.
+    // Turns autoDv and autoVoice off first, or their next pass would open them
+    // all again, and leaves autoDv's hold on plugin receivers in place.
     Q_INVOKABLE void clearReceivers();
 
     [[nodiscard]] bool autoDv() const { return auto_dv_; }
     void setAutoDv(bool on);
+    [[nodiscard]] bool autoVoice() const { return auto_voice_; }
+    void setAutoVoice(bool on);
 
     // Another receiver for main()'s --receiver after the first, placed as a
     // held receiver once the first connection with a source can reach it.
@@ -3301,6 +3309,7 @@ signals:
     // receiverStatusChanged, because the focused strip reads the pane.
     void rackChanged();
     void autoDvChanged();
+    void autoVoiceChanged();
 
     // A click on the span focused, retuned, opened or added a receiver, so
     // the receiver window comes forward. Emitted by spanClick and
@@ -4215,6 +4224,15 @@ private:
     // lands and when the switch goes on. rack_link.cpp.
     void spawn_dv_receivers();
 
+    // The same for autoVoice and models/voice_spawn.h.
+    void spawn_voice_receivers();
+
+    // The centre of every receiver in the rack, the pane's from the record its
+    // tune kept and the held ones' from their views, which exist from the
+    // moment one is asked for: a receiver spawned last pass and not yet
+    // answered by the engine still covers its frequency.
+    [[nodiscard]] std::vector<double> rack_centres_hz() const;
+
     // setAutoDv, and clearReceivers' way of turning it off: plugins_follow
     // false leaves the hold on plugin receivers where it was.
     void apply_auto_dv(bool on, bool plugins_follow);
@@ -4305,6 +4323,17 @@ private:
     // on every few passes: 86 opens and 62 hand-backs in 70 s on the live
     // system at 852.5 MHz, with the rack holding steady near thirty.
     std::vector<double> auto_dv_retired_hz_;
+
+    // autoVoice, with its own dismissals and its own full-rack notes, so
+    // turning one switch on afresh does not forget what was dismissed under
+    // the other.
+    bool auto_voice_ = false;
+    std::vector<double> auto_voice_dismissed_hz_;
+    std::vector<double> auto_voice_noted_hz_;
+
+    // auto_voice_ for the supervisor thread, which asks the engine to listen
+    // on every detection poll while it is on.
+    std::atomic<bool> listen_for_speech_{false};
 
     [[nodiscard]] HeldView* held_view(std::uint64_t key);
     [[nodiscard]] const HeldView* held_view(std::uint64_t key) const;

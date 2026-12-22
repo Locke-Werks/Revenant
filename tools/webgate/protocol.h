@@ -81,7 +81,7 @@ inline constexpr std::string_view kOps[] = {
     "setGainAuto",  "listSources",   "openSource",  "setView",
     "audio",        "keepListening", "setTranscription", "setVrxTranscribe",
     "setDetection", "resume",       "pong",        "listDecoders",
-    "setDecoders",  "takeOver",      "autoDv",      "trunkFollow",
+    "setDecoders",  "takeOver",      "autoDv",      "autoVoice",   "trunkFollow",
     "trunkStatus",  "setTrunkRules", "dvTab",
 };
 

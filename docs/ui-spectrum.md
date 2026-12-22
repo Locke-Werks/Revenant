@@ -417,6 +417,36 @@ detection on a frequency no receiver covers a held p25p1 receiver of its
 own". The switch became "auto DV" on 2026-10-03 and spawns on every digital
 voice protocol the detector verifies.
 
+**Auto voice.** The owner's request of 2026-12-22, a switch beside auto DV:
+"it's like autodv but only on analog transmissions where speech can be heard
+with high confidence. A combination of signal ID confidence and speech
+detection." While it is on, a detection gets a held receiver, heard, when both
+of these hold:
+
+- signal ID has confirmed it as AM, NFM, USB or LSB at a confidence of 0.6 or
+  more, the bar the label tree itself confirms at, and nothing digital is
+  gaining under it;
+- the engine has listened to it and heard speech, at a confidence of 0.75 or
+  more, which takes two looks that agree.
+
+Neither opens a receiver alone. WFM, an HD hybrid station and CW are left out.
+Coverage, two detections of one signal, dismissal, a full rack and not being
+remembered across a restart are auto DV's rules. A receiver covers what is
+within 4000 Hz of it on AM, 6250 Hz on NFM and 1500 Hz on a sideband. A
+sideband receiver is placed on the suppressed carrier, taken as 300 Hz outside
+the near edge of the band the detector drew, so a voice can come out a little
+high or low and want a nudge.
+
+The two switches are independent and can both be on. They share coverage, so
+a receiver either one opened is left alone by the other, and each keeps its own
+list of dismissed frequencies. Clear all turns both off. Auto voice does not
+hold plugin receivers off and never removes a receiver: a talker who has
+stopped was still a talker. Turned on over a band already named, it takes about
+ten seconds to open the first receiver, because it has to listen twice, and
+longer on a crowded one. `ui/models/voice_spawn.h` has the rule with cases in
+`ui/tests/test_voice_spawn.cpp`; `docs/detection.md`, "Speech", has what the
+speech detector gets right and wrong.
+
 **Mute and solo** are the client's, not the wire's: the engine has no such
 field, and a receiver nobody hears is simply not subscribed. With a solo in
 force only the soloed receiver is heard, muted or not, and one solo replaces
@@ -1870,7 +1900,7 @@ half; `ui/render/caption_layout.h` places the captions, with cases in
 it acts on every receiver, and `Ctrl+Shift+T`. It is the engine's one switch,
 shared by every session, so it is drawn from what the engine reports and
 another session turning it on shows as on here. It is independent of the
-rack's "auto DV", which only opens receivers. The window remembers the
+rack's "auto DV" and "auto voice", which only open receivers. The window remembers the
 operator's last setting, `speech/transcribe` in `ui/models/settings.h`, and
 sends it again on every connection, the detection threshold's arrangement,
 since a restarted engine comes up with it off. It is written only when the

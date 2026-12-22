@@ -190,7 +190,7 @@ Using it:
   spectrum and waterfall scaling, AFT, the auto filter, the decode log and captions
 - [docs/modes.md](docs/modes.md), every mode, what each needs and which are out of reach
 - [docs/sensitivity.md](docs/sensitivity.md), each decoder's sensitivity in white noise
-- [docs/detection.md](docs/detection.md), wideband detection, click-to-tune and auto DV
+- [docs/detection.md](docs/detection.md), wideband detection, click-to-tune, auto DV and auto voice
 - [docs/noise.md](docs/noise.md), the impulse blanker, notches and noise reduction
 - [docs/calibration.md](docs/calibration.md), frequency correction, DC removal and I/Q correction
 - [docs/capture.md](docs/capture.md), rolling capture, search and replay

@@ -781,6 +781,8 @@ void write_vrx_params(schema::VrxParams::Builder out, const VrxParams& in) {
     out.snr_2500_db = in.getSnr2500Db();
     out.confidence = in.getConfidence();
     out.margin_confidence = in.getMarginConfidence();
+    out.speech_confidence = in.getSpeechConfidence();
+    out.speech_looks = in.getSpeechLooks();
     out.state = *state;
     out.first_seen = in.getFirstSeen();
     out.last_seen = in.getLastSeen();
@@ -1529,8 +1531,8 @@ public:
     [[nodiscard]] Expected<VrxStatus> vrx_status(std::uint64_t id) override;
     [[nodiscard]] Expected<std::vector<std::uint64_t>> vrx_ids() override;
 
-    [[nodiscard]] Expected<DetectionList> detections(double min_confidence,
-                                                     double min_margin) override;
+    [[nodiscard]] Expected<DetectionList> detections(double min_confidence, double min_margin,
+                                                     bool listen_for_speech) override;
     [[nodiscard]] Status set_detection_threshold(double threshold_db) override;
     [[nodiscard]] Status set_impulse_excision(bool on) override;
     [[nodiscard]] Status set_comb_cancel(bool on) override;
@@ -2342,14 +2344,17 @@ Expected<std::vector<std::uint64_t>> ClientImpl::vrx_ids() {
     });
 }
 
-Expected<DetectionList> ClientImpl::detections(double min_confidence, double min_margin) {
+Expected<DetectionList> ClientImpl::detections(double min_confidence, double min_margin,
+                                               bool listen_for_speech) {
     // Two Expecteds deep and flattened, the same shape as vrx_status and for
     // the same reason: the outer one is whether the call happened, the inner
     // one is whether every row carried a state this build can name.
-    auto response = on_loop("detections", [min_confidence, min_margin](LoopState& state) {
+    auto response = on_loop("detections", [min_confidence, min_margin,
+                                          listen_for_speech](LoopState& state) {
         auto request = state.session.detectionsRequest();
         request.setMinConfidence(min_confidence);
         request.setMinMargin(min_margin);
+        request.setListenForSpeech(listen_for_speech);
         return request.send().then(
             [](auto&& reply) { return read_detection_list(reply.getDetections()); });
     });

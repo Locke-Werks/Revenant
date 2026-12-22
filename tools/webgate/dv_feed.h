@@ -5,6 +5,7 @@
 //   ui/models/dv_spawn.h     which detections get a receiver, and which of
 //                            Auto DV's own receivers go back off a control
 //                            channel. Used as is.
+//   ui/models/voice_spawn.h  which detections get one for auto voice. Used as is.
 //   ui/models/call_log.h     the call and talkgroup rows, folded from decoded
 //                            messages by call_frames(). Used as is.
 //   ui/models/trunk_aliases.h the alias table and the allow, deny and priority
@@ -17,7 +18,8 @@
 // does. The desktop keeps no Auto DV switch in its settings (EngineLink holds
 // it for the life of the window), so there is nothing of the desktop's to
 // follow: the switch is the phone session's, and goes with it into a session
-// rebuilt after an engine restart.
+// rebuilt after an engine restart. Auto voice, the desktop's switch beside it,
+// runs here the same way and for the same reason.
 //
 // EVENTS, all JSON, each sent only when its text changes, and again on resume:
 //
@@ -30,7 +32,8 @@
 //     the desktop's name for a P25 or DMR talkgroup, present only when it has
 //     one. "granted" is a grant on a control channel that no receiver took.
 //   "trunk"       the engine's trunk status, trunk_status_json below
-//   "dv"          {autoDv, follow:{vrx, maxFollowers} | null, maxFollowers}
+//   "dv"          {autoDv, autoVoice, follow:{vrx, maxFollowers} | null,
+//                  maxFollowers}
 //                 the phone session's switches, and the follower count the
 //                 desktop last chose, for the control's starting value
 
@@ -50,6 +53,7 @@
 #include "core/rpc/types.h"
 #include "models/call_log.h"
 #include "models/dv_spawn.h"
+#include "models/voice_spawn.h"
 
 namespace revenant::webgate {
 
@@ -95,6 +99,12 @@ struct AutoDvPass {
                                       std::span<const double> dismissed_hz,
                                       std::optional<std::uint64_t> listening,
                                       std::size_t max_receivers = kAutoDvMaxReceivers);
+
+// EngineLink::spawn_voice_receivers without the rack: the receivers auto voice
+// wants for the detections nothing covers.
+[[nodiscard]] std::vector<ui::VoiceSpawn> plan_auto_voice(
+    std::span<const rpc::Detection> detections, std::span<const PlacedReceiver> receivers,
+    std::span<const double> dismissed_hz, std::size_t max_receivers = kAutoDvMaxReceivers);
 
 // What a call row's owner reads as: the desktop's "user" for anything a client
 // opened, the plugin's name ("trunk") for a follower.

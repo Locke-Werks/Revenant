@@ -86,6 +86,7 @@
 
 #include "core/characterise/catalogue.h"
 #include "core/characterise/characterise.h"
+#include "core/characterise/speech.h"
 #include "core/dsp/pfb.h"
 #include "core/dsp/types.h"
 #include "core/engine/vrx.h"
@@ -191,6 +192,12 @@ struct ProbeShape {
                                                dsp::SampleRate channel_rate,
                                                double dwell_seconds = 0.0);
 
+// What a listening probe collects, at any width. Three seconds is several
+// syllables and at least one gap between words. Speech scored over three was
+// told from music about as well as over four, and an over on a repeater is
+// often no longer than that. docs/detection.md, "Speech".
+inline constexpr double kProbeListenSeconds = 3.0;
+
 // One thing to probe. No default member initialisers, because it crosses a
 // SpscRing, which zero-fills its storage rather than constructing it.
 struct ProbeRequest {
@@ -208,7 +215,19 @@ struct ProbeRequest {
     // Seconds to collect, zero for kProbeDwellSeconds. See probe_shape for
     // what is granted.
     double dwell_seconds;
+
+    // Anything but None makes this a LISTENING probe: kProbeListenSeconds are
+    // collected, demodulated this way and read for speech, and neither
+    // characterise() nor identify() runs. The caller already knows what the
+    // signal is, and what a talker's carrier looks like between two words is
+    // not evidence about that.
+    characterise::SpeechDemod listen;
 };
+
+// probe_shape for a request: a listening one gets the same bucket and
+// kProbeListenSeconds of it.
+[[nodiscard]] Expected<ProbeShape> probe_shape(const ProbeRequest& request,
+                                               dsp::SampleRate channel_rate);
 
 enum class ProbeStatus : std::uint8_t {
     // characterise() ran on a full dwell. The family can still be Unknown,
@@ -299,6 +318,14 @@ struct ProbeOutcome {
     std::uint32_t p25_voice;
     std::uint16_t p25_nac;
     bool p25_nac_steady;
+
+    // A listening probe's answer: the demodulation asked for, whether there
+    // was audio to read, and characterise::SpeechReading::confidence. The
+    // family and protocol fields above stay empty on one. `listen` is None on
+    // every other probe.
+    characterise::SpeechDemod listen;
+    bool speech_measured;
+    double speech_confidence;
 
     // What was asked and what was built for it.
     dsp::Hertz center;

@@ -31,6 +31,7 @@
 //   setDecoders        -> {"vrx", "decoders":[names]}, the receiver's whole
 //                         set, which replaces the last; [] decodes nothing
 //   autoDv {on}        -> {"on"}
+//   autoVoice {on}     -> {"on"}
 //   trunkFollow {vrx, on, maxFollowers?}
 //                      -> {"on", "vrx", "maxFollowers"}
 //   trunkStatus        -> the "trunk" event's fields (dv_feed.h)

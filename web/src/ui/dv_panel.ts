@@ -15,6 +15,7 @@ import {
 
 export interface DvPanelDeps {
   setAutoDv(on: boolean): void;
+  setAutoVoice(on: boolean): void;
   setFollow(vrx: number, on: boolean, maxFollowers: number): void;
   receivers(): readonly { vrx: number }[];
   select(vrx: number): void;
@@ -29,6 +30,7 @@ export class DvPanel {
   readonly el: HTMLElement;
   // Mounted by the app into the Tune tab; see the constructor.
   readonly autoBtn: HTMLButtonElement;
+  readonly voiceBtn: HTMLButtonElement;
   private readonly followRow: HTMLElement;
   private readonly followBtn: HTMLButtonElement;
   private readonly maxSel: HTMLSelectElement;
@@ -53,6 +55,14 @@ export class DvPanel {
     this.autoBtn.id = "dv-auto";
     this.autoBtn.setAttribute("aria-pressed", "false");
     this.autoBtn.textContent = "Auto DV";
+    // Beside it, for the same reason.
+    this.voiceBtn = document.createElement("button");
+    this.voiceBtn.type = "button";
+    this.voiceBtn.className = "btn toggle";
+    this.voiceBtn.id = "voice-auto";
+    this.voiceBtn.setAttribute("aria-pressed", "false");
+    this.voiceBtn.textContent = "Auto voice";
+    this.voiceBtn.title = "A receiver for every AM, NFM, USB or LSB signal with speech on it";
     this.el.innerHTML = `
 <div class="row" id="dv-follow-row" hidden>
   <button type="button" class="btn toggle" id="dv-follow" aria-pressed="false">Follow trunk</button>
@@ -81,6 +91,7 @@ export class DvPanel {
       this.maxSel.append(o);
     }
     this.autoBtn.addEventListener("click", () => deps.setAutoDv(!this.dv.autoDv));
+    this.voiceBtn.addEventListener("click", () => deps.setAutoVoice(!this.dv.autoVoice));
     this.followBtn.addEventListener("click", () => {
       const vrx = followTarget(this.active, this.dv);
       if (vrx !== null) deps.setFollow(vrx, this.dv.follow === null, Number(this.maxSel.value));
@@ -130,6 +141,7 @@ export class DvPanel {
 
   private renderSwitches(): void {
     this.autoBtn.setAttribute("aria-pressed", String(this.dv.autoDv));
+    this.voiceBtn.setAttribute("aria-pressed", String(this.dv.autoVoice));
     this.autoBtn.title = "A receiver for every digital voice signal detected. Turns trunk following off: Auto DV ignores control channels, so the two do not run together";
     const target = followTarget(this.active, this.dv);
     this.followRow.hidden = target === null;

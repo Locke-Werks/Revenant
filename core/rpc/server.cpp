@@ -713,6 +713,10 @@ using ListingFulfiller = kj::Own<kj::CrossThreadPromiseFulfiller<SourceListing>>
 constexpr double kMinDetectionThresholdDb = -60.0;
 constexpr double kMaxDetectionThresholdDb = 120.0;
 
+// How long one call asking for listenForSpeech keeps the watch on: many polls
+// of a client that is still there, and a few looks for one that went away.
+constexpr std::uint64_t kSpeechWatchNs = 10'000'000'000;
+
 // What one detections call takes off the detector, on the loop thread, under
 // detect_lock_.
 //
@@ -1744,6 +1748,12 @@ public:
     // Event loop thread, all three. See the detector notes at the top of the
     // file for why the object is built on demand and locked as a whole.
     [[nodiscard]] Status ensure_detector();
+    // Keeps the listening watch on for kSpeechWatchNs from now.
+    void want_speech() {
+        speech_wanted_until_ns_.store(engine::load_clock_ns() + kSpeechWatchNs,
+                                      std::memory_order_relaxed);
+    }
+
     [[nodiscard]] Expected<DetectionSnapshot> detections(double min_confidence,
                                                         double min_margin);
     [[nodiscard]] Status set_detection_threshold(double threshold_db);
@@ -2286,6 +2296,11 @@ private:
     // on_frame". See THE SIGID LANE below.
     std::optional<detect::TierTwo> tier_two_;       // detect_lock_
     dsp::SampleIndex tier_two_decision_ = 0;        // detect_lock_
+
+    // The listening watch, engine::load_clock_ns at which it lapses. Written
+    // on the loop thread by a detections call that asked, read on the sigid
+    // lane. See listenForSpeech in the schema.
+    std::atomic<std::uint64_t> speech_wanted_until_ns_{0};
 
     // Turns tracks that end into capture annotations, built and dropped with
     // the detector and fed once per decision on the sigid lane. Only as live
@@ -3295,6 +3310,9 @@ public:
                 margin_bar)});
         }
 
+        if (context.getParams().getListenForSpeech()) {
+            owner_.want_speech();
+        }
         auto taken = owner_.detections(bar, margin_bar);
         if (!taken) {
             return to_exception(taken.error());
@@ -5647,6 +5665,11 @@ void ServerImpl::sigid_consume(const DetectSlot& slot) {
         if (tier_two_.has_value() && decided != tier_two_decision_) {
             tier_two_decision_ = decided;
             const engine::LoadTimer timed(load_->tier_two_ns);
+
+            // Set at every step rather than when a client asks, so a TierTwo
+            // rebuilt across a retune picks the watch up again by itself.
+            tier_two_->set_speech_watch(engine::load_clock_ns() <
+                                        speech_wanted_until_ns_.load(std::memory_order_relaxed));
             static_cast<void>(tier_two_->step(*detector_, engine_));
         }
         if (decided != published_decision_) {

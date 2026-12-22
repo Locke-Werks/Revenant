@@ -424,6 +424,10 @@ struct Track {
     // label is its deepest confirmed node once it has one.
     refine::Refinement refinement;
 
+    // Decision index of the last look the speech watch took and recorded,
+    // a listening one or a confirming one. Zero for none.
+    dsp::SampleIndex listened_at = 0;
+
     // The refine::EmitterBook entry it belongs to, zero until its first probe
     // or a birth on a remembered frequency.
     std::uint64_t emitter = 0;
@@ -1381,6 +1385,21 @@ public:
     // case of a probe outliving its signal. Nothing the detector decides
     // reads any of it.
     [[nodiscard]] Status record_probe(std::uint64_t track_id, const ProbeFinding& finding);
+
+    // Records a second opinion on a mode signal ID has read and not confirmed,
+    // refine::leans_to_voice, into the label tree and the emitter's memory
+    // alone. The track's classification stays the first answer: this look is
+    // taken because somebody may be talking, and a talker between two words is
+    // a bare carrier, which is no reason to call the signal one. For the same
+    // reason a carrier reading is not recorded at all. A look that verified a
+    // protocol belongs in record_probe.
+    [[nodiscard]] Status record_confirmation(std::uint64_t track_id, const ProbeFinding& finding);
+
+    // Records one listening look on a track, into its refinement's speech
+    // tally and its emitter's. Nothing else on the track moves: the look asked
+    // what the audio is and not what the signal is. Refused, and visible at
+    // once, as record_probe is.
+    [[nodiscard]] Status record_speech(std::uint64_t track_id, double confidence);
 
     // The integrated power spectrum the decision works on, linear, one entry
     // per fine bin, and the noise floor estimated under it. Both are for

@@ -68,7 +68,7 @@ struct Rig {
     // Stands in for the engine's speech status when set.
     std::function<revenant::Expected<revenant::rpc::TranscriptionStatus>()> speech;
     // Stands in for the engine's detections when set.
-    std::function<revenant::Expected<revenant::rpc::DetectionList>(double, double)> detections;
+    std::function<revenant::Expected<revenant::rpc::DetectionList>(double, double, bool)> detections;
     // Stands in for the desktop's registry when set.
     std::function<revenant::ui::DisplaySettings()> display;
     // Stands in for the desktop's audio/voiceGainDb when set.
@@ -1390,7 +1390,7 @@ struct DetectionRig {
     DetectionRig()
     {
         rig.use_fake_clock = true;
-        rig.detections = [this](double bar, double) -> revenant::Expected<revenant::rpc::DetectionList> {
+        rig.detections = [this](double bar, double, bool) -> revenant::Expected<revenant::rpc::DetectionList> {
             polls += 1;
             last_bar = bar;
             if (fail) {

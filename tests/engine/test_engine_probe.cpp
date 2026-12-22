@@ -543,6 +543,20 @@ TEST_CASE("a probe's bucket and dwell follow the detection and the grid", "[engi
         CHECK(shape->rate == 24'000);
         CHECK(shape->samples == 48'000);
     }
+    SECTION("a listening look takes the same bucket for its own length") {
+        for (const dsp::Hertz width : {2'700, 6'000, 11'000}) {
+            engine::ProbeRequest request{};
+            request.occupied_hz = width;
+            const auto named = engine::probe_shape(request, 75'000);
+            request.listen = characterise::SpeechDemod::Am;
+            const auto heard = engine::probe_shape(request, 75'000);
+            REQUIRE(named.has_value());
+            REQUIRE(heard.has_value());
+            CHECK(heard->rate == named->rate);
+            CHECK(static_cast<double>(heard->samples) ==
+                  engine::kProbeListenSeconds * static_cast<double>(heard->rate));
+        }
+    }
     SECTION("nothing above the channel rate") {
         CHECK(engine::probe_shape(12'000, 75'000)->rate == 48'000);
         CHECK_FALSE(engine::probe_shape(12'001, 75'000).has_value());

@@ -3171,6 +3171,95 @@ would have to be measured:
   re-run."
 
 
+## Speech
+
+Added on 2026-12-22 for auto voice. The label says AM; it does not say whether
+the carrier has a person, a song or a data burst on it, and neither do
+`confidence` and `marginConfidence`, which are how long and how strongly
+something has been there. `core/characterise/speech.h` answers that second
+question from the audio. It is this project's own signal processing: no model,
+no download and no dependency, and it does not touch `core/transcribe`, whose
+segmenter opens on level and cannot tell speech from anything else.
+
+### What it reads
+
+An extract is demodulated the way its label says and band-passed 300 to
+3000 Hz. Over 40 ms frames it measures how often the pitch glides rather than
+holding or jumping, how much of the time is pause, and how much of the
+envelope's movement is at a syllable's rate, and against those a held pitch, a
+wide pitch range and a rough one. A logistic score of the six is the
+confidence. A look at 0.8 or more heard speech.
+
+### The looks
+
+A listening look is a probe of its own: three seconds, read for speech and for
+nothing else. The label is not updated from it, because a talker between two
+words is a bare carrier and would argue for CW. Only tracks whose label is
+confirmed AM, NFM, USB or LSB are listened to, once every four seconds until
+the answer settles and every thirty after that. While a client asks for it, up
+to half the probe pool is kept for this; with no client asking, the schedule is
+what it was.
+
+One look can reach 0.67 in the tally, so the 0.75 auto voice asks for takes two
+that agree. A look that hears nothing counts 0.3 of one that hears speech, so
+a breath does not undo a talker.
+
+**The watch also asks signal ID again.** A talker on FM reads as analogue FM at
+0.5, one such reading confirms nothing, and the ordinary schedule stops at an
+emitter's first answer. Before this was found, `test_rpc_detect_voice.cpp`'s
+2.5 kHz NFM talker was never confirmed in 28 seconds and so never listened to.
+While the watch is on, a track that leans to one of the four modes without
+being confirmed is characterised again every four seconds. The answers go to
+the label tree and leave the track's classification alone, and the bar for a
+confirmed label is unchanged.
+
+### Measured
+
+Three-second looks at the 0.8 bar, through a simulated channel at 12 and 25 dB
+in 2500 Hz. Read speech is 73 LibriSpeech clips; Windows' voices are the five
+installed on the development machine; music is 1000 tracks of the FMA small
+genre set; the last row is tones, two tones, hum, sirens, tone CW, AFSK, FFSK,
+RTTY, MFSK, ALE, selective calling, DTMF, SSTV, WEFAX, PSK, OFDM, noise keyed
+at a syllable's rate, C4FM as a discriminator hears it, bare carriers and open
+squelch. The recordings are not in the tree.
+
+| Share of looks heard | AM 12 | AM 25 | NFM 12 | NFM 25 | SSB 12 | SSB 25 | looks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Read speech | 0.33 | 0.94 | 0.69 | 0.94 | 0.86 | 0.89 | 708 |
+| Windows' voices | 0.43 | 0.96 | 0.80 | 0.96 | 0.99 | 0.95 | 570 |
+| Music | 0.01 | 0.03 | 0.02 | 0.03 | 0.04 | 0.04 | 8706 |
+| Everything else | 0 | 0 | 0 | 0 | 0 | 0 | 7936 |
+
+With the tally at 0.75, over whole clips, which is what opens a receiver:
+
+| Share of clips opened | AM 12 | AM 25 | NFM 12 | NFM 25 | SSB 12 | SSB 25 | clips |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Read speech | 0.00 | 1.00 | 0.62 | 0.92 | 1.00 | 0.92 | 78 |
+| Windows' voices | 0.27 | 1.00 | 0.80 | 1.00 | 1.00 | 0.93 | 90 |
+| Music, about 18 s | 0.00 | 0.03 | 0.01 | 0.02 | 0.02 | 0.01 | 1464 |
+
+### What that does not say
+
+- The score's weights were fitted on largely these recordings. Held out by
+  reader and by track, on four-second looks, speech was 0.75, music 0.031, and
+  4 of the 7936 others were heard: two slow sirens, one MFSK and one DTMF.
+- Nothing here came off the air. The channel is noise and nothing else: no
+  fading, no splatter, no mistuned or overdriven transmitter.
+- Weak AM is mostly missed. At 12 dB the carrier has most of the power and the
+  voice is half buried, and the detector is wrong in that direction by choice.
+- Music is the error that is left. Hip-hop is the worst genre, several times
+  the average, and singing over a thin backing is a voice. A station left
+  playing is asked every thirty seconds once settled, so an hour of it is many
+  more chances than the 18 seconds in the table.
+- A sideband named on the wrong side opens a receiver on the wrong side. The
+  speech reading does not depend on the side and cannot catch it.
+
+The cases in the tree use what the tree can have: `tools/siggen/speech.h`'s
+talker with accents on and Windows' own voice, which open, and the impostors
+generated in `tests/characterise/test_speech.cpp`, which stay shut.
+`tests/rpc/test_rpc_detect_voice.cpp` runs the whole path, engine to client,
+over a talker on each mode with CW and BPSK beside them.
+
 ## Click to tune
 
 The track carries a centre, a bandwidth measured from the signal rather than
@@ -3250,6 +3339,12 @@ WHAT THIS PARAGRAPH USED TO SAY: "Since 2026-10-02 the rack header's "auto
 P25" switch, while it is on, opens a held `p25p1` receiver, heard, on every
 live or held track labelled with the P25 protocol". It was P25 only until the
 switch became "auto DV" on 2026-10-03.
+
+**Analog voice tunes itself too, on two answers rather than one.** Since
+2026-12-22 the "auto voice" switch beside auto DV opens a held receiver on a
+track signal ID has confirmed as AM, NFM, USB or LSB and on which the engine
+has heard speech. "Speech", above, is the second half. It leaves the trunk
+follower alone. `ui/models/voice_spawn.h` has the rule.
 
 WHAT THE HEADING AND THE LAST SENTENCE USED TO SAY. The heading was "What a
 click resolves against exists; what it cannot reach is the classifier", and

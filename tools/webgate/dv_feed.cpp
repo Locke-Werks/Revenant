@@ -95,6 +95,19 @@ AutoDvPass plan_auto_dv(std::span<const rpc::Detection> detections,
     return pass;
 }
 
+std::vector<ui::VoiceSpawn> plan_auto_voice(std::span<const rpc::Detection> detections,
+                                            std::span<const PlacedReceiver> receivers,
+                                            std::span<const double> dismissed_hz,
+                                            std::size_t max_receivers)
+{
+    std::vector<double> covered(dismissed_hz.begin(), dismissed_hz.end());
+    for (const PlacedReceiver& r : receivers) {
+        covered.push_back(r.hz);
+    }
+    const std::size_t room = max_receivers - std::min(receivers.size(), max_receivers);
+    return ui::plan_voice_spawns(detections, covered, room).open;
+}
+
 std::string call_owner(std::string_view opened_by)
 {
     if (opened_by.empty() || opened_by == "this phone" || opened_by == "another client") {

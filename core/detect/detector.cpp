@@ -523,6 +523,52 @@ Status Detector::record_probe(std::uint64_t track_id, const ProbeFinding& findin
     return {};
 }
 
+Status Detector::record_confirmation(std::uint64_t track_id, const ProbeFinding& finding) {
+    const auto named = [track_id](const Track& track) { return track.id == track_id; };
+    const auto owner = std::find_if(all_.begin(), all_.end(), named);
+    if (owner == all_.end()) {
+        return fail(std::format("track {} is not a track any more, so there is nothing to "
+                                "record a second look against",
+                                track_id));
+    }
+    owner->listened_at = last_decision_;
+    const bool pause = finding.may_drive_detection &&
+                       finding.family == Classification::Unmodulated && !finding.double_sideband;
+    if (!pause) {
+        ProbeFinding stamped = finding;
+        stamped.at = last_decision_;
+        refine_track(*owner, stamped);
+    }
+    if (const auto shown = std::find_if(tracks_.begin(), tracks_.end(), named);
+        shown != tracks_.end()) {
+        shown->refinement = owner->refinement;
+        shown->emitter = owner->emitter;
+        shown->listened_at = owner->listened_at;
+    }
+    return {};
+}
+
+Status Detector::record_speech(std::uint64_t track_id, double confidence) {
+    const auto named = [track_id](const Track& track) { return track.id == track_id; };
+    const auto owner = std::find_if(all_.begin(), all_.end(), named);
+    if (owner == all_.end()) {
+        return fail(std::format("track {} is not a track any more, so there is nothing to "
+                                "record a listening look against",
+                                track_id));
+    }
+    refine::observe_speech(owner->refinement.speech, confidence);
+    owner->listened_at = last_decision_;
+    if (refine::EmitterMemory* emitter = emitters_.find(owner->emitter); emitter != nullptr) {
+        emitter->refinement.speech = owner->refinement.speech;
+    }
+    if (const auto shown = std::find_if(tracks_.begin(), tracks_.end(), named);
+        shown != tracks_.end()) {
+        shown->refinement.speech = owner->refinement.speech;
+        shown->listened_at = owner->listened_at;
+    }
+    return {};
+}
+
 Status Detector::consume(const engine::SpectrumFrame& frame) {
     if (frame.geometry.bins != geometry_.bins || frame.geometry.transform != geometry_.transform ||
         frame.geometry.channels != geometry_.channels ||

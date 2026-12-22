@@ -77,7 +77,19 @@ struct SpeechSpec {
 
     // RMS over the talking part, pauses excluded, before the clip at one.
     double talking_rms = 0.3;
+
+    // How far the pitch swings either way of its slow fall, in semitones, once
+    // every kAccentSeconds: the accents a talker puts on words. Zero is the
+    // flat reading every scene here was made with, and it draws nothing from
+    // the seed, so a scene that leaves it alone is unchanged. A speech
+    // detector that listens for a moving pitch needs it: a voice with none is
+    // a monotone, and core/characterise/speech.h rightly doubts one.
+    double accent_semitones = 0.0;
 };
+
+// About one accented word in two at an ordinary talking rate, this file's
+// choice.
+inline constexpr double kAccentSeconds = 0.6;
 
 struct Speech {
     std::vector<float> audio;

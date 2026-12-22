@@ -36,6 +36,7 @@
 #include <QVariantMap>
 
 #include "models/dv_spawn.h"
+#include "models/voice_spawn.h"
 #include "models/receiver_palette.h"
 #include "models/window_raise.h"
 
@@ -640,18 +641,21 @@ void EngineLink::dismissReceiver(qulonglong key)
     if (which == 0) {
         return;
     }
-    // Recorded only while the switch is on. With it off nothing would spawn
-    // there anyway, and turning it on clears the list, because on means all of
-    // them.
-    if (auto_dv_) {
+    // Recorded only while a switch is on, and for each that is. With it off
+    // nothing would spawn there anyway, and turning it on clears the list,
+    // because on means all of them.
+    if (auto_dv_ || auto_voice_) {
         double hz = 0.0;
         if (which == pane_key_) {
             hz = static_cast<double>(receiver_absolute_hz_);
         } else if (const HeldView* view = held_view(which); view != nullptr) {
             hz = static_cast<double>(view->absolute_hz);
         }
-        if (hz != 0.0) {
+        if (hz != 0.0 && auto_dv_) {
             auto_dv_dismissed_hz_.push_back(hz);
+        }
+        if (hz != 0.0 && auto_voice_) {
+            auto_voice_dismissed_hz_.push_back(hz);
         }
     }
 
@@ -672,6 +676,7 @@ void EngineLink::clearReceivers()
     if (auto_dv_) {
         apply_auto_dv(false, false);
     }
+    setAutoVoice(false);
 
     // A copy of the keys: every remove changes the rack. The pane goes last,
     // because removeReceiver focuses whatever took its place, and a pane moved
@@ -699,7 +704,7 @@ void EngineLink::clearReceivers()
 
 bool EngineLink::rackClearable() const
 {
-    if (auto_dv_) {
+    if (auto_dv_ || auto_voice_) {
         return true;
     }
     return !rack_.entries().empty();
@@ -771,21 +776,9 @@ void EngineLink::spawn_dv_receivers()
         removeRackReceiver(key);
     }
 
-    // Every receiver's centre, the pane's from the record its tune kept and the
-    // held ones' from their views, which exist from the moment one is asked for.
-    // So a receiver spawned last pass and not yet answered by the engine still
-    // covers its frequency, and a pass cannot open it twice.
-    std::vector<double> covered = auto_dv_dismissed_hz_;
+    std::vector<double> covered = rack_centres_hz();
+    covered.insert(covered.end(), auto_dv_dismissed_hz_.begin(), auto_dv_dismissed_hz_.end());
     covered.insert(covered.end(), auto_dv_retired_hz_.begin(), auto_dv_retired_hz_.end());
-    for (const RackEntry& entry : rack_.entries()) {
-        if (entry.key == pane_key_) {
-            if (receiver_absolute_hz_ != 0) {
-                covered.push_back(static_cast<double>(receiver_absolute_hz_));
-            }
-        } else if (const HeldView* view = held_view(entry.key); view != nullptr) {
-            covered.push_back(static_cast<double>(view->absolute_hz));
-        }
-    }
 
     const std::size_t room = kMaxReceivers - std::min(rack_.size(), kMaxReceivers);
     const DvSpawnPlan plan = plan_dv_spawns(shown_.detections, covered, room);
@@ -815,6 +808,83 @@ void EngineLink::spawn_dv_receivers()
                               .arg(QString::fromUtf8(spawn.protocol.data(),
                                                      static_cast<qsizetype>(spawn.protocol.size())))
                               .arg(hz / 1e6, 0, 'f', 4));
+        }
+    }
+
+    if (!plan.open.empty()) {
+        post_audio_wants();
+        emit rackChanged();
+    }
+}
+
+std::vector<double> EngineLink::rack_centres_hz() const
+{
+    std::vector<double> centres;
+    for (const RackEntry& entry : rack_.entries()) {
+        if (entry.key == pane_key_) {
+            if (receiver_absolute_hz_ != 0) {
+                centres.push_back(static_cast<double>(receiver_absolute_hz_));
+            }
+        } else if (const HeldView* view = held_view(entry.key); view != nullptr) {
+            centres.push_back(static_cast<double>(view->absolute_hz));
+        }
+    }
+    return centres;
+}
+
+void EngineLink::setAutoVoice(bool on)
+{
+    if (auto_voice_ == on) {
+        return;
+    }
+    auto_voice_ = on;
+    auto_voice_dismissed_hz_.clear();
+    auto_voice_noted_hz_.clear();
+    listen_for_speech_.store(on, std::memory_order_release);
+    emit autoVoiceChanged();
+    emit rackChanged();
+
+    // The trunk tracker keeps its receivers: it follows digital calls, and
+    // one it holds covers its own frequency here like any other.
+
+    // At once, for what the engine has already listened to. On a first turn
+    // on that is nothing yet: it starts listening on the next poll.
+    spawn_voice_receivers();
+}
+
+void EngineLink::spawn_voice_receivers()
+{
+    if (!auto_voice_ || !connected_ || !sourceOpen()) {
+        return;
+    }
+    std::vector<double> covered = rack_centres_hz();
+    covered.insert(covered.end(), auto_voice_dismissed_hz_.begin(), auto_voice_dismissed_hz_.end());
+
+    const std::size_t room = kMaxReceivers - std::min(rack_.size(), kMaxReceivers);
+    const VoiceSpawnPlan plan = plan_voice_spawns(shown_.detections, covered, room);
+
+    // Held, never focused, with the mode's own filter, as auto DV's are.
+    for (const VoiceSpawn& spawn : plan.open) {
+        const auto key = rack_.add();
+        if (!key) {
+            break;
+        }
+        rpc::VrxParams params;
+        params.demod = spawn.demod;
+        add_held_receiver(*key, spawn.centre_hz, params);
+    }
+
+    for (const VoiceSpawn& spawn : plan.no_room) {
+        const bool noted =
+            std::any_of(auto_voice_noted_hz_.begin(), auto_voice_noted_hz_.end(),
+                        [&](double seen) { return covers_voice(spawn, seen); });
+        if (!noted) {
+            auto_voice_noted_hz_.push_back(spawn.centre_hz);
+            set_rack_note(
+                QStringLiteral("auto voice: no receiver for %1 at %2 MHz, the rack is full")
+                    .arg(QString::fromUtf8(spawn.mode.data(),
+                                           static_cast<qsizetype>(spawn.mode.size())))
+                    .arg(spawn.centre_hz / 1e6, 0, 'f', 4));
         }
     }
 

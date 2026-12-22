@@ -46,6 +46,10 @@ struct VoiceSceneSpec {
     std::uint64_t seed = 20260924;
     double snr_2500_db = 20.0;
     double noise_dbfs = -60.0;
+
+    // siggen_speech::SpeechSpec::accent_semitones for every talker. Zero is
+    // the flat reading the voice survey's numbers were taken on.
+    double accent_semitones = 0.0;
 };
 
 // What each slot holds and the label a correct detector would put on it.

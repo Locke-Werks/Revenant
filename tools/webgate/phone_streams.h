@@ -144,7 +144,8 @@ struct StreamsConfig {
     // Where the detections are read each poll. Empty reads the engine with the
     // session's confidence bar; tests supply one, since the real detector's
     // tracks cannot be steered.
-    std::function<Expected<rpc::DetectionList>(double, double)> detections;
+    // The third argument is whether auto voice wants the engine listening.
+    std::function<Expected<rpc::DetectionList>(double, double, bool)> detections;
 
     // How often detections are polled while the phone has a view set.
     std::chrono::milliseconds detection_poll{500};
@@ -377,6 +378,12 @@ private:
     void refresh_calls();
     void refresh_trunk();
     void run_auto_dv(const rpc::DetectionList& list);
+
+    // The same for auto voice.
+    void run_auto_voice(const rpc::DetectionList& list);
+
+    // Every receiver of the session at its absolute frequency.
+    [[nodiscard]] std::vector<PlacedReceiver> placed_receivers() const;
     void apply_dv_switches();
     void refresh_trunk_settings();
     void send_dv_state();

@@ -356,11 +356,11 @@ template <class Change>
     if (!vrx) {
         return std::unexpected(vrx.error());
     }
-    // While Auto DV is on, a receiver the phone takes away means "not that
+    // While Auto DV or auto voice is on, a receiver the phone takes away means "not that
     // frequency", as the desktop's dismissReceiver does, or the next pass
     // would open it again.
     std::optional<double> dismissed;
-    if (session.auto_dv()) {
+    if (session.auto_dv() || session.auto_voice()) {
         if (const auto* params = session.last_params(*vrx)) {
             if (const auto center = source_center(session)) {
                 dismissed = static_cast<double>(*center + params->center);
@@ -370,8 +370,11 @@ template <class Change>
     if (auto removed = session.client().remove_vrx(*vrx); !removed) {
         return std::unexpected(removed.error());
     }
-    if (dismissed) {
+    if (dismissed && session.auto_dv()) {
         session.auto_dv_dismissed().push_back(*dismissed);
+    }
+    if (dismissed && session.auto_voice()) {
+        session.auto_voice_dismissed().push_back(*dismissed);
     }
     session.auto_dv_spawned().erase(*vrx);
     session.forget(*vrx);
@@ -877,6 +880,21 @@ template <class Edit>
     return JsonObject().add_bool("on", *on).str();
 }
 
+// Auto voice, beside Auto DV and independent of it. The trunk tracker is left
+// alone: it follows digital calls, and a receiver it holds covers its own
+// frequency.
+[[nodiscard]] Result op_auto_voice(PhoneSession& session, const Command& command)
+{
+    const auto on = command.get_bool("on");
+    if (!on) {
+        return std::unexpected(on.error());
+    }
+    if (session.auto_voice() != *on) {
+        session.set_auto_voice(*on);
+    }
+    return JsonObject().add_bool("on", *on).str();
+}
+
 [[nodiscard]] Result op_trunk_follow(PhoneSession& session, const Command& command)
 {
     const auto on = command.get_bool("on");
@@ -977,6 +995,7 @@ template <class Edit>
 {
     const std::string_view op = command.op;
     if (op == "autoDv") return op_auto_dv(session, command);
+    if (op == "autoVoice") return op_auto_voice(session, command);
     if (op == "trunkFollow") return op_trunk_follow(session, command);
     if (op == "trunkStatus") return op_trunk_status(session, command);
     if (op == "setTrunkRules") return op_set_trunk_rules(session, command);
@@ -1118,6 +1137,7 @@ std::string dv_state_event(const PhoneSession& session)
                                            : std::string("null");
     return event("dv", JsonObject()
                            .add_bool("autoDv", session.auto_dv())
+                           .add_bool("autoVoice", session.auto_voice())
                            .add_raw("follow", follow_json)
                            .add_u64("maxFollowers", session.desktop_max_followers()));
 }

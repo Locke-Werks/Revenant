@@ -55,6 +55,8 @@ const shapes = {
     "dock": { stroke: "M10 14L20 4M10 8v6h6" + frame },
     "mute": { stroke: speakerBody + "M16 9l5 6M21 9l-5 6" },
     "speaker": { stroke: speakerBody + "M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" },
+    // Somebody talking: a mouth's worth of head and two arcs of sound.
+    "voice": { stroke: circle(9, 8, 4) + "M2.5 21v-1.5a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5V21M16.5 5a4.5 4.5 0 0 1 0 6M19.5 2.5a8.5 8.5 0 0 1 0 11" },
     "headphones": { stroke: "M4 16v-4a8 8 0 0 1 16 0v4" + rect(3, 15, 4, 6, 1) + rect(17, 15, 4, 6, 1) },
     "reset": { stroke: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5" },
     "copy": { stroke: rect(8, 8, 12, 12, 2) + "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" },

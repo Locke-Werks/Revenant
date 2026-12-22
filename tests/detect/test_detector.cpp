@@ -2918,3 +2918,90 @@ TEST_CASE("a spur a probe renames is withdrawn", "[detect][spur]") {
     REQUIRE(track != nullptr);
     CHECK_FALSE(track->spur);
 }
+
+// REJECTS: a watch that listens to a track nobody has named, that asks again
+// at once, that never slows down on a music station, or that listens to a
+// track off the air.
+TEST_CASE("the listening watch looks again soon, then slowly once it is settled",
+          "[detect][tier-two][speech]") {
+    detect::TierTwoConfig config;
+    config.source_rate = 1'000'000;
+    const auto at = [](double seconds) {
+        return static_cast<dsp::SampleIndex>(seconds * 1'000'000.0);
+    };
+
+    detect::Track track;
+    track.state = detect::TrackState::Live;
+    CHECK_FALSE(detect::TierTwo::due_listen(track, at(10.0), config));
+
+    detect::refine::Reading nfm;
+    nfm.family = characterise::ModulationFamily::AnalogueFm;
+    nfm.family_confidence = 0.9;
+    nfm.bandwidth_hz = 11'000.0;
+    for (int i = 0; i < 4; ++i) {
+        detect::refine::observe(track.refinement, nfm);
+    }
+    CHECK(detect::TierTwo::due_listen(track, at(10.0), config));
+
+    track.state = detect::TrackState::Held;
+    CHECK_FALSE(detect::TierTwo::due_listen(track, at(10.0), config));
+    track.state = detect::TrackState::Live;
+
+    track.listened_at = at(10.0);
+    detect::refine::observe_speech(track.refinement.speech, 0.9);
+    CHECK_FALSE(detect::TierTwo::due_listen(track, at(10.0 + config.listen_seconds - 0.5), config));
+    CHECK(detect::TierTwo::due_listen(track, at(10.0 + config.listen_seconds), config));
+
+    SECTION("settled by hearing speech") {
+        detect::refine::observe_speech(track.refinement.speech, 0.9);
+    }
+    SECTION("settled by not hearing it for long enough") {
+        track.refinement.speech = {};
+        for (std::uint32_t i = 0; i < detect::kListenPatience; ++i) {
+            detect::refine::observe_speech(track.refinement.speech, 0.1);
+        }
+    }
+    CHECK_FALSE(detect::TierTwo::due_listen(track, at(10.0 + config.listen_seconds), config));
+    CHECK(detect::TierTwo::due_listen(track, at(10.0 + config.listen_settled_seconds), config));
+}
+
+// REJECTS: a watch that waits for ever on a talker's one half-sure reading,
+// which is all the ordinary schedule takes of an emitter it has named, and one
+// that asks again about a signal that is confirmed, or is no voice.
+TEST_CASE("the watch asks signal ID again about a voice mode it has not confirmed",
+          "[detect][tier-two][speech]") {
+    detect::TierTwoConfig config;
+    config.source_rate = 1'000'000;
+    const auto at = [](double seconds) {
+        return static_cast<dsp::SampleIndex>(seconds * 1'000'000.0);
+    };
+    detect::Track track;
+    track.state = detect::TrackState::Live;
+    CHECK_FALSE(detect::TierTwo::due_confirm(track, at(10.0), config));
+
+    detect::refine::Reading nfm;
+    nfm.family = characterise::ModulationFamily::AnalogueFm;
+    nfm.family_confidence = 0.5;
+    nfm.bandwidth_hz = 11'000.0;
+    detect::refine::observe(track.refinement, nfm);
+    track.last_probe.at = at(10.0);
+    REQUIRE(track.refinement.deepest() == detect::refine::Node::Root);
+    CHECK_FALSE(detect::TierTwo::due_confirm(track, at(11.0), config));
+    CHECK(detect::TierTwo::due_confirm(track, at(10.0 + config.listen_seconds), config));
+    CHECK_FALSE(detect::TierTwo::due_listen(track, at(20.0), config));
+
+    detect::refine::observe(track.refinement, nfm);
+    REQUIRE(track.refinement.deepest() == detect::refine::Node::Nfm);
+    CHECK_FALSE(detect::TierTwo::due_confirm(track, at(20.0), config));
+    CHECK(detect::TierTwo::due_listen(track, at(20.0), config));
+
+    detect::Track data;
+    data.state = detect::TrackState::Live;
+    detect::refine::Reading psk;
+    psk.family = characterise::ModulationFamily::Psk;
+    psk.family_confidence = 0.4;
+    psk.bandwidth_hz = 3'000.0;
+    psk.order = 2;
+    detect::refine::observe(data.refinement, psk);
+    CHECK_FALSE(detect::TierTwo::due_confirm(data, at(20.0), config));
+}

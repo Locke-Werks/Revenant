@@ -178,7 +178,13 @@ Speech synthesise_speech(const SpeechSpec& spec) {
                         const double through =
                             static_cast<double>(k - phrase_start) /
                             static_cast<double>(std::max<std::size_t>(1, phrase_end - phrase_start));
-                        const double f0 = f0_start * (1.0 - 0.2 * through);
+                        const double accent =
+                            spec.accent_semitones / 12.0 *
+                            std::sin(2.0 * std::numbers::pi *
+                                     static_cast<double>(k - phrase_start) /
+                                     (kAccentSeconds * rate));
+                        const double f0 =
+                            f0_start * (1.0 - 0.2 * through) * std::exp2(accent);
                         const double period = rate / f0 * (1.0 + 0.01 * gaussian(engine));
                         next_pulse += std::max(period, 1.0);
                         excitation = 1.0;

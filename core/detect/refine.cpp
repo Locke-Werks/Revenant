@@ -326,6 +326,45 @@ bool wants_refinement(const Refinement& refinement) {
            refinement.observations < kMaxRefineObservations;
 }
 
+double SpeechTally::confidence() const {
+    return support / (support + against + kPrior);
+}
+
+void observe_speech(SpeechTally& tally, double confidence) {
+    const double p = std::clamp(confidence, 0.0, 1.0);
+    tally.support *= static_cast<float>(kRetain);
+    tally.against *= static_cast<float>(kRetain);
+    if (p >= characterise::kSpeechHeard) {
+        tally.support += static_cast<float>(p);
+    } else {
+        tally.against += static_cast<float>(kSpeechMissWeight * (1.0 - p));
+    }
+    ++tally.looks;
+}
+
+bool leans_to_voice(const Refinement& refinement) {
+    if (refinement.deepest() != Node::Root) {
+        return false;
+    }
+    switch (refinement.candidate()) {
+        case Node::Am:
+        case Node::Nfm:
+        case Node::Usb:
+        case Node::Lsb: return true;
+        default: return false;
+    }
+}
+
+characterise::SpeechDemod listenable(const Refinement& refinement) {
+    switch (refinement.deepest()) {
+        case Node::Am: return characterise::SpeechDemod::Am;
+        case Node::Nfm: return characterise::SpeechDemod::Fm;
+        case Node::Usb: return characterise::SpeechDemod::Usb;
+        case Node::Lsb: return characterise::SpeechDemod::Lsb;
+        default: return characterise::SpeechDemod::None;
+    }
+}
+
 EmitterMemory* EmitterBook::match(dsp::Hertz center, dsp::Hertz bandwidth) {
     EmitterMemory* best = nullptr;
     dsp::Hertz best_distance = std::numeric_limits<dsp::Hertz>::max();

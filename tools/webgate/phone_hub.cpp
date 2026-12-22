@@ -876,6 +876,8 @@ bool PhoneHub::rebuild_on(Resident& resident, JsonObject& fields,
     // back on the new engine. Receiver ids are mapped below as they come back.
     fresh->set_auto_dv(old_session.auto_dv());
     fresh->auto_dv_dismissed() = old_session.auto_dv_dismissed();
+    fresh->set_auto_voice(old_session.auto_voice());
+    fresh->auto_voice_dismissed() = old_session.auto_voice_dismissed();
     fresh->set_trunk_rules(old_session.trunk_rules());
     fresh->set_dv_watch(old_session.dv_watch());
 

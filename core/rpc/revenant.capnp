@@ -1750,6 +1750,20 @@ struct Detection {
     # detection arrives with kind unknown and probes zero, which is what a
     # client that predates this field reads too.
     label @15 :DetectionLabel;
+
+    # Whether the engine has HEARD SPEECH on it: 0 to 1, from listening looks
+    # that demodulate a few seconds of the signal and score the audio for a
+    # talking voice. Not `confidence`, not `marginConfidence` and not the
+    # label's: a clean AM carrier playing music is confident on all three and
+    # stays low here. One look cannot take it past 0.67, so 0.75 and up means
+    # two that agreed.
+    #
+    # speechLooks is how many looks it is made of. ZERO LOOKS IS NOT SILENCE:
+    # nobody has listened. Looks are taken only while a client asks for them,
+    # with listenForSpeech on detections, and only on a label of AM, NFM, USB
+    # or LSB. A server that predates these two fields reads as zero looks.
+    speechConfidence @16 :Float64;
+    speechLooks @17 :UInt32;
 }
 
 # What a detection is, as detect::TrackLabel carries it.
@@ -3291,7 +3305,14 @@ interface Session {
     # is 1 - 0.5*exp(-(margin - threshold)/6), which approaches one without
     # arriving, so a bar of one lists nothing however strong the signal is and
     # an empty list is also what a dead band looks like.
-    detections @10 (minConfidence :Float64, minMargin :Float64)
+    #
+    # listenForSpeech asks the engine to spend probe receivers on listening to
+    # the analogue voice signals it has labelled, which is what fills
+    # Detection.speechConfidence. It is a watch and not a query: it stays on
+    # for ten seconds after the last call that asked, so a client that polls
+    # keeps it on and one that goes away lets it lapse. A server that predates
+    # the parameter ignores it and every detection reads zero looks.
+    detections @10 (minConfidence :Float64, minMargin :Float64, listenForSpeech :Bool = false)
         -> (detections :DetectionList);
 
     # The detector's other knob, in dB of SNR in the 2500 Hz reference

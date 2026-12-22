@@ -1300,7 +1300,8 @@ void EngineLink::poll_detections()
     }
 
     auto listed = client_->detections(confidence_bar_.load(std::memory_order_acquire),
-                                      margin_bar_.load(std::memory_order_acquire));
+                                      margin_bar_.load(std::memory_order_acquire),
+                                      listen_for_speech_.load(std::memory_order_acquire));
     if (!listed) {
         // Two unrelated failures arrive here as the same Expected, and only
         // one of them is anything an operator can act on. Ask which.
@@ -1377,6 +1378,7 @@ void EngineLink::adopt_detections()
     if (decided) {
         sample_known_carrier(true);
         spawn_dv_receivers();
+        spawn_voice_receivers();
     }
 }
 

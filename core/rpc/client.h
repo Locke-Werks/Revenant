@@ -461,8 +461,16 @@ public:
     //
     // Fails on an engine built with no spectrum stage, in that engine's own
     // words, because the detector works on spectrum frames.
+    //
+    // `listen_for_speech` keeps the engine's listening watch on, which is what
+    // fills Detection::speech_confidence. It lapses ten seconds after the last
+    // call that asked, so a caller that wants it asks on every poll.
     [[nodiscard]] virtual Expected<DetectionList> detections(double min_confidence,
-                                                             double min_margin) = 0;
+                                                             double min_margin,
+                                                             bool listen_for_speech) = 0;
+    [[nodiscard]] Expected<DetectionList> detections(double min_confidence, double min_margin) {
+        return detections(min_confidence, min_margin, false);
+    }
 
     // The detector's other threshold, in dB of SNR in the 2500 Hz reference
     // bandwidth, and the one that changes what the detector FINDS rather than

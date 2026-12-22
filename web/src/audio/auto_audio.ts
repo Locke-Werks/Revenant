@@ -1,5 +1,5 @@
-// Turns the phone's audio on by itself once there is something Auto DV made
-// to hear: a DV receiver, or Auto DV switched on. Without it a call on a
+// Turns the phone's audio on by itself once there is something Auto DV
+// or auto voice made to hear: a DV receiver, or either switched on. Without it a call on a
 // receiver the phone never selected is decoded and captioned in silence.
 //
 // It asks once while audio is off and stays out of the way once it is on.
@@ -41,7 +41,7 @@ export class AutoAudio {
     this.refused = false;
   }
 
-  // wants: a DV receiver exists or Auto DV is on.
+  // wants: a DV receiver exists, or Auto DV or auto voice is on.
   update(wants: boolean): void {
     const audio = this.deps.audio;
     if (!wants || audio.on || this.asking || this.refused) return;

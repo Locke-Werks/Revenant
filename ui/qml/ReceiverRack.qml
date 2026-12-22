@@ -84,6 +84,24 @@ ColumnLayout {
                  : "open a receiver on every P25, DMR, D-STAR, TETRA and M17 signal the detector finds, and keep it")
         }
 
+        // The same for analog voice: one on every AM, NFM, USB or LSB signal
+        // the engine both names and hears somebody talking on.
+        // models/voice_spawn.h has the rule. Either switch, or both.
+        RButton {
+            flat: true
+            checkable: true
+            checked: engineLink.autoVoice
+            text: "auto voice"
+            iconName: "voice"
+            label: rack.roomy ? "auto voice" : ""
+            ink: Theme.inkDim
+            enabled: engineLink.sourceOpen
+            onClicked: engineLink.autoVoice = !engineLink.autoVoice
+            tip: "auto voice: " + (engineLink.autoVoice
+                 ? "opening a receiver on every analog signal with speech on it; a receiver you remove stays removed"
+                 : "open a receiver on every AM, NFM, USB and LSB signal the engine hears speech on, and keep it")
+        }
+
         // The key table's "put a new receiver on the span centre", for a
         // mouse. The span's double click is the other way to add one.
         RButton {
@@ -98,18 +116,20 @@ ColumnLayout {
                  + "  " + KeyMap.keysText("receiver.add")
         }
 
-        // Every receiver at once. Turns auto DV off as well, or it would open
-        // the digital voice ones again at its next pass.
+        // Every receiver at once. Turns auto DV and auto voice off as well, or
+        // they would open theirs again at the next pass.
         RButton {
             flat: true
             text: "clear all"
             iconName: "trash"
             label: rack.roomy ? "clear all" : ""
             ink: Theme.inkDim
-            enabled: engineLink.rackClearable || engineLink.autoDv
+            enabled: engineLink.rackClearable || engineLink.autoDv || engineLink.autoVoice
             onClicked: engineLink.clearReceivers()
             tip: "clear all: " + (engineLink.autoDv
-                 ? "remove every receiver and turn auto DV off; the trunk tracker stays held until auto DV is turned on and off again"
+                 ? "remove every receiver and turn auto DV" + (engineLink.autoVoice ? " and auto voice" : "")
+                   + " off; the trunk tracker stays held until auto DV is turned on and off again"
+                 : engineLink.autoVoice ? "remove every receiver and turn auto voice off"
                  : "remove every receiver the rack can remove")
         }
 

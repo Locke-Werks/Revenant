@@ -504,12 +504,12 @@ void PhoneStreams::on_reply(const Command& reply_to, std::string reply)
     if (command->op == "openSource" || command->op == "setCenter") {
         refresh_source();
     }
-    if (command->op == "autoDv" || command->op == "trunkFollow") {
+    if (command->op == "autoDv" || command->op == "autoVoice" || command->op == "trunkFollow") {
         send_dv_state();
     }
-    if (command->op == "autoDv") {
+    if (command->op == "autoDv" || command->op == "autoVoice") {
         // At once rather than at the next poll, so the switch answers with
-        // the digital voice already on the span, as the desktop's does.
+        // what is already on the span, as the desktop's does.
         last_detection_poll_.reset();
         refresh_detections();
     }
@@ -663,21 +663,27 @@ void PhoneStreams::refresh_transcription()
 void PhoneStreams::refresh_detections()
 {
     const auto& view = session_.view();
-    // Auto DV reads the detections whether or not a phone is looking, which
-    // is what lets it keep opening receivers while the phone is locked.
-    if (!view && !session_.auto_dv()) {
+    // Auto DV and auto voice read the detections whether or not a phone is
+    // looking, which is what lets them keep opening receivers while the phone
+    // is locked.
+    if (!view && !session_.auto_dv() && !session_.auto_voice()) {
         return;
     }
     last_detection_poll_ = now();
     // The detector is built by the first request, so nothing is asked of it
     // until a phone is actually looking.
-    const auto list = config_.detections ? config_.detections(session_.min_confidence(), 0.0)
-                                         : session_.client().detections(session_.min_confidence(), 0.0);
+    const double bar = session_.min_confidence();
+    const bool listen = session_.auto_voice();
+    const auto list = config_.detections ? config_.detections(bar, 0.0, listen)
+                                         : session_.client().detections(bar, 0.0, listen);
     if (!list) {
         return;
     }
     if (session_.auto_dv()) {
         run_auto_dv(*list);
+    }
+    if (session_.auto_voice()) {
+        run_auto_voice(*list);
     }
     if (!view) {
         return;
@@ -1671,11 +1677,8 @@ void PhoneStreams::refresh_trunk()
     }
 }
 
-void PhoneStreams::run_auto_dv(const rpc::DetectionList& list)
+std::vector<PlacedReceiver> PhoneStreams::placed_receivers() const
 {
-    if (!source_open_) {
-        return;
-    }
     std::vector<PlacedReceiver> placed;
     for (const auto vrx : session_.receiver_ids()) {
         if (const auto* params = session_.last_params(vrx)) {
@@ -1683,6 +1686,43 @@ void PhoneStreams::run_auto_dv(const rpc::DetectionList& list)
                 PlacedReceiver{vrx, static_cast<double>(source_center_ + params->center)});
         }
     }
+    return placed;
+}
+
+void PhoneStreams::run_auto_voice(const rpc::DetectionList& list)
+{
+    if (!source_open_) {
+        return;
+    }
+    // After run_auto_dv, so a receiver that pass opened covers its frequency.
+    const auto wanted =
+        plan_auto_voice(list.detections, placed_receivers(), session_.auto_voice_dismissed());
+    bool changed = false;
+    for (const ui::VoiceSpawn& spawn : wanted) {
+        rpc::VrxParams params;
+        params.demod = spawn.demod;
+        params.center = static_cast<std::int64_t>(std::llround(spawn.centre_hz)) - source_center_;
+        const auto id = session_.client().add_vrx(params);
+        if (!id) {
+            dv_log("auto voice could not open " + std::string(spawn.mode) + " at " +
+                   std::to_string(spawn.centre_hz / 1e6) + " MHz: " + id.error().message);
+            continue;
+        }
+        session_.learn(*id, params);
+        known_.insert(*id);
+        changed = true;
+    }
+    if (changed) {
+        reconcile();
+    }
+}
+
+void PhoneStreams::run_auto_dv(const rpc::DetectionList& list)
+{
+    if (!source_open_) {
+        return;
+    }
+    const std::vector<PlacedReceiver> placed = placed_receivers();
     auto& spawned = session_.auto_dv_spawned();
     std::erase_if(spawned, [this](std::uint64_t vrx) { return !session_.has_receiver(vrx); });
     const AutoDvPass pass = plan_auto_dv(list.detections, placed, spawned,

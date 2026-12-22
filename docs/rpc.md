@@ -311,6 +311,15 @@ saying it was not.
 that bar, ascending in frequency, plus the decision counters, the total held
 before the bar, the threshold in force and `detectorHoldSeconds`.
 
+**`listenForSpeech` asks the engine to listen as well.** Since 2026-12-22, and
+false for a client that does not know it. While some client's calls set it, the
+engine gives the signals it has named AM, NFM, USB or LSB short listening looks
+on its probe receivers, and each `Detection` carries `speechConfidence` and
+`speechLooks`. It lapses ten seconds after the last call that set it, so a
+client that goes away stops costing probes with nothing to clean up. A
+`speechConfidence` of zero with zero looks means not listened to, which is not
+the same as listened to and silent. `docs/detection.md`, "Speech".
+
 **Polled and not subscribed**, which is the opposite of everything above it.
 A spectrum frame is produced whether anyone is looking or not and an old one
 is still a measurement of the band at that instant. A track list is state: it
@@ -2029,8 +2038,9 @@ passes through them.
 On 2026-10-03, and encoded rather than re-decided anywhere below:
 
 - **One global switch.** While it is on the engine transcribes every receiver
-  that makes speech. It is independent of the rack's "auto DV" switch, which
-  only opens receivers.
+  that makes speech. It is independent of the rack's "auto DV" and "auto
+  voice" switches, which only open receivers. Auto voice listens for speech
+  with a detector of its own and needs neither this switch nor the model.
 - **How an utterance is cut depends on the receiver.** Digital voice by call:
   P25, and D-STAR and DMR when a vocoder plugin is loaded, since without one
   their voice is silence and nothing is cut. Analogue by squelch, for a

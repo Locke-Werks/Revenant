@@ -245,3 +245,145 @@ TEST_CASE("a talker on AM or NFM is one detection on the wire", "[gpu][rpc][dete
         }
     }
 }
+
+// REJECTS: an engine that listens without being asked, that hears speech on
+// anything but a talker, that hears it and does not say so, or whose listening
+// looks take a name away. The scene has a talker on every mode auto voice
+// opens and the controls it must not, through the real probes.
+TEST_CASE("the engine says which signals have somebody talking on them, when asked",
+          "[gpu][rpc][detect][speech]") {
+    REVENANT_NEEDS_GPU();
+
+    siggen_voice::VoiceSceneSpec spec;
+    spec.seconds = 28.0;
+    spec.seed = 20260924;
+    spec.snr_2500_db = 30.0;
+    spec.accent_semitones = 3.0;
+    auto scene = siggen_voice::build_voice_scene(spec);
+    INFO(message_of(scene));
+    REQUIRE(scene.has_value());
+
+    const std::filesystem::path path = test::unique_temp_path("revenant-rpc-speech", ".cf32");
+    struct Remove {
+        std::filesystem::path path;
+        ~Remove() {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+    } const remove{path};
+    {
+        std::FILE* file = std::fopen(path.string().c_str(), "wb");
+        REQUIRE(file != nullptr);
+        const auto written = siggen_voice::render_voice_scene(
+            spec, [&](std::span<const std::complex<float>> block) -> Status {
+                if (std::fwrite(block.data(), sizeof(std::complex<float>), block.size(), file) !=
+                    block.size()) {
+                    return fail("short write");
+                }
+                return {};
+            });
+        std::fclose(file);
+        INFO(message_of(written));
+        REQUIRE(written.has_value());
+    }
+
+    engine::EngineConfig config;
+    config.gpu_index = -1;
+    config.channels = 32;
+    config.taps_per_branch = 17;
+    config.ring_seconds = 0.5;
+    config.block_samples = 32'768;
+    config.probe_receivers = 4;
+    config.spectrum_transform = 2048;
+    config.pace = 4.0;
+    auto created = engine::Engine::create(config);
+    INFO(message_of(created));
+    REQUIRE(created.has_value());
+    engine::Engine& eng = **created;
+    const auto opened = eng.open_source("file:///" + path.generic_string() +
+                                        "?rate=" + std::to_string(siggen_voice::kVoiceSceneRate) +
+                                        "&format=cf32&center=" + std::to_string(kCentre));
+    INFO(message_of(opened));
+    REQUIRE(opened.has_value());
+
+    rpc::ServerOptions server_options;
+    const rpc::Token token = test::test_token();
+    server_options.token.assign(token.begin(), token.end());
+    auto served = rpc::Server::create(eng, server_options);
+    INFO(message_of(served));
+    REQUIRE(served.has_value());
+    auto connected = rpc::Client::connect("127.0.0.1", (*served)->port(), token);
+    INFO(message_of(connected));
+    REQUIRE(connected.has_value());
+    rpc::Client& client = **connected;
+    REQUIRE(client.detections(0.0, 0.0).has_value());
+
+    std::atomic<bool> finished{false};
+    Status ran;
+    std::thread runner([&] {
+        ran = eng.run();
+        finished.store(true);
+    });
+
+    // The first two seconds of the wall clock, eight of the scene's, without
+    // asking: nothing is listened to.
+    std::uint32_t unasked = 0;
+    std::uint32_t faults = 0;
+    const auto began = std::chrono::steady_clock::now();
+    while (!finished.load() && std::chrono::steady_clock::now() < began + std::chrono::seconds(60)) {
+        const bool ask = std::chrono::steady_clock::now() > began + std::chrono::seconds(2);
+        auto answered = client.detections(0.0, 0.0, ask);
+        if (!answered) {
+            ++faults;
+        } else if (!ask) {
+            for (const rpc::Detection& detection : answered->detections) {
+                unasked += detection.speech_looks;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!finished.load()) {
+        static_cast<void>(eng.stop());
+    }
+    runner.join();
+    INFO(message_of(ran));
+    REQUIRE(ran.has_value());
+    CHECK(faults == 0);
+    CHECK(unasked == 0);
+
+    auto last = client.detections(0.0, 0.0);
+    REQUIRE(last.has_value());
+    int talkers = 0;
+    int heard = 0;
+    for (const siggen_voice::VoiceTruth& truth : scene->truth) {
+        const bool talker = truth.label == "AM" || truth.label == "NFM" || truth.label == "USB" ||
+                            truth.label == "LSB";
+        bool spoke = false;
+        for (const rpc::Detection& detection : last->detections) {
+            if (detection.center_hz < kCentre + truth.low_hz - 1'000 ||
+                detection.center_hz > kCentre + truth.high_hz + 1'000 ||
+                (detection.state != rpc::TrackState::Live &&
+                 detection.state != rpc::TrackState::Held)) {
+                continue;
+            }
+            std::println("  {:<8} {:<6} speech {:.2f} after {} looks", truth.name,
+                         detection.label.name, detection.speech_confidence,
+                         detection.speech_looks);
+            INFO(truth.name << " as " << detection.label.name);
+            if (!talker) {
+                CHECK(detection.speech_looks == 0);
+                CHECK(detection.speech_confidence == 0.0);
+            } else {
+                CHECK(detection.label.name == truth.label);
+                spoke = spoke || detection.speech_confidence >= 0.75;
+            }
+        }
+        talkers += talker ? 1 : 0;
+        heard += spoke ? 1 : 0;
+    }
+    std::println("  {} of {} talkers heard", heard, talkers);
+
+    // Not all of them: a talker drawing breath through both of its looks is
+    // heard later than the scene lasts.
+    CHECK(heard * 3 >= talkers * 2);
+}

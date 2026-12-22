@@ -330,7 +330,7 @@ same thing.
   `vrx` turns it on with no lead; with a `vrx` it also makes that receiver the
   lead. `audio {on:false}` turns it off and forgets the lead. So the receivers
   Auto DV opens are heard with nothing selected. The phone turns its audio on
-  by itself when a DV receiver exists or Auto DV is on
+  by itself when a DV receiver exists or Auto DV or Auto voice is on
   (`web/src/audio/auto_audio.ts`); outside a tap iOS will not start the
   AudioContext, so the "tap to play" note shows until a tap does.
 - The gateway subscribes audio for every receiver while the phone's audio is
@@ -396,11 +396,16 @@ in the gateway so it carries on with the phone locked:
   never removes one, by `ui/models/dv_spawn.h`. As on the desktop, turning it
   on holds plugin receivers off, which stops trunk following while it is on;
   Follow comes back when Auto DV goes off.
-- Auto DV keeps running while the phone is locked only while its gateway
+- Auto voice, the switch beside it in Tune, opens a receiver on every AM, NFM,
+  USB or LSB signal the engine both names and hears speech on, by
+  `ui/models/voice_spawn.h`. It is separate from Auto DV and from Follow, and
+  neither turns it off. It does not bring the DV tab up, having no calls to
+  show.
+- Both keep running while the phone is locked only while the gateway
   session lives: about 30 seconds after the socket drops, or for as long as
   Keep listening is on. Past that the session ends, and on unlock the phone
-  sends its switches again and Auto DV picks up where the band is.
-- The phone keeps Auto DV, Follow (by its control channel's frequency, since
+  sends its switches again and they pick up where the band is.
+- The phone keeps Auto DV, Auto voice, Follow (by its control channel's frequency, since
   receiver ids change), the follower count and any rules it set in its own
   storage, and sends them on every connect and resume.
 - When a phone session ends (linger, take over, lease lost), the gateway
@@ -656,6 +661,7 @@ clamped, clampReason?, transcribe, transcribing, decoders}`.
 | `takeOver` | none | `{held:true}`, after the new session's `lease`, `hello` and `link` |
 | `pong` | none | none; answers `ping` |
 | `autoDv` | `on` | `{on}` |
+| `autoVoice` | `on` | `{on}` |
 | `trunkFollow` | `vrx`, `on`, `maxFollowers`? (1 to 16, the desktop's count if absent) | `{on, vrx, maxFollowers}` |
 | `trunkStatus` | none | the `trunk` event's fields |
 | `setTrunkRules` | `allow`?, `deny`?, `priority`?, in the desktop panel's text form; none of them goes back to the desktop's | `{allow, deny, priorities, skipped}` |
@@ -691,7 +697,7 @@ bar are not sent.
 | `calls` | `items`: `{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}`, newest first, at most 100 | when a row changes, and on resume |
 | `talkgroups` | `items`, the same shape, one per talkgroup or station | when a row changes, and on resume |
 | `trunk` | `enabled`, `controlVrx`, `maxFollowers`, `tsbks`, `grants`, `note`, `fault`?, `calls`, `rules` | each second while the DV tab is open or following is on, when it changed |
-| `dv` | `autoDv`, `follow`: `{vrx, maxFollowers}` or null, `maxFollowers` (the desktop's) | on connect, resume and change |
+| `dv` | `autoDv`, `autoVoice`, `follow`: `{vrx, maxFollowers}` or null, `maxFollowers` (the desktop's) | on connect, resume and change |
 
 In `calls`, `state` is `live`, `ended` or `granted` (a control channel grant no
 receiver took); `firstMs` and `lastMs` are wall clock milliseconds.
@@ -929,6 +935,10 @@ DV tab
     not followed; an encrypted call is dimmed and marked. Tap a call: its
     receiver becomes the active one. The talkgroups table counts calls.
 51. Restart the engine with Auto DV and Follow on: both come back on.
+52. Turn Auto voice on over a band with people talking on AM, NFM or SSB: a
+    receiver opens on each within half a minute, in its mode, and is heard.
+    Carriers, data and music do not get one. Remove one: it is not opened
+    again until Auto voice is turned on afresh.
 
 Report: any silence, the click at the cut, whether the Go live button ever
 appeared, whether the lock screen controls worked, and anything that was not

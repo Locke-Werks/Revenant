@@ -146,7 +146,7 @@ struct Capture {
 [[nodiscard]] std::uint32_t capacity_for(dsp::SampleRate rate) {
     const double seconds =
         rate <= kProbeFloorRate ? std::max(kProbeDwellSeconds, kProbeIdentifyDwellSeconds)
-                                : kProbeDwellSeconds;
+                                : std::max(kProbeDwellSeconds, kProbeListenSeconds);
     return std::max(static_cast<std::uint32_t>(seconds * static_cast<double>(rate)),
                     static_cast<std::uint32_t>(characterise::kMinCharacteriseSamples));
 }
@@ -230,6 +230,16 @@ Expected<ProbeShape> probe_shape(dsp::Hertz occupied_hz, dsp::SampleRate channel
         shape.samples = std::max(shape.samples, longer);
     }
     shape.seconds = static_cast<double>(shape.samples) / static_cast<double>(chosen);
+    return shape;
+}
+
+Expected<ProbeShape> probe_shape(const ProbeRequest& request, dsp::SampleRate channel_rate) {
+    auto shape = probe_shape(request.occupied_hz, channel_rate, request.dwell_seconds);
+    if (shape && request.listen != characterise::SpeechDemod::None) {
+        shape->samples =
+            static_cast<std::uint32_t>(kProbeListenSeconds * static_cast<double>(shape->rate));
+        shape->seconds = static_cast<double>(shape->samples) / static_cast<double>(shape->rate);
+    }
     return shape;
 }
 
@@ -466,7 +476,7 @@ struct ProbePool::Impl {
     // A free receiver already running the bucket this request wants, then one
     // never built, then any free one, which is rebuilt. Null when all are busy.
     [[nodiscard]] Slot* choose_slot(const ProbeRequest& request) {
-        auto shape = probe_shape(request.occupied_hz, config.channel_rate, request.dwell_seconds);
+        auto shape = probe_shape(request, config.channel_rate);
         Slot* unbuilt = nullptr;
         Slot* any = nullptr;
         for (Slot& slot : slots) {
@@ -490,7 +500,7 @@ struct ProbePool::Impl {
         ProbeOutcome outcome = blank_outcome(request);
         outcome.slot = index;
 
-        auto shape = probe_shape(request.occupied_hz, config.channel_rate, request.dwell_seconds);
+        auto shape = probe_shape(request, config.channel_rate);
         if (!shape) {
             outcome.status = ProbeStatus::TooWide;
             emit(outcome);
@@ -664,6 +674,17 @@ struct ProbePool::Impl {
 
         if (capture.wrong_rate != 0 || capture.filled < capture.wanted) {
             outcome.status = ProbeStatus::Failed;
+        } else if (slot.request.listen != characterise::SpeechDemod::None) {
+            auto heard = characterise::measure_speech(
+                dsp::ConstComplexSpan(capture.samples.data(), capture.filled), capture.rate,
+                slot.request.listen, static_cast<double>(slot.request.occupied_hz));
+            if (!heard) {
+                outcome.status = ProbeStatus::Failed;
+            } else {
+                outcome.status = ProbeStatus::Characterised;
+                outcome.speech_measured = heard->measured;
+                outcome.speech_confidence = heard->confidence;
+            }
         } else {
             characterise::CharacteriseConfig asked;
             asked.rate = capture.rate;
@@ -774,6 +795,7 @@ struct ProbePool::Impl {
         outcome.family = characterise::ModulationFamily::Unknown;
         outcome.center = request.center;
         outcome.occupied_hz = request.occupied_hz;
+        outcome.listen = request.listen;
         return outcome;
     }
 

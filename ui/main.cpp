@@ -13,6 +13,7 @@
 //
 //   revenant-ui [address] [port] [--every-nth N] [--smoke-seconds N]
 //               [--receiver FREQ:MODE ...] [--decode NAME] [--rds] [--auto-dv]
+//               [--auto-voice]
 //               [--grab-receivers FILE] [--palette QUERY] [--keymap]
 //               [--grab-main FILE] [--frame-stats FILE] [--maximise]
 //               [--on-top] [--memories FILE] [--panel NAME]
@@ -46,7 +47,8 @@
 // or auto, and switches decoding on. --rds switches the RDS section on for
 // the first, which on a wfm one raises it to the composite rate as the switch
 // in the window does. --auto-dv turns the rack's auto DV switch on, so a
-// measured run carries the receivers it opens. --grab-receivers pops the
+// measured run carries the receivers it opens, and --auto-voice does the same
+// for auto voice. --grab-receivers pops the
 // receivers out of the main window, where a smoke run otherwise leaves them docked, and writes the
 // receiver window to FILE as a PNG when the run ends; --grab-main with them
 // docked photographs them in the main window. Together they drive and photograph the rack and
@@ -235,6 +237,7 @@ void filter_accessibility_update(QAccessibleEvent* event)
 constexpr const char* kUsage =
     "usage: revenant-ui [address] [port] [--every-nth N] [--smoke-seconds N]\n"
     "                   [--receiver FREQ:MODE ...] [--decode NAME] [--rds] [--auto-dv]\n"
+    "                   [--auto-voice]\n"
     "                   [--grab-receivers FILE] [--grab-main FILE] [--grab-size WxH]\n"
     "                   [--palette QUERY] [--keymap] [--frame-stats FILE] [--maximise]\n"
     "                   [--on-top] [--memories FILE] [--panel NAME]\n"
@@ -545,6 +548,7 @@ int main(int argc, char* argv[])
     QString startup_decoder;
     bool startup_rds = false;
     bool startup_auto_dv = false;
+    bool startup_auto_voice = false;
     QString grab_receivers;
     QString grab_main;
     QSize grab_size;
@@ -593,6 +597,10 @@ int main(int argc, char* argv[])
         }
         if (args[i] == QStringLiteral("--auto-dv")) {
             startup_auto_dv = true;
+            continue;
+        }
+        if (args[i] == QStringLiteral("--auto-voice")) {
+            startup_auto_voice = true;
             continue;
         }
         if (args[i] == QStringLiteral("--grab-receivers") && i + 1 < args.size()) {
@@ -902,6 +910,9 @@ int main(int argc, char* argv[])
     }
     if (startup_auto_dv) {
         link.setAutoDv(true);
+    }
+    if (startup_auto_voice) {
+        link.setAutoVoice(true);
     }
 
     // DECLARED AFTER THE LINK ON PURPOSE, so it is destroyed BEFORE it.

@@ -119,7 +119,9 @@ fine-tuning display, AFT, auto filter, RDS and a decode log of what its
 decoders report. A DV slider beside the output lifts digital voice by up to
 30 dB ahead of the limiter, and an "auto DV" switch in the rack header opens a
 held receiver on every P25, DMR, D-STAR, TETRA or M17 signal the detector
-verifies on a frequency no receiver covers. The radio panel lists the vocoder plugins the engine loaded,
+verifies on a frequency no receiver covers. An "auto voice" switch beside it
+does the same for AM, NFM, USB and LSB signals the engine both names and hears
+speech on. The radio panel lists the vocoder plugins the engine loaded,
 what each serves and why any was refused. Every action has a key, one table
 decides them all, and a command palette on Ctrl+K lists every action and
 band. `docs/ui-spectrum.md` has each of those and what it measured.
@@ -156,8 +158,9 @@ between an iPhone and the engine ([webgate.md](webgate.md)). It draws the
 waterfall and spectrum in the desktop's colours, tunes and adds receivers by
 touch, lists detections and decoded text, shows RDS, runs the speech switch,
 and plays audio: the active receiver and every digital voice receiver mixed
-into one stream. It has a DV tab with Auto DV, trunk Follow and the call log,
-and screens for "in use by" and "taken over" when the lease moves. The gateway
+into one stream. It has Auto DV and Auto voice switches, a DV tab with trunk
+Follow and the call log, and screens for "in use by" and "taken over" when the
+lease moves. The gateway
 starts at sign-in by default, starts an engine when a phone connects and none
 is running, stops that engine once no phone holds it, and gives every engine
 call a deadline so a stalled engine cannot hang it. It has no authentication

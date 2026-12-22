@@ -157,6 +157,21 @@ public:
     [[nodiscard]] std::vector<double>& auto_dv_dismissed() { return auto_dv_dismissed_; }
     [[nodiscard]] const std::vector<double>& auto_dv_dismissed() const { return auto_dv_dismissed_; }
 
+    // Auto voice, the desktop's second switch (ui/models/voice_spawn.h), with
+    // the frequencies the phone removed a receiver from while it was on. It
+    // hands nothing back, so what it opened is not kept.
+    [[nodiscard]] bool auto_voice() const { return auto_voice_; }
+    void set_auto_voice(bool on)
+    {
+        auto_voice_ = on;
+        auto_voice_dismissed_.clear();
+    }
+    [[nodiscard]] std::vector<double>& auto_voice_dismissed() { return auto_voice_dismissed_; }
+    [[nodiscard]] const std::vector<double>& auto_voice_dismissed() const
+    {
+        return auto_voice_dismissed_;
+    }
+
     // Trunk following as the phone asked for it, kept so a session rebuilt
     // on a restarted engine asks again.
     struct TrunkFollow {
@@ -189,6 +204,8 @@ private:
     bool plugin_hold_ = false;
     std::set<std::uint64_t> auto_dv_spawned_;
     std::vector<double> auto_dv_dismissed_;
+    bool auto_voice_ = false;
+    std::vector<double> auto_voice_dismissed_;
     std::optional<TrunkFollow> trunk_follow_;
     std::optional<rpc::TrunkRuleSet> trunk_rules_;
     rpc::TrunkRuleSet desktop_rules_;

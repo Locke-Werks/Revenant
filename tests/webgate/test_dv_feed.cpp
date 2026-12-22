@@ -232,6 +232,7 @@ struct DvRig {
     wg::DesktopSettings desktop;
     // The decoded-message callbacks, by receiver, so a test can play frames.
     std::map<std::uint64_t, std::function<void(const rpc::DecodedMessage&)>> decoders;
+    bool listened = false;
     std::unique_ptr<wg::PhoneSession> session;
     std::unique_ptr<wg::PhoneStreams> streams;
 
@@ -252,7 +253,9 @@ struct DvRig {
         wg::StreamsConfig config;
         config.clock = [this] { return fake_now; };
         config.wall_clock_ms = [this] { return wall; };
-        config.detections = [this](double, double) -> revenant::Expected<rpc::DetectionList> {
+        config.detections = [this](double, double,
+                                   bool listen) -> revenant::Expected<rpc::DetectionList> {
+            listened = listen;
             return list;
         };
         config.trunk_status = [this]() -> revenant::Expected<rpc::TrunkStatusInfo> {
@@ -383,6 +386,61 @@ TEST_CASE("a receiver removed while auto DV is on is not opened again", "[gpu][w
     t.command(R"({"id":2,"op":"removeVrx","args":{"vrx":)" + std::to_string(vrx) + "}}");
     t.tick();
     CHECK(t.session->receiver_ids().empty());
+}
+
+TEST_CASE("auto voice opens a receiver only where a voice mode is also heard speaking",
+          "[gpu][webgate][dv][voice]")
+{
+    REVENANT_NEEDS_GPU();
+    DvRig t;
+    rpc::Detection nfm;
+    nfm.center_hz = kCentre + 50'000;
+    nfm.bandwidth_hz = 9'000;
+    nfm.snr_2500_db = 20.0;
+    nfm.state = rpc::TrackState::Live;
+    nfm.label.kind = rpc::LabelKind::AnalogModulation;
+    nfm.label.name = "NFM";
+    nfm.label.may_drive = true;
+    nfm.label.confidence = 0.8;
+    nfm.label.confirmed_depth = 1;
+    nfm.label.path = {{"NFM", 0.8, true}};
+    t.list.detections = {nfm, dv(kCentre + 90'000)};
+
+    // Named and not heard, and digital voice, are both left alone. The engine
+    // is asked to listen only now.
+    t.tick();
+    CHECK_FALSE(t.listened);
+    t.command(R"({"id":1,"op":"autoVoice","args":{"on":true}})");
+    CHECK(contains(t.last(R"("id":1,)"), R"("ok":true)"));
+    CHECK(contains(t.last(R"("event":"dv")"), R"("autoDv":false,"autoVoice":true)"));
+    CHECK(t.listened);
+    CHECK(t.session->receiver_ids().empty());
+
+    t.list.detections[0].speech_confidence = 0.8;
+    t.list.detections[0].speech_looks = 2;
+    t.tick();
+    REQUIRE(t.session->receiver_ids().size() == 1);
+    const auto vrx = t.session->receiver_ids().front();
+    CHECK(t.session->last_params(vrx)->demod == rpc::Demod::Nfm);
+    t.tick();
+    CHECK(t.session->receiver_ids().size() == 1);
+
+    // Removed by the phone, it is not opened again until the switch is turned
+    // on afresh.
+    t.command(R"({"id":2,"op":"removeVrx","args":{"vrx":)" + std::to_string(vrx) + "}}");
+    t.tick();
+    CHECK(t.session->receiver_ids().empty());
+    t.command(R"({"id":3,"op":"autoVoice","args":{"on":false}})");
+    // Off with no view set, the detections are not polled at all.
+    t.listened = false;
+    t.tick();
+    CHECK_FALSE(t.listened);
+    t.command(R"({"id":4,"op":"autoVoice","args":{"on":true}})");
+    CHECK(t.session->receiver_ids().size() == 1);
+
+    // Both switches at once, each on its own signals.
+    t.command(R"({"id":5,"op":"autoDv","args":{"on":true}})");
+    CHECK(t.session->receiver_ids().size() == 2);
 }
 
 TEST_CASE("trunk status is polled only while the DV tab is open, and sent on change",

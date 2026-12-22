@@ -389,6 +389,9 @@ export function mountApp(root: HTMLElement): AppHandle {
       autoDv: (on) => {
         link.request("autoDv", { on }).catch(report);
       },
+      autoVoice: (on) => {
+        link.request("autoVoice", { on }).catch(report);
+      },
       follow: (vrx, on, maxFollowers) => {
         link.request("trunkFollow", { vrx, on, maxFollowers }).catch(report);
       },
@@ -401,6 +404,7 @@ export function mountApp(root: HTMLElement): AppHandle {
   );
   const dvPanel = new DvPanel({
     setAutoDv: (on) => dvReplay.setAutoDv(on),
+    setAutoVoice: (on) => dvReplay.setAutoVoice(on),
     setFollow: (vrx, on, maxFollowers) => {
       const hz = receivers.list.get(vrx)?.hz ?? dvReplay.state.follow?.hz ?? 0;
       dvReplay.setFollow(vrx, hz, on, maxFollowers);
@@ -410,7 +414,7 @@ export function mountApp(root: HTMLElement): AppHandle {
     select: (vrx) => receivers.select(vrx),
   });
   sheet.dvHost.append(dvPanel.el);
-  sheet.alwaysHost.append(dvPanel.autoBtn);
+  sheet.alwaysHost.append(dvPanel.autoBtn, dvPanel.voiceBtn);
   const autoAudio = new AutoAudio({ audio, note: (text) => notes.set("audio", text), notStarted: NOT_STARTED });
   link.on("ready", () => {
     autoAudio.newSession();
@@ -422,7 +426,9 @@ export function mountApp(root: HTMLElement): AppHandle {
     // tables say it is listening; the switch itself is always in Tune.
     const dv = hasDvReceiver(list) || dvState.autoDv;
     sheet!.setDvShown(dv);
-    autoAudio.update(dv);
+    // Auto voice opens receivers nobody selected as well, and they are heard
+    // the same way; it has no calls to show, so not the tab.
+    autoAudio.update(dv || dvState.autoVoice);
     const id = receivers.list.active;
     const r = id === null ? undefined : receivers.list.get(id);
     dvPanel.setActive(r ? { vrx: r.vrx, mode: r.mode } : null);

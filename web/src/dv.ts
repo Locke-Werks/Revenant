@@ -158,17 +158,18 @@ export function pickCall(r: CallRow, receivers: readonly { vrx: number }[], sele
 
 export interface DvState {
   autoDv: boolean;
+  autoVoice: boolean;
   follow: { vrx: number; maxFollowers: number } | null;
   maxFollowers: number;
 }
 
-export const NO_DV: DvState = { autoDv: false, follow: null, maxFollowers: 2 };
+export const NO_DV: DvState = { autoDv: false, autoVoice: false, follow: null, maxFollowers: 2 };
 
 export function parseDv(e: GatewayEvent): DvState {
   const f = e.follow;
   const follow =
     f !== null && typeof f === "object" && !Array.isArray(f) ? { vrx: num(f.vrx), maxFollowers: num(f.maxFollowers) } : null;
-  return { autoDv: bool(e.autoDv), follow, maxFollowers: num(e.maxFollowers) || 2 };
+  return { autoDv: bool(e.autoDv), autoVoice: bool(e.autoVoice), follow, maxFollowers: num(e.maxFollowers) || 2 };
 }
 
 export interface TrunkSummary {
@@ -208,12 +209,13 @@ export interface TrunkRuleTexts {
 
 export interface DvMemory {
   autoDv: boolean;
+  autoVoice: boolean;
   follow: { hz: number; maxFollowers: number } | null;
   maxFollowers: number | null;
   rules: TrunkRuleTexts | null;
 }
 
-export const NO_MEMORY: DvMemory = { autoDv: false, follow: null, maxFollowers: null, rules: null };
+export const NO_MEMORY: DvMemory = { autoDv: false, autoVoice: false, follow: null, maxFollowers: null, rules: null };
 
 export function readDvMemory(text: string | null): DvMemory {
   if (text === null) return NO_MEMORY;
@@ -230,6 +232,7 @@ export function readDvMemory(text: string | null): DvMemory {
   const s = (x: unknown) => (typeof x === "string" ? x : "");
   return {
     autoDv: o.autoDv === true,
+    autoVoice: o.autoVoice === true,
     follow:
       f && typeof f.hz === "number" && Number.isFinite(f.hz)
         ? { hz: f.hz, maxFollowers: typeof f.maxFollowers === "number" ? f.maxFollowers : 2 }
@@ -254,6 +257,7 @@ export function controlAt(hz: number, receivers: readonly { vrx: number; hz: num
 
 export interface DvSend {
   autoDv(on: boolean): void;
+  autoVoice(on: boolean): void;
   follow(vrx: number, on: boolean, maxFollowers: number): void;
   // null goes back to the desktop's saved rules.
   rules(r: TrunkRuleTexts | null): void;
@@ -286,6 +290,7 @@ export class DvReplay {
     // Saved by a build before the two were exclusive: Auto DV wins.
     if (this.memory.autoDv && this.memory.follow) this.store({ ...this.memory, follow: null });
     if (this.memory.autoDv) this.send.autoDv(true);
+    if (this.memory.autoVoice) this.send.autoVoice(true);
     if (this.memory.rules) this.send.rules(this.memory.rules);
     this.followPending = this.memory.follow !== null;
     this.receivers(receivers);
@@ -317,6 +322,13 @@ export class DvReplay {
     }
     this.store({ ...this.memory, autoDv: on });
     this.send.autoDv(on);
+  }
+
+  // Independent of the other two: it opens analog receivers, which neither
+  // touches.
+  setAutoVoice(on: boolean): void {
+    this.store({ ...this.memory, autoVoice: on });
+    this.send.autoVoice(on);
   }
 
   setFollow(vrx: number, hz: number, on: boolean, maxFollowers: number): void {

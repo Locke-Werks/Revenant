@@ -816,6 +816,12 @@ struct Detection {
     // What it is, for the bracket and for click-to-tune. See DetectionLabel.
     DetectionLabel label;
 
+    // Whether the engine heard somebody talking on it, zero to one, and how
+    // many listening looks that is made of. Zero looks means nobody listened.
+    // See the schema.
+    double speech_confidence = 0.0;
+    std::uint32_t speech_looks = 0;
+
     [[nodiscard]] constexpr std::uint64_t age_samples() const {
         return last_seen - first_seen;
     }
