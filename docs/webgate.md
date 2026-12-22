@@ -936,7 +936,7 @@ DV tab
     receiver becomes the active one. The talkgroups table counts calls.
 51. Restart the engine with Auto DV and Follow on: both come back on.
 52. Turn Auto voice on over a band with people talking on AM, NFM or SSB: a
-    receiver opens on each within half a minute, in its mode, and is heard.
+    receiver opens on each within a minute or two, in its mode, and is heard.
     Carriers, data and music do not get one. Remove one: it is not opened
     again until Auto voice is turned on afresh.
 

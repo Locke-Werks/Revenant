@@ -442,9 +442,11 @@ The two switches are independent and can both be on. They share coverage, so
 a receiver either one opened is left alone by the other, and each keeps its own
 list of dismissed frequencies. Clear all turns both off. Auto voice does not
 hold plugin receivers off and never removes a receiver: a talker who has
-stopped was still a talker. Turned on over a band already named, it takes about
-ten seconds to open the first receiver, because it has to listen twice, and
-longer on a crowded one. `ui/models/voice_spawn.h` has the rule with cases in
+stopped was still a talker. It has to name a signal and
+then listen twice, so receivers arrive over the first minute or two: through
+the client and an engine on 2026-12-22, over a made-up band with one recorded
+talker on each, AM opened at 18 seconds, NFM at 28 and USB at 80, and a song
+on AM and a bare carrier beside them stayed shut. `ui/models/voice_spawn.h` has the rule with cases in
 `ui/tests/test_voice_spawn.cpp`; `docs/detection.md`, "Speech", has what the
 speech detector gets right and wrong.
 
