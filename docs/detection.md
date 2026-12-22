@@ -3196,7 +3196,8 @@ A listening look is a probe of its own: three seconds, read for speech and for
 nothing else. The label is not updated from it, because a talker between two
 words is a bare carrier and would argue for CW. Only tracks whose label is
 confirmed AM, NFM, USB or LSB are listened to, once every four seconds until
-the answer settles and every thirty after that. While a client asks for it, up
+the answer settles and every thirty after that, or every four again while
+looks hear speech. While a client asks for it, up
 to half the probe pool is kept for this; with no client asking, the schedule is
 what it was.
 
@@ -3230,27 +3231,76 @@ squelch. The recordings are not in the tree.
 | Music | 0.01 | 0.03 | 0.02 | 0.03 | 0.04 | 0.04 | 8706 |
 | Everything else | 0 | 0 | 0 | 0 | 0 | 0 | 7936 |
 
-With the tally at 0.75, over whole clips, which is what opens a receiver:
+### Opens per hour, on recordings the fit never saw
 
-| Share of clips opened | AM 12 | AM 25 | NFM 12 | NFM 25 | SSB 12 | SSB 25 | clips |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Read speech | 0.00 | 1.00 | 0.62 | 0.92 | 1.00 | 0.92 | 78 |
-| Windows' voices | 0.27 | 1.00 | 0.80 | 1.00 | 1.00 | 0.93 | 90 |
-| Music, about 18 s | 0.00 | 0.03 | 0.01 | 0.02 | 0.02 | 0.01 | 1464 |
+The rate of one look is not what a listener sees: looks at one song are not
+independent, and the watch keeps looking for as long as the switch is on. So
+the whole rule, the schedule, the tally and the 0.75 bar, was replayed over
+continuous programmes with a look available every two seconds, averaged over
+fifteen moments of tuning in. A programme that opens is watched afresh, so one
+can open more than once. None of it was used in the fit: the music was checked
+against the fitted clips by waveform and no track matched.
+
+- Songs are the 79 full-length ones of JamendoLyrics, all sung, in English,
+  French, German and Spanish, played end to end in nine programmes, 4.7 hours.
+- Mixed music is 95 full tracks from the Free Music Archive in eleven
+  programmes, 5.3 hours. A 96th, titled as an interview, opened within
+  seconds in every mode at 25 dB and is left out.
+
+| False opens per hour | AM 25 | AM 12 | NFM 25 | NFM 12 | SSB 25 | SSB 12 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Songs, sung | 0.08 | 0 | 0.07 | 0 | 0.11 | 0.04 |
+| Mixed music | 0 | 0 | 0 | 0 | 0.06 | 0 |
+| Noise, open squelch, bare carriers, hum | 0 | 0 | 0 | 0 | 0 | 0 |
+| Tones, CW and data | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The last two rows are 7.7 and 31.8 hours over all the columns, made by
+generators and not recorded; three looks in 71,000 heard speech, all DTMF.
+
+**The risk is in the first half minute.** A station met for the first time has
+no misses against it. Tuning in at a random moment, a song opens within two
+minutes 1.7 to 2.2 percent of the time at 25 dB and mixed music 0.9 to 1.6,
+nearly all of it in the first thirty seconds. After that the misses hold it shut. A band where
+stations fade out and come back as new emitters takes that chance each time.
+
+Speech the fit never heard, 40 LibriSpeech readers, 3.4 hours, and 18 TED
+talks, 3.2 hours, from moments thirty seconds apart:
+
+| Opened within 30 s | AM 25 | AM 12 | NFM 25 | NFM 12 | SSB 25 | SSB 12 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Read | 0.99 | 0.38 | 0.98 | 0.81 | 0.99 | 0.98 |
+| Talks | 0.97 | 0.39 | 0.98 | 0.82 | 0.98 | 0.97 |
+
+The median is 7 seconds, two looks, except on NFM at 12 dB, 11, and AM at
+12 dB, where about half have not opened after two minutes. That is the listening alone: the engine has to
+name the signal first and find a free probe receiver.
+
+**A stricter bar was measured and not taken.** At 0.8, three looks, and before
+the change described next, a fresh tune-in to a song opened 0.5 to 0.7 percent
+of the time at 25 dB against 1.5 to 1.8 at 0.75, and speech paid: 0.88 to 0.93 within thirty seconds at 25 dB, 0.6 on NFM at 12 dB, and a
+median of 11 seconds.
+
+**Speech on a frequency that has carried something else is slower**, because
+the misses are still on the tally. After ten minutes of music or of a bare
+carrier the median was three minutes. A look that hears speech now brings the
+four second wait back, which made it 54 to 59 seconds, 0.86 to 0.92 within two
+minutes, and is what the tables above were run with; it raised the worst sung
+figure from 0.06 an hour to 0.11.
 
 ### What that does not say
 
-- The score's weights were fitted on largely these recordings. Held out by
-  reader and by track, on four-second looks, speech was 0.75, music 0.031, and
-  4 of the 7936 others were heard: two slow sirens, one MFSK and one DTMF.
+- The first table is on largely the recordings the weights were fitted to. The
+  hourly figures and the last table are not.
 - Nothing here came off the air. The channel is noise and nothing else: no
   fading, no splatter, no mistuned or overdriven transmitter.
 - Weak AM is mostly missed. At 12 dB the carrier has most of the power and the
   voice is half buried, and the detector is wrong in that direction by choice.
-- Music is the error that is left. Hip-hop is the worst genre, several times
-  the average, and singing over a thin backing is a voice. A station left
-  playing is asked every thirty seconds once settled, so an hour of it is many
-  more chances than the 18 seconds in the table.
+- Music is the error that is left. In the fitted set hip-hop was the worst
+  genre, several times the average. Ten hours is few enough that a rate of a
+  tenth an hour is one or two events.
+- **WFM broadcast is excluded and none of this is about it.** Auto voice opens
+  on AM, NFM, USB and LSB alone; a broadcast FM station is never listened to,
+  whatever is on it.
 - A sideband named on the wrong side opens a receiver on the wrong side. The
   speech reading does not depend on the side and cannot catch it.
 

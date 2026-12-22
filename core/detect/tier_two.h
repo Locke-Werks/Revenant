@@ -171,6 +171,12 @@ struct TierTwoConfig {
     // after kListenPatience looks. Short enough that two looks fit in one
     // over; the longer one keeps a music station from holding a receiver of
     // the pool while anything else is waiting.
+    //
+    // A LOOK THAT HEARS SPEECH BRINGS THE SHORT WAIT BACK until the answer is
+    // confirmed or a look hears none. Without it somebody who starts talking
+    // on a frequency that has carried music or a bare carrier for ten minutes
+    // waits three minutes to be confirmed, one look in thirty seconds against
+    // a tally full of misses; with it, about one.
     double listen_seconds = 4.0;
     double listen_settled_seconds = 30.0;
 };

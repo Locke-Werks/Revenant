@@ -255,7 +255,7 @@ TEST_CASE("the engine says which signals have somebody talking on them, when ask
     REVENANT_NEEDS_GPU();
 
     siggen_voice::VoiceSceneSpec spec;
-    spec.seconds = 28.0;
+    spec.seconds = 44.0;
     spec.seed = 20260924;
     spec.snr_2500_db = 30.0;
     spec.accent_semitones = 3.0;

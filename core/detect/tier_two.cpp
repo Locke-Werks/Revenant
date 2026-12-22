@@ -530,8 +530,8 @@ bool TierTwo::due_listen(const Track& track, dsp::SampleIndex now, const TierTwo
         return true;
     }
     const refine::SpeechTally& speech = track.refinement.speech;
-    const bool settled =
-        speech.confidence() >= refine::kSpeechConfirmed || speech.looks >= kListenPatience;
+    const bool settled = speech.confidence() >= refine::kSpeechConfirmed ||
+                         (speech.looks >= kListenPatience && !speech.last_heard);
     const double wait = settled ? config.listen_settled_seconds : config.listen_seconds;
     return now >= track.listened_at + static_cast<dsp::SampleIndex>(
                                           wait * static_cast<double>(config.source_rate));

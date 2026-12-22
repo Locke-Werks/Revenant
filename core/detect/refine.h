@@ -204,8 +204,9 @@ struct NodeState {
 // and one that did not counts against.
 //
 // ONE LOOK IS NOT ENOUGH, by arithmetic: a perfect one gives 0.67 and two give
-// 0.79, so kSpeechConfirmed needs two that agree. One look in thirty at a
-// piece of music hears speech in it, and two in a row is much rarer.
+// 0.79, so kSpeechConfirmed needs two that agree. About one look in
+// twenty-five at music hears speech in it, and looks at one song are not
+// independent, so docs/detection.md, "Speech", counts opens per hour instead.
 //
 // A MISS COUNTS A THIRD OF A HIT, because a talker who stops for breath, or a
 // controller waiting for a reply, is a miss as often as music is.
@@ -213,6 +214,10 @@ struct SpeechTally {
     float support = 0.0F;
     float against = 0.0F;
     std::uint32_t looks = 0;
+
+    // Whether the last look heard speech, which is what brings the watch back
+    // to a frequency it had slowed down on.
+    bool last_heard = false;
 
     [[nodiscard]] double confidence() const;
 };

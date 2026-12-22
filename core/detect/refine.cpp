@@ -334,7 +334,8 @@ void observe_speech(SpeechTally& tally, double confidence) {
     const double p = std::clamp(confidence, 0.0, 1.0);
     tally.support *= static_cast<float>(kRetain);
     tally.against *= static_cast<float>(kRetain);
-    if (p >= characterise::kSpeechHeard) {
+    tally.last_heard = p >= characterise::kSpeechHeard;
+    if (tally.last_heard) {
         tally.support += static_cast<float>(p);
     } else {
         tally.against += static_cast<float>(kSpeechMissWeight * (1.0 - p));

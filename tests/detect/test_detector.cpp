@@ -2965,6 +2965,39 @@ TEST_CASE("the listening watch looks again soon, then slowly once it is settled"
     CHECK(detect::TierTwo::due_listen(track, at(10.0 + config.listen_settled_seconds), config));
 }
 
+// REJECTS: a talker who starts up on a frequency that has carried a bare
+// carrier for ten minutes and waits half a minute for each look.
+TEST_CASE("a look that hears speech brings the short wait back until one does not",
+          "[detect][tier-two][speech]") {
+    detect::TierTwoConfig config;
+    config.source_rate = 1'000'000;
+    const auto at = [](double seconds) {
+        return static_cast<dsp::SampleIndex>(seconds * 1'000'000.0);
+    };
+    detect::Track track;
+    track.state = detect::TrackState::Live;
+    detect::refine::Reading nfm;
+    nfm.family = characterise::ModulationFamily::AnalogueFm;
+    nfm.family_confidence = 0.9;
+    nfm.bandwidth_hz = 11'000.0;
+    detect::refine::observe(track.refinement, nfm);
+    detect::refine::observe(track.refinement, nfm);
+    REQUIRE(detect::refine::listenable(track.refinement) == characterise::SpeechDemod::Fm);
+    for (std::uint32_t i = 0; i < 4 * detect::kListenPatience; ++i) {
+        detect::refine::observe_speech(track.refinement.speech, 0.1);
+    }
+    track.listened_at = at(600.0);
+    const auto soon = at(600.0 + config.listen_seconds);
+    CHECK_FALSE(detect::TierTwo::due_listen(track, soon, config));
+
+    detect::refine::observe_speech(track.refinement.speech, 0.9);
+    REQUIRE(track.refinement.speech.confidence() < detect::refine::kSpeechConfirmed);
+    CHECK(detect::TierTwo::due_listen(track, soon, config));
+
+    detect::refine::observe_speech(track.refinement.speech, 0.1);
+    CHECK_FALSE(detect::TierTwo::due_listen(track, soon, config));
+}
+
 // REJECTS: a watch that waits for ever on a talker's one half-sure reading,
 // which is all the ordinary schedule takes of an emitter it has named, and one
 // that asks again about a signal that is confirmed, or is no voice.

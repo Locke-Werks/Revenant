@@ -429,7 +429,8 @@ of these hold:
 - the engine has listened to it and heard speech, at a confidence of 0.75 or
   more, which takes two looks that agree.
 
-Neither opens a receiver alone. WFM, an HD hybrid station and CW are left out.
+Neither opens a receiver alone. WFM broadcast is excluded whatever is on it,
+and so are an HD hybrid station and CW.
 Coverage, two detections of one signal, dismissal, a full rack and not being
 remembered across a restart are auto DV's rules. A receiver covers what is
 within 4000 Hz of it on AM, 6250 Hz on NFM and 1500 Hz on a sideband. A
