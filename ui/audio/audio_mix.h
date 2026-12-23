@@ -9,6 +9,10 @@
 // every stream arrives here at a listening level and the mix does not touch
 // it.
 //
+// With MixControl::spatial on, each stream goes through a SpatialPlacer
+// between the resampler and the sum instead of straight onto the output
+// channels, audio/spatial.h. With it off that stage is not entered.
+//
 // Qt-free, so ui/tests drives it against AudioRings with no sound card. It is
 // run on the sink's pull thread, by RingSource in audio/audio_player.cpp, and
 // holds state across pulls; one AudioMix belongs to one open sink.
@@ -64,6 +68,7 @@
 #include "audio/drift_trim.h"
 #include "audio/mix_stages.h"
 #include "audio/resampler.h"
+#include "audio/spatial.h"
 
 namespace revenant::ui {
 
@@ -80,6 +85,14 @@ struct MixSlot {
     // it carries a pilot, filtered to 15 kHz and de-emphasised on the way in.
     // See StereoDecoder and Deemphasis.
     bool wfm = false;
+
+    // Where spatial audio puts the receiver, in radians; span_azimuth.
+    float azimuth = 0.0F;
+
+    // Whose stream is in the slot, the engine's receiver id. A slot handed to
+    // another receiver between two pulls starts at its own place rather than
+    // sliding there from the last one's.
+    std::uint64_t stream = 0;
 };
 
 struct MixControl {
@@ -87,6 +100,15 @@ struct MixControl {
     // otherwise, in which case the first heard slot with audio leads.
     int lead = -1;
     std::span<const MixSlot> strips;
+
+    // Place every stream by MixSlot::azimuth. Has no effect on an output of
+    // one channel.
+    bool spatial = false;
+
+    // The focused receiver's slot, -1 when there is none or it is not heard.
+    // Not the lead, which falls back to another receiver then. While it is
+    // heard, spatial audio turns the others down by kFocusDuckDb.
+    int focus = -1;
 };
 
 // What one pull did, for the status line.
@@ -143,6 +165,9 @@ public:
     // in seconds. The anchors carry a millisecond or so of jitter between
     // them, and moving a stream on that would click every few seconds.
     static constexpr double kAlignTolerance = 0.005;
+
+    // How long the spatial switch takes to cross from one mix to the other.
+    static constexpr double kSpatialBlendMs = 30.0;
 
     AudioMix(std::uint32_t out_rate, int out_channels);
 
@@ -207,7 +232,20 @@ private:
 
         // This pull's frames at the stream's own channel count.
         std::vector<float> rendered;
+
+        // Spatial audio's stage, the receiver it was last started for, and
+        // whether the stream was in the last pull's mix.
+        SpatialPlacer placer;
+        std::uint64_t placed_for = 0;
+        bool sounding = false;
     };
+
+    // Takes the switch for this pull and answers whether any of the mix is
+    // placed, which stays true while it crosses back to off.
+    bool begin_spatial(bool wanted, std::size_t frames);
+
+    // Places `count` rendered frames of the stream into sum_.
+    void place_in_space(Stream& stream, const MixSlot& slot, float duck, std::size_t count);
 
     // Rebuilds the stream's state when its format or treatment changed.
     void prepare(Stream& stream, RingFormat format, bool multiplex);
@@ -230,6 +268,15 @@ private:
     int out_channels_;
     std::vector<Stream> streams_;
     std::vector<float> sum_;
+
+    // How much of the mix is placed, 0 to 1, and this pull's value per frame
+    // while that is moving; empty while it is not.
+    double blend_ = 0.0;
+    std::vector<float> blend_ramp_;
+    bool first_pull_ = true;
+    bool was_spatial_ = false;
+    std::vector<float> mono_;
+    std::vector<float> plain_;
     SoftLimiter limiter_;
     std::uint64_t alignments_ = 0;
 

@@ -12,7 +12,12 @@
 // THE PANE'S. The engine serves an audio subscription per receiver and
 // this window takes exactly one, on whichever receiver the pane above
 // holds", and that "Mixing two streams into them is a mixer with a gain
-// and a pan per source". The rack is that mixer, with a gain and no pan.
+// and a pan per source". The rack is that mixer, with a gain per strip, and
+// a place for each receiver between the ears while the spatial switch here is
+// on, taken from its frequency and not set by hand.
+//
+// WHAT THE LAST SENTENCE USED TO SAY: "The rack is that mixer, with a gain
+// and no pan."
 //
 // WHY THIS SECTION OUTLIVES THE PANE ABOVE IT. Its visibility is not
 // receiverId alone. A receiver removed out from under a live stream
@@ -215,6 +220,28 @@ ColumnLayout {
                 onCountChanged: currentIndex = audioPlayer.device
             }
 
+            // Every receiver placed left to right by where it is in the
+            // radio's span, for headphones. The whole span and not the zoomed
+            // view, and the decoded voice as well as the analog receivers.
+            // audio/spatial.h. On an output of one channel it cannot do
+            // anything, and the chip below says why. Labelled, because the
+            // same icon alone is solo on a receiver's strip.
+            RButton {
+                flat: true
+                checkable: true
+                checked: audioPlayer.spatialAudio
+                enabled: audioPlayer.spatialNote.length === 0
+                text: "spatial"
+                iconName: "headphones"
+                label: "spatial"
+                tint: Theme.receiverColour(engineLink.focusedSlot)
+                ink: Theme.inkDim
+                onClicked: audioPlayer.spatialAudio = !audioPlayer.spatialAudio
+                tip: audioPlayer.spatialAudio
+                     ? "spatial audio: on. Each receiver is heard from its place in the span, low frequencies on the left"
+                     : "spatial audio: hear each receiver from its place in the span, low frequencies on the left. For headphones"
+            }
+
             // The digital voice level, apart from the volume because it answers
             // a different question: not how loud the output is, but how loud a
             // P25 call is against the analog receivers beside it, which the
@@ -407,6 +434,14 @@ ColumnLayout {
             label: "sound card"
             detail: audioPlayer.fault
             ink: Theme.inkWarn
+        }
+
+        // Why the spatial switch is off the table on this output.
+        StatusChip {
+            visible: audioPlayer.spatialNote.length > 0
+            label: "spatial needs stereo"
+            detail: audioPlayer.spatialNote
+            ink: Theme.inkDim
         }
 
         // Something the player adapted, which is not a fault and is not

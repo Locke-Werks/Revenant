@@ -180,9 +180,11 @@ qt_add_executable(revenant_ui
     audio/audio_ring.cpp
     audio/audio_ring.h
     audio/drift_trim.h
+    audio/mix_slots.h
     audio/mix_stages.h
     audio/resampler.cpp
     audio/resampler.h
+    audio/spatial.h
     audio/voice_gain.h
     models/audio_counters.h
     models/audio_link.cpp
@@ -772,6 +774,7 @@ if(REVENANT_UI_TESTS)
             tests/test_drift_trim.cpp
             tests/test_mix_stages.cpp
             tests/test_resampler.cpp
+            tests/test_spatial_audio.cpp
             tests/test_voice_gain.cpp
             tests/test_dv_spawn.cpp
             tests/test_voice_spawn.cpp

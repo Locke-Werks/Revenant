@@ -61,6 +61,9 @@ void AudioMix::prepare(Stream& stream, RingFormat format, bool multiplex)
     stream.format = format;
     stream.multiplex = multiplex;
     stream.copyable = false;
+    if (stream.placer.running()) {
+        stream.placer.start(true);
+    }
     if (multiplex) {
         // Pass the programme band and be 80 dB down at the pilot, which
         // takes the difference channel above it and the RDS subcarrier too.
@@ -212,6 +215,85 @@ FrameSource AudioMix::render(Stream& stream, AudioRing& ring, std::size_t count,
     return source;
 }
 
+bool AudioMix::begin_spatial(bool wanted, std::size_t frames)
+{
+    const double target = wanted && out_channels_ >= 2 ? 1.0 : 0.0;
+    if (first_pull_) {
+        // Nothing has been heard yet, so there is nothing to cross from.
+        blend_ = target;
+        first_pull_ = false;
+    }
+
+    const bool spatial = target > 0.0 || blend_ > 0.0;
+    blend_ramp_.clear();
+    if (blend_ != target) {
+        const double step = 1000.0 / (kSpatialBlendMs * static_cast<double>(out_rate_));
+        blend_ramp_.resize(frames);
+        for (float& weight : blend_ramp_) {
+            blend_ = target > blend_ ? std::min(target, blend_ + step)
+                                     : std::max(target, blend_ - step);
+            weight = static_cast<float>(blend_);
+        }
+    }
+
+    if (spatial && !was_spatial_) {
+        // Streams already playing come in at full level under the crossfade;
+        // fading each as well would dip the mix.
+        for (Stream& stream : streams_) {
+            if (stream.sounding) {
+                stream.placer.start(false);
+            }
+        }
+    } else if (!spatial && was_spatial_) {
+        for (Stream& stream : streams_) {
+            stream.placer.clear();
+        }
+    }
+    was_spatial_ = spatial;
+    return spatial;
+}
+
+void AudioMix::place_in_space(Stream& stream, const MixSlot& slot, float duck, std::size_t count)
+{
+    if (!stream.placer.running() ||
+        (stream.placed_for != slot.stream && stream.placed_for != 0)) {
+        stream.placer.start(true);
+    }
+    stream.placed_for = slot.stream;
+
+    const auto width = static_cast<std::size_t>(stream.width());
+    const auto out_width = static_cast<std::size_t>(out_channels_);
+    const float* mono = stream.rendered.data();
+    if (width > 1) {
+        // One receiver is one place, so a stereo station is folded to mono.
+        mono_.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            float total = 0.0F;
+            for (std::size_t c = 0; c < width; ++c) {
+                total += stream.rendered[i * width + c];
+            }
+            mono_[i] = total / static_cast<float>(width);
+        }
+        mono = mono_.data();
+    }
+
+    // The first two channels are the front left and right on every layout
+    // Windows has; the rest get nothing.
+    const bool crossing = !blend_ramp_.empty();
+    stream.placer.process(mono, count, slot.azimuth, slot.gain * duck, sum_.data(), out_width,
+                          crossing ? blend_ramp_.data() : nullptr);
+    if (crossing) {
+        plain_.resize(count * width);
+        for (std::size_t i = 0; i < count; ++i) {
+            for (std::size_t c = 0; c < width; ++c) {
+                plain_[i * width + c] =
+                    (1.0F - blend_ramp_[i]) * stream.rendered[i * width + c];
+            }
+        }
+        add_mapped(plain_.data(), stream.width(), sum_.data(), out_channels_, count, slot.gain);
+    }
+}
+
 MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& control, float* out,
                        std::size_t frames, std::int64_t now_ns)
 {
@@ -221,8 +303,13 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
 
     const std::size_t offered = std::min(rings.size(), control.strips.size());
     if (streams_.size() < offered) {
+        const std::size_t had = streams_.size();
         streams_.resize(offered);
+        for (std::size_t i = had; i < offered; ++i) {
+            streams_[i].placer.configure(out_rate_);
+        }
     }
+    const bool spatial = begin_spatial(control.spatial, frames);
 
     // One snapshot per ring for the whole pull, so the lead's instant and
     // every other stream's anchor are read once. Sized from the rack's own
@@ -236,12 +323,16 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
     for (std::size_t i = 0; i < used; ++i) {
         if (!control.strips[i].heard || rings[i] == nullptr) {
             streams_[i].placed = false;
+            streams_[i].sounding = false;
+            streams_[i].placer.stop();
             continue;
         }
         snaps[i] = rings[i]->snapshot();
         usable[i] = snaps[i].has_stream && snaps[i].format.valid();
         if (!usable[i]) {
             streams_[i].placed = false;
+            streams_[i].sounding = false;
+            streams_[i].placer.stop();
             continue;
         }
         const RingFormat format = snaps[i].format;
@@ -260,7 +351,21 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
         }
     }
 
+    // What is left of the receivers that have gone. See SpatialPlacer::stop.
+    const auto drain = [&] {
+        for (Stream& stream : streams_) {
+            stream.placer.drain(frames, sum_.data(), out_width,
+                                blend_ramp_.empty() ? nullptr : blend_ramp_.data());
+        }
+    };
+
     if (lead < 0) {
+        if (spatial && out != nullptr) {
+            drain();
+            result.limited = limiter_.process(sum_.data(), frames, out_channels_);
+            std::memcpy(out, sum_.data(), frames * out_width * sizeof(float));
+            return result;
+        }
         if (out != nullptr) {
             std::memset(out, 0, frames * out_width * sizeof(float));
         }
@@ -356,15 +461,27 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
     result.lead_source = lead_source;
     result.frames_played = count;
 
-    auto mix_in = [&](Stream& stream, const MixSlot& slot) {
+    const bool focus_heard = control.focus >= 0 &&
+                             static_cast<std::size_t>(control.focus) < used &&
+                             control.strips[static_cast<std::size_t>(control.focus)].heard;
+    const auto ducked = static_cast<float>(std::pow(10.0, -kFocusDuckDb / 20.0));
+
+    auto mix_in = [&](Stream& stream, std::size_t index) {
+        const MixSlot& slot = control.strips[index];
+        stream.sounding = true;
         const int channels = stream.width();
         if (stream.multiplex) {
             stream.deemphasis.process(stream.rendered.data(), count, channels);
         }
+        if (spatial) {
+            const bool aside = focus_heard && index != static_cast<std::size_t>(control.focus);
+            place_in_space(stream, slot, aside ? ducked : 1.0F, count);
+            return;
+        }
         add_mapped(stream.rendered.data(), channels, sum_.data(), out_channels_, count,
                    slot.gain);
     };
-    mix_in(head, control.strips[lead_slot]);
+    mix_in(head, lead_slot);
 
     // Every other stream, at the lead's instant.
     for (std::size_t i = 0; i < used; ++i) {
@@ -386,7 +503,10 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
             ++alignments_;
         }
         static_cast<void>(render(stream, *rings[i], count, ratio));
-        mix_in(stream, control.strips[i]);
+        mix_in(stream, i);
+    }
+    if (spatial) {
+        drain();
     }
 
     result.limited = limiter_.process(sum_.data(), frames, out_channels_);

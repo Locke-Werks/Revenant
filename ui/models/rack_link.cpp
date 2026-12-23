@@ -35,6 +35,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include "audio/spatial.h"
 #include "models/dv_spawn.h"
 #include "models/voice_spawn.h"
 #include "models/receiver_palette.h"
@@ -439,6 +440,7 @@ void EngineLink::add_held_receiver(std::uint64_t key, double absolute_hz,
     }
     view->params = placed;
     view->absolute_hz = absolute;
+    publish_azimuths();
 
     RackOp op;
     op.kind = RackOp::Kind::AddHeld;
@@ -894,8 +896,29 @@ void EngineLink::spawn_voice_receivers()
     }
 }
 
+void EngineLink::publish_azimuths()
+{
+    // The whole captured span and not the zoomed view, so a station stays
+    // where it is while the operator zooms.
+    const double low = spanLowHz();
+    const double high = spanHighHz();
+    for (const RackEntry& entry : rack_.entries()) {
+        std::int64_t hz = 0;
+        if (entry.key == pane_key_) {
+            hz = receiver_absolute_hz_;
+        } else if (const HeldView* view = held_view(entry.key); view != nullptr) {
+            hz = view->absolute_hz;
+        }
+        if (hz != 0) {
+            mix_azimuth_[entry.slot].store(span_azimuth(static_cast<double>(hz), low, high),
+                                           std::memory_order_relaxed);
+        }
+    }
+}
+
 void EngineLink::post_audio_wants()
 {
+    publish_azimuths();
     std::vector<AudioWant> wants;
     for (const RackEntry& entry : rack_.entries()) {
         mix_gain_[entry.slot].store(static_cast<float>(rack_gain_amplitude(entry.gain)),

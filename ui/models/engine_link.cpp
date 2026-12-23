@@ -194,6 +194,12 @@ EngineLink::EngineLink(QObject* parent) : QObject(parent)
     connect(this, &EngineLink::receiverChanged, this, &EngineLink::rackChanged);
     connect(this, &EngineLink::receiverStatusChanged, this, &EngineLink::rackChanged);
 
+    // Where each receiver sits in the span, for spatial audio: a retune of a
+    // receiver is a change to the rack, and a retune of the radio or a new
+    // sample rate is a change to the connection.
+    connect(this, &EngineLink::rackChanged, this, &EngineLink::publish_azimuths);
+    connect(this, &EngineLink::connectionChanged, this, &EngineLink::publish_azimuths);
+
     // Unity until a strip says otherwise, so the first receiver plays at
     // the level it always has.
     for (std::atomic<float>& gain : mix_gain_) {

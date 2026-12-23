@@ -303,8 +303,12 @@ void EngineLink::publish_mix()
     // levels what it sends now, so it went with that AGC.
     mix_wfm_mask_.store(wfm, std::memory_order_release);
     mix_voice_mask_.store(voice, std::memory_order_release);
+    for (std::size_t slot = 0; slot < live_audio_.size(); ++slot) {
+        mix_stream_[slot].store(live_audio_[slot].vrx, std::memory_order_relaxed);
+    }
     mix_mask_.store(mask, std::memory_order_release);
     mix_lead_slot_.store(lead, std::memory_order_release);
+    mix_focus_slot_.store(pane_slot, std::memory_order_release);
 }
 
 void EngineLink::apply_audio_request()

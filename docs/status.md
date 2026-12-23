@@ -117,7 +117,9 @@ out into a window of their own: up to 64 receivers, each with a strip, a level,
 a gain, mute and solo, their audio mixed, and the focused one's dial, mode,
 fine-tuning display, AFT, auto filter, RDS and a decode log of what its
 decoders report. A DV slider beside the output lifts digital voice by up to
-30 dB ahead of the limiter, and an "auto DV" switch in the rack header opens a
+30 dB ahead of the limiter, a "spatial" switch places every heard receiver,
+decoded voice included, left to right between the ears by where it sits in the
+span, for headphones, and an "auto DV" switch in the rack header opens a
 held receiver on every P25, DMR, D-STAR, TETRA or M17 signal the detector
 verifies on a frequency no receiver covers. An "auto voice" switch beside it
 does the same for AM, NFM, USB and LSB signals the engine both names and hears

@@ -116,6 +116,9 @@ Item {
         "audio.volume": (presses) => {
             audioPlayer.volume = KeyMap.stepVolume(audioPlayer.volume, Number(presses))
         },
+        "audio.spatial": () => {
+            audioPlayer.spatialAudio = !audioPlayer.spatialAudio
+        },
         "transcription.toggle": () => engineLink.toggleTranscription(),
         "scale.pin": (end) => {
             if (end === "floor") {

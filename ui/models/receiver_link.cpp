@@ -828,6 +828,7 @@ void EngineLink::post_receiver_request(bool recreate)
     width_uncommitted_ = false;
     drag_changed_ = false;
     sent_width_ = static_cast<int>(wanted_.passband_high - wanted_.passband_low);
+    publish_azimuths();
 
     {
         const std::lock_guard<std::mutex> lock(receiver_mutex_);

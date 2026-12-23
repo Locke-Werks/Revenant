@@ -537,6 +537,49 @@ It is one fixed gain, not a second AGC, so it does not ride a talker between
 syllables. `ui/audio/voice_gain.h` has the rules with cases in
 `ui/tests/test_voice_gain.cpp`.
 
+**Spatial audio.** The "spatial" switch in the audio section, also in the
+Ctrl+K palette, places every heard receiver around the listener by its
+absolute frequency: the low edge of the captured span hard left, the centre
+ahead, the high edge hard right, and a receiver outside the span at the nearer
+edge. It is for headphones. The span is the whole captured one and not the
+zoomed view, so zooming moves nothing. It is off until switched on, and
+remembered in `audio/spatial`. With it off the stage is not entered and the
+mix is the one described above, bit for bit.
+
+- The model is a rigid spherical head from published formulas, cited in
+  `ui/audio/spatial.h`: Woodworth's time difference, 656 us at the edges, and
+  Brown and Duda's one-pole head shadow, whose phase stretches that to 857 us
+  at 300 Hz. The far ear is also turned down by up to 6 dB at every frequency,
+  a figure chosen and not derived, because a head shadows little in the voice
+  band. There is no measured HRTF. A receiver dead ahead comes through flat.
+- Decoded voice takes the same path as analog, after the DV level. At
+  8000 S/s and hard to one side the near ear measured 6.9 dB over the far one
+  at 300 Hz and 8.1 dB at 500 Hz, and more than 12 dB at 1500 and 3000 Hz.
+- The focused receiver plays at full level and the others 6 dB under it. When
+  the focused one is not heard, nothing is turned down.
+- A retune, a front-end move, a focus change and a strip's gain glide with a
+  40 ms time constant, on fractional delays, and the switch crossfades over
+  30 ms. A receiver that opens is at its place from its first sample, faded in
+  over 5 ms, and one that closes decays over 5 ms. The two ears share a fixed
+  delay of 18 frames at 48000 S/s, 0.4 ms, that the plain mix does not have.
+- A stereo wfm station is folded to mono first, since one receiver is one
+  place. An output of more than two channels gets the front left and right. On
+  an output of one channel the switch is disabled and a chip says why. The
+  limiter still holds the sum and turns both ears down together.
+- With 64 receivers, half at 8000 S/s and half near 48000, all resampled, a
+  10 ms pull took 3.9 ms at the median and 4.2 ms at the 99th percentile with
+  the switch on, against 3.7 ms at the median with it off, on the 7950X on
+  2026-12-23. The resampler is nearly all of it. Rerun it with
+  `revenant_ui_tests "[cost]"`.
+
+`ui/tests/test_spatial_audio.cpp` holds all of this against real rings. Those
+are measurements of the output: nobody had listened to it when this was
+written. The phone gateway's mix is its own and does not place anything.
+
+The mix reads all 64 slots. WHAT IT DID UNTIL 2026-12-23: it kept its per-pull
+state in arrays of sixteen, from when the rack held eight, so a receiver in
+slot 17 or later was subscribed, shown as heard and silent.
+
 WHAT THE THREE POINTS BEFORE THIS USED TO SAY, as the open decisions of the
 first mix: "A ring at another rate or channel count than the lead's, the
 focused receiver's when it is heard, is left out of the mix rather than

@@ -1609,8 +1609,10 @@ class EngineLink : public QObject {
     // whichever receiver the detail pane holds", and ended "Two streams
     // mixed into one pair of speakers is a mixer with gains and a pan per
     // source, and nothing here decides that on the operator's behalf." The
-    // rack is that mixer, with a gain per strip and no pan; the operator
-    // decides it with mute and solo.
+    // rack is that mixer, with a gain per strip; the operator decides it with
+    // mute and solo, and the pan is the receiver's own frequency while
+    // AudioPlayer::spatialAudio is on. WHAT THAT SENTENCE USED TO SAY: "with a
+    // gain per strip and no pan".
     //
     // apply_audio_request reconciles the subscriptions against the rack on
     // every supervisor pass rather than each call site remembering to, which
@@ -2899,6 +2901,25 @@ public:
     // mix scales them by the digital voice level; see audio/voice_gain.h.
     [[nodiscard]] std::uint64_t mixVoiceMask() const {
         return mix_voice_mask_.load(std::memory_order_acquire);
+    }
+
+    // The focused receiver's slot, or -1 when it is not heard, where
+    // mixLeadSlot falls back to another receiver.
+    [[nodiscard]] int mixFocusSlot() const {
+        return mix_focus_slot_.load(std::memory_order_acquire);
+    }
+
+    // Where the receiver in a slot sits across the captured span, in radians
+    // left or right of ahead, for spatial audio; span_azimuth in
+    // audio/spatial.h. Written by the Qt thread before the receiver's audio is
+    // asked for, so it is in place ahead of the first sample.
+    [[nodiscard]] float mixAzimuth(std::size_t slot) const {
+        return mix_azimuth_[slot].load(std::memory_order_relaxed);
+    }
+
+    // The engine's id for the receiver whose stream is in a slot, 0 for none.
+    [[nodiscard]] std::uint64_t mixStream(std::size_t slot) const {
+        return mix_stream_[slot].load(std::memory_order_relaxed);
     }
 
     // The lead subscription's grant, which sizes the sink.
@@ -4276,6 +4297,11 @@ private:
     // which slot, at what gain.
     void post_audio_wants();
 
+    // Qt thread. Puts every rack slot's azimuth where its receiver sits in
+    // the captured span now. Called before a request goes to the supervisor
+    // and on every change to a receiver or to the span.
+    void publish_azimuths();
+
     void set_rack_note(const QString& note);
 
     // Qt thread. What the rack shows for a receiver the pane does not hold.
@@ -5162,13 +5188,16 @@ private:
     std::vector<AudioWant> requested_audio_wants_;  // guarded by audio_mutex_
 
     // What the player reads on its own threads. Written by the supervisor,
-    // except the gains, which are the Qt thread's.
+    // except the gains and the azimuths, which are the Qt thread's.
     std::atomic<int> mix_lead_slot_{-1};
     std::atomic<std::uint64_t> mix_mask_{0};
     std::atomic<std::uint32_t> mix_granted_millis_{0};
     std::array<std::atomic<float>, kMaxReceivers> mix_gain_{};
     std::atomic<std::uint64_t> mix_wfm_mask_{0};
     std::atomic<std::uint64_t> mix_voice_mask_{0};
+    std::atomic<int> mix_focus_slot_{-1};
+    std::array<std::atomic<std::uint64_t>, kMaxReceivers> mix_stream_{};
+    std::array<std::atomic<float>, kMaxReceivers> mix_azimuth_{};
 
     // Supervisor thread only: the pane receiver's subscription, derived from
     // live_audio_ on every pass, which is what the audio section describes.

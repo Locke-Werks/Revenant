@@ -244,6 +244,9 @@ inline constexpr std::array kKeyActions{
               {"Alt+=", ""}, KeyContext::Window, kNeedsNothing, "audio.volume", "1"},
     KeyAction{"audio.quieter", "turn the volume down", "audio", "quieter sound level",
               {"Alt+-", ""}, KeyContext::Window, kNeedsNothing, "audio.volume", "-1"},
+    KeyAction{"audio.spatial", "turn spatial audio on or off", "audio",
+              "binaural headphones left right stereo pan place frequency 3d surround",
+              {"", ""}, KeyContext::Window, kNeedsNothing, "audio.spatial", ""},
 
     // The colour map's ends, [ for the low one and ] for the high one, as on
     // the filter display.

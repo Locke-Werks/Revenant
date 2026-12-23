@@ -11,6 +11,7 @@
 #include <QSettings>
 #include <QVariant>
 
+#include "audio/mix_slots.h"
 #include "models/audio_counters.h"
 #include "models/settings.h"
 
@@ -92,22 +93,18 @@ qint64 RingSource::readData(char* data, qint64 maxlen)
 
     // What the rack says about each slot this pull. Read once, here, so a
     // strip moved mid-pull changes the next pull and not half of this one.
-    const std::uint64_t mask = link_.mixMask();
-    const std::uint64_t wfm = link_.mixWfmMask();
-    const std::uint64_t voice = link_.mixVoiceMask();
-    const float voice_gain = voice_gain_.load(std::memory_order_relaxed);
-    for (std::size_t slot = 0; slot < kMaxReceivers; ++slot) {
-        const std::uint64_t bit = std::uint64_t{1} << slot;
-        // The voice level folds into the strip's gain rather than becoming a
-        // stage of its own: both are one multiply on the same stream before the
-        // sum, and the limiter after the sum is what keeps the boost off the
-        // card's ceiling.
-        const float gain = link_.mixGain(slot) * ((voice & bit) != 0 ? voice_gain : 1.0F);
-        slots_[slot] = MixSlot{.heard = (mask & bit) != 0,
-                               .gain = gain,
-                               .wfm = (wfm & bit) != 0};
-    }
-    const MixControl control{link_.mixLeadSlot(), slots_};
+    const MixMasks masks{.heard = link_.mixMask(),
+                         .wfm = link_.mixWfmMask(),
+                         .voice = link_.mixVoiceMask(),
+                         .voice_gain = voice_gain_.load(std::memory_order_relaxed)};
+    fill_mix_slots(
+        masks, [this](std::size_t slot) { return link_.mixGain(slot); },
+        [this](std::size_t slot) { return link_.mixAzimuth(slot); },
+        [this](std::size_t slot) { return link_.mixStream(slot); }, slots_);
+    const MixControl control{.lead = link_.mixLeadSlot(),
+                             .strips = slots_,
+                             .spatial = spatial_.load(std::memory_order_relaxed),
+                             .focus = link_.mixFocusSlot()};
 
     // The steady clock, because it is the one EngineLink stamps each chunk's
     // arrival with; the drift loop reads the lead's lag as this less the
@@ -188,6 +185,7 @@ AudioPlayer::AudioPlayer(EngineLink& link, QObject* parent) : QObject(parent), l
                          qreal{0.0}, qreal{1.0});
     muted_ = store.value(settings::kAudioMuted, false).toBool();
     voice_gain_db_ = clamp_voice_gain_db(store.value(settings::kAudioVoiceGainDb, 0.0).toDouble());
+    spatial_audio_ = store.value(settings::kAudioSpatial, false).toBool();
 
     refresh_devices();
 
@@ -405,6 +403,29 @@ void AudioPlayer::setVoiceGainDb(double db)
     emit voiceGainChanged();
 }
 
+void AudioPlayer::setSpatialAudio(bool on)
+{
+    if (spatial_audio_ == on) {
+        return;
+    }
+    spatial_audio_ = on;
+    if (pull_ != nullptr) {
+        pull_->set_spatial(on);
+    }
+    QSettings().setValue(settings::kAudioSpatial, spatial_audio_);
+    emit spatialAudioChanged();
+}
+
+QString AudioPlayer::spatialNote() const
+{
+    if (sink_channels_ != 1) {
+        return {};
+    }
+    return QStringLiteral("%1 has one channel, and placing a receiver to the left or the right "
+                          "takes two. Pick a stereo output.")
+        .arg(active_device_);
+}
+
 void AudioPlayer::apply_sink_volume()
 {
     if (sink_ == nullptr) {
@@ -509,6 +530,7 @@ void AudioPlayer::open_sink()
     const qsizetype buffer_bytes = sink_frames * out_channels * wanted.bytesPerSample();
     const qreal gain = sink_gain();
     const float voice = voice_gain_amplitude(voice_gain_db_);
+    const bool spatial = spatial_audio_;
     const std::uint64_t generation = ++sink_generation_;
 
     // Made on the pull thread so that is the thread Qt pulls on. See WHY A
@@ -536,6 +558,7 @@ void AudioPlayer::open_sink()
         // Before the sink starts pulling, so the first frame of a reopened
         // stream already carries the voice level rather than one pull at unity.
         pull_->set_voice_gain(voice);
+        pull_->set_spatial(spatial);
         pull_->open(QIODevice::ReadOnly);
         sink_->start(pull_.get());
     });
@@ -830,7 +853,10 @@ QString AudioPlayer::describe_adaptation(RingFormat lead) const
                          .arg(active_device_)
                          .arg(sink_rate_));
     }
-    if (lead.channel_count == 1 && sink_channels_ > 1) {
+    if (spatial_audio_ && sink_channels_ > 1) {
+        parts.append(QStringLiteral("every receiver is placed between the left and right "
+                                    "outputs by its frequency."));
+    } else if (lead.channel_count == 1 && sink_channels_ > 1) {
         parts.append(QStringLiteral("its one channel is copied to all %1 outputs.")
                          .arg(sink_channels_));
     }

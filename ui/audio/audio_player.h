@@ -187,6 +187,10 @@ public:
         voice_gain_.store(amplitude, std::memory_order_relaxed);
     }
 
+    // Place every receiver by its frequency, audio/spatial.h. Written by the
+    // Qt thread, read by the sink's on every pull.
+    void set_spatial(bool on) { spatial_.store(on, std::memory_order_relaxed); }
+
 protected:
     qint64 readData(char* data, qint64 maxlen) override;
 
@@ -215,6 +219,7 @@ private:
     std::atomic<std::uint64_t> alignments_{0};
     std::atomic<double> drift_trim_ppm_{0.0};
     std::atomic<float> voice_gain_{1.0F};
+    std::atomic<bool> spatial_{false};
 };
 
 class AudioPlayer : public QObject {
@@ -250,6 +255,13 @@ class AudioPlayer : public QObject {
     Q_PROPERTY(double voiceGainDb READ voiceGainDb WRITE setVoiceGainDb NOTIFY voiceGainChanged)
     Q_PROPERTY(double voiceGainMaxDb READ voiceGainMaxDb CONSTANT)
     Q_PROPERTY(QString voiceGainText READ voiceGainText NOTIFY voiceGainChanged)
+
+    // Every heard receiver placed around the listener by its frequency across
+    // the captured span, for headphones, digital voice included. Off unless
+    // switched on, and remembered. audio/spatial.h has the model.
+    // spatialNote is why it does nothing on this output, empty when it works.
+    Q_PROPERTY(bool spatialAudio READ spatialAudio WRITE setSpatialAudio NOTIFY spatialAudioChanged)
+    Q_PROPERTY(QString spatialNote READ spatialNote NOTIFY statusChanged)
 
     // Whether a sink is open and running.
     Q_PROPERTY(bool playing READ playing NOTIFY statusChanged)
@@ -349,6 +361,10 @@ public:
         return QString::fromStdString(voice_gain_text(voice_gain_db_));
     }
 
+    [[nodiscard]] bool spatialAudio() const { return spatial_audio_; }
+    void setSpatialAudio(bool on);
+    [[nodiscard]] QString spatialNote() const;
+
     [[nodiscard]] bool playing() const { return sink_ != nullptr; }
     [[nodiscard]] QString source() const;
     [[nodiscard]] bool squelchOpen() const;
@@ -378,6 +394,7 @@ signals:
     void deviceChanged();
     void volumeChanged();
     void voiceGainChanged();
+    void spatialAudioChanged();
     void statusChanged();
 
 private:
@@ -513,6 +530,7 @@ private:
     qreal volume_ = 0.7;
     bool muted_ = false;
     double voice_gain_db_ = 0.0;
+    bool spatial_audio_ = false;
 
     int buffered_millis_ = 0;
     int ring_millis_ = 0;
