@@ -10,9 +10,14 @@
 //
 // WHERE THE NUMBERS COME FROM
 //
-// US amateur allocations are FCC Part 97, section 97.301, for a General or
-// higher licensee; the 60 m entry spans the five channels 97.303(h) sets out
-// and is not a band an operator may use edge to edge. Broadcast, aviation and
+// Every row's `source` names the rule or plan it was read from. US amateur
+// allocations are FCC Part 97, section 97.301, and Canada's are ISED RBR-4.
+// 60 m is the WRC-15 band, 5351.5 to 5366.5 kHz, with the four channels
+// 97.303(h) keeps outside it as rows of their own. Amateur calling and digital
+// frequencies are convention and not rule: the ARRL and RAC band plans, and
+// for each digital mode the defaults its software ships or the list its
+// users publish. models/band_plan/amateur.inc lists those sources and says
+// which one was taken where two disagree. Broadcast, aviation and
 // maritime edges are the ITU Radio Regulations, Article 5, Region 2, with the
 // shortwave broadcasting bands as that article allocates them to the
 // broadcasting service. Maritime VHF channels are Appendix 18. NOAA Weather
