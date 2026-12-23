@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "models/receiver_rack.h"
+
 namespace revenant::ui {
 namespace {
 
@@ -223,9 +225,12 @@ MixPull AudioMix::pull(std::span<AudioRing* const> rings, const MixControl& cont
     }
 
     // One snapshot per ring for the whole pull, so the lead's instant and
-    // every other stream's anchor are read once.
-    std::array<AudioRing::Snapshot, 16> snaps{};
-    std::array<bool, 16> usable{};
+    // every other stream's anchor are read once. Sized from the rack's own
+    // limit: this was a literal 16, written while the rack held eight, and
+    // when the limit went to 64 the receivers past the sixteenth slot were
+    // subscribed, shown as heard and silent.
+    std::array<AudioRing::Snapshot, kMaxReceivers> snaps{};
+    std::array<bool, kMaxReceivers> usable{};
     const std::size_t used = std::min<std::size_t>(offered, snaps.size());
     int lead = -1;
     for (std::size_t i = 0; i < used; ++i) {

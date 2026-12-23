@@ -12,16 +12,19 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numbers>
 #include <vector>
 
 #include "audio/audio_mix.h"
 #include "audio/audio_ring.h"
+#include "models/receiver_rack.h"
 
 using revenant::rpc::AudioChunk;
 using revenant::ui::AudioMix;
 using revenant::ui::AudioRing;
 using revenant::ui::FrameSource;
+using revenant::ui::kMaxReceivers;
 using revenant::ui::MixControl;
 using revenant::ui::MixPull;
 using revenant::ui::MixSlot;
@@ -405,6 +408,32 @@ TEST_CASE("a receiver at another rate lines up with the lead to a frame",
     }
     INFO("B's click peaks at output frame " << b_peak << " with " << best);
     CHECK(b_peak == 1'500);
+}
+
+TEST_CASE("a receiver in every slot of a full rack is heard", "[audio][mix]")
+{
+    // REJECTS: a mix that reads fewer slots than the rack has. It stopped at
+    // sixteen while the rack held 64, so a receiver in slot 17 and beyond was
+    // subscribed and silent.
+    const auto rings = std::make_unique<std::array<AudioRing, kMaxReceivers>>();
+    std::array<AudioRing*, kMaxReceivers> pointers{};
+    for (std::size_t i = 0; i < kMaxReceivers; ++i) {
+        (*rings)[i].set_depth_millis(kDepthMs);
+        pointers[i] = &(*rings)[i];
+    }
+    for (std::size_t slot = 0; slot < kMaxReceivers; ++slot) {
+        INFO("slot " << slot);
+        (*rings)[slot].write(chunk_of(0, std::vector<float>(480, 0.25F), kDevice));
+        std::array<MixSlot, kMaxReceivers> slots{};
+        slots[slot].heard = true;
+
+        AudioMix mix(kDevice, 1);
+        std::vector<float> out(480, -99.0F);
+        const MixControl control{-1, slots};
+        const MixPull pulled = mix.pull(pointers, control, out.data(), 480);
+        CHECK(pulled.lead == static_cast<int>(slot));
+        CHECK(std::ranges::all_of(out, [](float v) { return v == 0.25F; }));
+    }
 }
 
 TEST_CASE("the sum of loud receivers is limited", "[audio][mix]")
