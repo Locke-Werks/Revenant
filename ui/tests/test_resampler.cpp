@@ -172,3 +172,33 @@ TEST_CASE("stereo frames are resampled channel by channel", "[audio][resampler]"
     INFO("worst error " << worst);
     CHECK(worst < 2e-4);
 }
+
+TEST_CASE("one channel and two resample to the same bits", "[audio][resampler]")
+{
+    // REJECTS: a one-channel path whose arithmetic drifted from the general
+    // one. Positions run off both ends of the history, where a tap has no
+    // sample to read.
+    constexpr std::size_t kFrames = 400;
+    std::vector<float> mono(kFrames);
+    std::vector<float> pair(2 * kFrames);
+    for (std::size_t n = 0; n < kFrames; ++n) {
+        mono[n] = static_cast<float>(0.4 * std::sin(0.31 * static_cast<double>(n)) +
+                                     0.3 * std::cos(1.7 * static_cast<double>(n)));
+        pair[2 * n] = mono[n];
+        pair[2 * n + 1] = mono[n];
+    }
+    for (const std::uint32_t rate : {8'000U, 47'999U, 171'000U}) {
+        revenant::ui::Resampler resampler;
+        resampler.configure(rate, 48'000);
+        bool same = true;
+        for (double p = 900.0; p < 1'500.0; p += 0.3717) {
+            float one = -1.0F;
+            float two[2] = {-1.0F, -1.0F};
+            resampler.evaluate(mono.data(), 1'000, kFrames, 1, p, &one);
+            resampler.evaluate(pair.data(), 1'000, kFrames, 2, p, two);
+            same = same && one == two[0] && one == two[1];
+        }
+        INFO(rate << " S/s");
+        CHECK(same);
+    }
+}

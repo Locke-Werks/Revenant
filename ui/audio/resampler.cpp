@@ -137,6 +137,32 @@ void Resampler::evaluate(const float* history, std::uint64_t first, std::size_t 
     const auto last_index = first_index + static_cast<std::int64_t>(frames);
     const auto phases = static_cast<double>(kPhases);
 
+    if (channels == 1) {
+        // The loop below for one channel, with the ends of the history worked
+        // out once instead of asked at every tap. The arithmetic and its order
+        // are the same, so the samples are the same bits;
+        // ui/tests/test_resampler.cpp holds the two together. Most of a full
+        // rack is mono, and this is most of what a pull of it costs.
+        const auto from = static_cast<int>(
+            std::max<std::int64_t>(-half_width_ + 1, first_index - centre));
+        const auto to =
+            static_cast<int>(std::min<std::int64_t>(half_width_, last_index - 1 - centre));
+        const float* const table = table_.data();
+        const float* const row = history + (centre - first_index);
+        const double span = static_cast<double>(half_width_);
+        double sum = 0.0;
+        for (int tap = from; tap <= to; ++tap) {
+            const double at = (frac - static_cast<double>(tap) + span) * phases;
+            const auto index = static_cast<std::int64_t>(at);
+            const double part = at - static_cast<double>(index);
+            const double low = static_cast<double>(table[index]);
+            const double weight = low + part * (static_cast<double>(table[index + 1]) - low);
+            sum += weight * static_cast<double>(row[tap]);
+        }
+        out[0] = static_cast<float>(sum);
+        return;
+    }
+
     for (int tap = -half_width_ + 1; tap <= half_width_; ++tap) {
         const std::int64_t n = centre + tap;
         if (n < first_index || n >= last_index) {
