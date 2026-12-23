@@ -21,7 +21,8 @@ and on one horizontal mapping: the ruler's ticks come from `ui/models/ruler.h`,
 the same edge-to-edge stretch the two displays use, so a tick sits over the
 column it names at both ends of the span. The ruler also marks the receiver's
 passband in the receiver's colour, takes the wheel into the same retune
-backlog as the displays, and a click on it tunes there.
+backlog as the displays, and a click on it tunes there. Between it and the
+waterfall is the band plan strip, below.
 
 The top bar carries the front end's frequency dial, a few band shortcuts and
 a grouped band menu, and buttons that open panels over the span for what
@@ -1267,6 +1268,36 @@ a zoom FFT over the view (shift, decimate, transform) as a new spectrum
 stage with its own RPC subscription carrying its frequency range, which the
 client would draw in place of the span frame's bins while zoomed. That is
 core work and is not started.
+
+## The band plan strip
+
+Directly under the ruler, in a row of its own, the band plan's channels as
+tokens: "20 m FT8", "APRS", "NOAA weather", each with a tick up to the ruler
+at its exact frequency. A click tunes there in the row's mode, and the hover
+gives the frequency, the mode and the plan the row was read from. The strip
+is as tall as the rows in use, three at most, and has no height with the
+strip switched off or no channel in view. The toggle is beside the zoom on
+the spectrum; the settings window has it too, with a switch per category.
+
+Only the plan is in it. Until 2026-12-23 these were labels over the trace,
+with the names of live detections among them, so every detection was labelled
+twice. The plate across the top of the spectrum and the block under it are
+what is left, and a click on either does what "The label on the bracket"
+says. The "heard now" category went with them; `restore_label_categories`
+drops its bit from a stored setting and keeps the rest.
+
+Seven NOAA channels at a wide span are one token, "NOAA weather", until
+zooming spreads them. An amateur row never folds into a group: at a span with
+no room for all of them FT8 is placed first, then calling, SSTV and APRS
+frequencies, then FT4 and WSPR, then the rest. A token with no room leaves a tick with no plate,
+and the toggle counts them, "+12". Zooming in finds every one:
+`ui/tests/test_live_labels.cpp` holds each amateur row to that at a 5 kHz
+view, which is why the table puts at most three rows on one frequency.
+
+The rows are `ui/models/band_plan/amateur.inc`, which lists its sources. For
+a sideband mode the frequency is the dial, which is what the plans publish.
+`ui/models/live_labels.h` chooses the tokens and `ui/render/label_layout.h`
+places them.
 
 ## Scroll, and what each axis means
 

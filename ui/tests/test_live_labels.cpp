@@ -1,4 +1,4 @@
-// merge_span_labels: live detections against band-plan channels.
+// plan_tokens: which band-plan channels the strip under the ruler shows.
 //
 // EVERY TEST HERE NAMES THE WRONG IMPLEMENTATION IT REJECTS, in its own
 // comment, for the reason test_audio_ring.cpp gives.
@@ -7,119 +7,217 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "models/live_labels.h"
+#include "render/label_layout.h"
 
-using revenant::rpc::Detection;
-using revenant::rpc::LabelKind;
 using namespace revenant::ui;
 
 namespace {
 
-[[nodiscard]] Detection named(std::int64_t hz, std::string name, double confidence = 0.9)
+[[nodiscard]] bool has(const std::vector<PlanToken>& tokens, std::string_view text)
 {
-    Detection d;
-    d.id = static_cast<std::uint64_t>(hz);
-    d.center_hz = hz;
-    d.bandwidth_hz = 16'000;
-    d.label.kind = LabelKind::AnalogModulation;
-    d.label.name = std::move(name);
-    d.label.confidence = confidence;
-    d.label.may_drive = true;
-    return d;
+    return std::any_of(tokens.begin(), tokens.end(),
+                       [&](const PlanToken& t) { return t.text == text; });
 }
 
-[[nodiscard]] bool has(const std::vector<SpanLabel>& labels, const std::string& text)
+[[nodiscard]] PlanTokenView view_of(double low_hz, double high_hz, double width_px,
+                                    std::uint32_t regions = kRegionUSCA)
 {
-    return std::any_of(labels.begin(), labels.end(),
-                       [&](const SpanLabel& l) { return l.text == text; });
-}
-
-[[nodiscard]] SpanLabelView weather_view()
-{
-    SpanLabelView view;
-    view.low_hz = 162'300'000.0;
-    view.high_hz = 162'700'000.0;
-    view.width_px = 1000.0;
+    PlanTokenView view;
+    view.low_hz = low_hz;
+    view.high_hz = high_hz;
+    view.width_px = width_px;
+    view.regions = regions;
     return view;
+}
+
+// What the strip draws, with plates measured as its monospace font draws
+// them: about 7 px a character and 4 px of padding each side.
+[[nodiscard]] std::vector<PlanToken> drawn(const PlanTokenView& view)
+{
+    const std::vector<PlanToken> tokens = plan_tokens(view);
+    std::vector<LabelCandidate> candidates;
+    for (const PlanToken& t : tokens) {
+        candidates.push_back(LabelCandidate{plan_token_x(t, view),
+                                            7.0 * static_cast<double>(t.text.size()) + 8.0,
+                                            t.priority});
+    }
+    const LabelLayout layout = layout_labels(candidates, view.width_px);
+    std::vector<PlanToken> out;
+    for (const LabelPlacement& place : layout.placed) {
+        out.push_back(tokens[place.index]);
+    }
+    return out;
+}
+
+[[nodiscard]] const Band* channel(std::string_view name, std::uint32_t region)
+{
+    for (const Band& band : kBands) {
+        if (band.kind == BandKind::kChannel && band.name == name && (band.regions & region) != 0) {
+            return &band;
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace
 
-// Rejects drawing the plan's name beside the live one at the same frequency.
-TEST_CASE("a live label shadows the plan channel it sits on", "[live_labels]")
+// Rejects an allocation or a sub-band in the strip, which the band bar already
+// draws, and a row that is not in the plan at all.
+TEST_CASE("the strip holds plan channels and nothing else", "[live_labels]")
 {
-    const auto labels = merge_span_labels({named(162'475'000, "NFM")}, weather_view());
-    CHECK(has(labels, "NFM"));
-    CHECK_FALSE(has(labels, "WX3"));
-    CHECK(has(labels, "WX4"));
-}
-
-// Rejects ranking a live label below a plan label, or ignoring its confidence.
-TEST_CASE("live labels outrank plan labels and fade with confidence", "[live_labels]")
-{
-    const auto labels = merge_span_labels({named(162'475'000, "NFM", 0.2)}, weather_view());
-    const auto live = std::find_if(labels.begin(), labels.end(), [](const SpanLabel& l) { return l.live; });
-    REQUIRE(live != labels.end());
-    for (const SpanLabel& l : labels) {
-        if (!l.live) {
-            CHECK(live->priority > l.priority);
-        }
+    const auto tokens = plan_tokens(view_of(14'000'000.0, 14'350'000.0, 1400.0));
+    REQUIRE_FALSE(tokens.empty());
+    for (const PlanToken& t : tokens) {
+        CAPTURE(t.text);
+        CHECK(std::any_of(kBands.begin(), kBands.end(), [&](const Band& b) {
+            return b.kind == BandKind::kChannel && b.name == t.text && b.centre_hz == t.hz &&
+                   b.mode == t.mode && b.source == t.source;
+        }));
     }
-    CHECK(live_label_opacity(0.2) < live_label_opacity(0.9));
-    CHECK(live_label_opacity(1.0) == 1.0);
-    CHECK(live->mode == "nfm");
+    CHECK_FALSE(has(tokens, "20 m"));
+    CHECK_FALSE(has(tokens, "20 m phone Extra"));
 }
 
-// Rejects seven overlapping WX labels at a wide span.
+// Rejects seven overlapping WX tokens at a wide span.
 TEST_CASE("a crowded group collapses to its parent at a wide span", "[live_labels]")
 {
-    SpanLabelView view;
-    view.low_hz = 160'000'000.0;
-    view.high_hz = 165'000'000.0;
-    view.width_px = 1000.0;
-    const auto labels = merge_span_labels({}, view);
-    CHECK(has(labels, "NOAA weather"));
-    CHECK_FALSE(has(labels, "WX1"));
+    const auto wide = plan_tokens(view_of(160'000'000.0, 165'000'000.0, 1000.0));
+    CHECK(has(wide, "NOAA weather"));
+    CHECK_FALSE(has(wide, "WX1"));
 
-    const auto zoomed = merge_span_labels({}, weather_view());
+    const auto zoomed = plan_tokens(view_of(162'300'000.0, 162'700'000.0, 1000.0));
     CHECK_FALSE(has(zoomed, "NOAA weather"));
     CHECK(has(zoomed, "WX1"));
 }
 
+// Rejects folding every amateur mode in view into one "Amateur calling" label,
+// which hid the 10 m and 2 m FT8 rows at any wide span, and rejects a crowd
+// that keeps JT9 and drops FT8 or SSTV.
+TEST_CASE("amateur modes keep their own names at a wide span", "[live_labels]")
+{
+    const auto ten = drawn(view_of(27'600'000.0, 30'000'000.0, 1400.0));
+    CHECK(has(ten, "10 m FT8"));
+    CHECK(has(ten, "10 m SSTV"));
+    CHECK(has(ten, "10 m WSPR"));
+    CHECK(has(ten, "10 m FM call"));
+    CHECK_FALSE(has(ten, "Amateur calling"));
+    CHECK_FALSE(has(ten, "10 m channels"));
+
+    const auto two = drawn(view_of(143'800'000.0, 146'200'000.0, 1000.0));
+    CHECK(has(two, "2 m FT8"));
+    CHECK(has(two, "APRS"));
+    CHECK_FALSE(has(two, "2 m channels"));
+
+    const auto twenty = drawn(view_of(13'000'000.0, 15'400'000.0, 1400.0));
+    CHECK(has(twenty, "20 m FT8"));
+    CHECK(has(twenty, "20 m SSTV"));
+}
+
+// Rejects a token the layout can never show: one that shares its frequency
+// with more rows than the strip has, so that zooming in never reaches it.
+TEST_CASE("every amateur channel can be found by zooming in", "[live_labels]")
+{
+    for (const std::uint32_t region : {std::uint32_t{kRegionUS}, std::uint32_t{kRegionCA}, kRegionUSCA}) {
+        for (const Band& band : kBands) {
+            if (band.kind != BandKind::kChannel || band.colour != BandColour::kAmateur ||
+                (band.regions & region) == 0) {
+                continue;
+            }
+            CAPTURE(band.name, band.centre_hz, region);
+            const double hz = static_cast<double>(band.centre_hz);
+            const auto shown = drawn(view_of(hz - 2'500.0, hz + 2'500.0, 1000.0, region));
+            CHECK(std::any_of(shown.begin(), shown.end(), [&](const PlanToken& t) {
+                return t.text == band.name && t.hz == band.centre_hz;
+            }));
+        }
+    }
+}
+
 // Rejects a category switch that does nothing.
-TEST_CASE("categories filter plan and live labels", "[live_labels]")
+TEST_CASE("categories filter the plan's tokens", "[live_labels]")
 {
-    SpanLabelView view = weather_view();
-    view.categories = kLabelAll & ~kLabelWeather & ~kLabelLive;
-    const auto labels = merge_span_labels({named(162'475'000, "NFM")}, view);
-    CHECK(labels.empty());
+    PlanTokenView view = view_of(162'300'000.0, 162'700'000.0, 1000.0);
+    REQUIRE(has(plan_tokens(view), "WX1"));
+    view.categories = kLabelAll & ~kLabelWeather;
+    CHECK_FALSE(has(plan_tokens(view), "WX1"));
 }
 
-// Rejects labelling a detection nobody has identified; its plate already shows it.
-TEST_CASE("unknown detections get no overlay label", "[live_labels]")
+// Rejects reading "heard now", the retired bit 0, as a category, and rejects
+// losing the operator's other choices along with it.
+TEST_CASE("a stored category mask from before the strip is migrated", "[live_labels]")
 {
-    Detection d = named(162'475'000, "");
-    d.label.kind = LabelKind::Unknown;
-    const auto labels = merge_span_labels({d}, weather_view());
-    CHECK(std::none_of(labels.begin(), labels.end(), [](const SpanLabel& l) { return l.live; }));
-    CHECK(has(labels, "WX3"));
+    CHECK(restore_label_categories(0x1FFu) == kLabelAll);
+    CHECK(restore_label_categories(1u) == 0u);
+    CHECK(restore_label_categories(1u | kLabelAmateur | kLabelMarine) == (kLabelAmateur | kLabelMarine));
+    CHECK(restore_label_categories(kLabelWeather) == kLabelWeather);
+    CHECK(restore_label_categories(0xFFFF'FFFFu) == kLabelAll);
 }
 
-// Rejects the watering holes going missing from the plan.
-TEST_CASE("digital watering holes are in the plan", "[live_labels]")
+// Rejects a mode going missing from a band that has a published frequency for
+// it. The hertz are the published ones, so a digit dropped in the table fails.
+TEST_CASE("published amateur frequencies are in the plan", "[live_labels]")
 {
-    SpanLabelView view;
-    view.low_hz = 14'000'000.0;
-    view.high_hz = 14'200'000.0;
-    view.width_px = 2000.0;
-    const auto hf = merge_span_labels({}, view);
-    CHECK(has(hf, "20 m FT8"));
-    CHECK(has(hf, "20 m WSPR"));
-
-    view.low_hz = 144'300'000.0;
-    view.high_hz = 144'500'000.0;
-    view.regions = kRegionUS;
-    CHECK(has(merge_span_labels({}, view), "APRS"));
+    struct Expected {
+        std::string_view name;
+        std::int64_t hz;
+        std::string_view mode;
+    };
+    const std::vector<Expected> expected{
+        {"2200 m WSPR/FST4/JT9", 136'000, "usb"},
+        {"630 m WSPR/FST4/JT9", 474'200, "usb"},
+        {"160 m FT8", 1'840'000, "usb"},
+        {"80 m FT8", 3'573'000, "usb"},
+        {"60 m FT8", 5'357'000, "usb"},
+        {"40 m FT8", 7'074'000, "usb"},
+        {"30 m FT8", 10'136'000, "usb"},
+        {"20 m FT8", 14'074'000, "usb"},
+        {"17 m FT8", 18'100'000, "usb"},
+        {"15 m FT8", 21'074'000, "usb"},
+        {"12 m FT8", 24'915'000, "usb"},
+        {"10 m FT8", 28'074'000, "usb"},
+        {"6 m FT8", 50'313'000, "usb"},
+        {"2 m FT8", 144'174'000, "usb"},
+        {"1.25 m FT8/MSK144", 222'080'000, "usb"},
+        {"70 cm FT8", 432'174'000, "usb"},
+        {"33 cm FT8", 903'174'000, "usb"},
+        {"23 cm FT8", 1'296'174'000, "usb"},
+        {"40 m FT4", 7'047'500, "usb"},
+        {"20 m FT4", 14'080'000, "usb"},
+        {"20 m WSPR", 14'095'600, "usb"},
+        {"20 m JS8", 14'078'000, "usb"},
+        {"20 m PSK31", 14'070'000, "usb"},
+        {"20 m Olivia", 14'071'500, "usb"},
+        {"20 m VarAC", 14'105'000, "usb"},
+        {"20 m FreeDV", 14'236'000, "usb"},
+        {"80 m RTTY", 3'590'000, "lsb"},
+        {"15 m RTTY", 21'090'000, "lsb"},
+        {"80 m SSTV", 3'845'000, "lsb"},
+        {"40 m SSTV", 7'171'000, "lsb"},
+        {"20 m SSTV", 14'230'000, "usb"},
+        {"15 m SSTV", 21'340'000, "usb"},
+        {"10 m SSTV", 28'680'000, "usb"},
+        {"30 m APRS", 10'147'600, "usb"},
+        {"6 m MSK144", 50'260'000, "usb"},
+        {"6 m Q65", 50'275'000, "usb"},
+        {"APRS", 144'390'000, "nfm"},
+        {"ISS SSTV", 437'550'000, "nfm"},
+        {"2 m packet", 145'010'000, "nfm"},
+        {"70 cm DMR call", 441'000'000, "dmr"},
+    };
+    for (const Expected& e : expected) {
+        CAPTURE(e.name);
+        const Band* band = channel(e.name, kRegionUS);
+        REQUIRE(band != nullptr);
+        CHECK(band->centre_hz == e.hz);
+        CHECK(band->mode == e.mode);
+        CHECK_FALSE(band->source.empty());
+        // What a click on the spectrum there gets, not only a click on the token.
+        CHECK(band_mode_at(e.hz, kRegionUS) == e.mode);
+    }
+    REQUIRE(channel("12 m SSTV", kRegionCA) != nullptr);
+    CHECK(channel("12 m SSTV", kRegionUS) == nullptr);
 }

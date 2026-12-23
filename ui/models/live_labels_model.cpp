@@ -1,7 +1,7 @@
 #include "models/live_labels_model.h"
 
 #include <algorithm>
-#include <cmath>
+#include <utility>
 
 #include <QFontMetricsF>
 
@@ -13,8 +13,8 @@ SpanLabelSettings::SpanLabelSettings(QObject* parent) : QObject(parent)
 {
     const QSettings store;
     show_ = store.value(settings::kShowSpanLabels, settings::kShowSpanLabelsDefault).toBool();
-    categories_ = store.value(settings::kSpanLabelCategories, settings::kSpanLabelCategoriesDefault)
-                      .toUInt() & kLabelAll;
+    categories_ = restore_label_categories(
+        store.value(settings::kSpanLabelCategories, settings::kSpanLabelCategoriesDefault).toUInt());
 }
 
 void SpanLabelSettings::setShowLabels(bool show)
@@ -63,10 +63,9 @@ QVariant SpanLabelModel::data(const QModelIndex& index, int role) const
         case PlateWidthRole: return row.place.x1 - row.place.x0;
         case RowRole: return row.place.row;
         case AnchorXRole: return row.place.anchor_x;
-        case OpacityRole: return row.label.opacity;
-        case LiveRole: return row.label.live;
         case HzRole: return static_cast<double>(row.label.hz);
         case ModeRole: return QString::fromStdString(row.label.mode);
+        case SourceRole: return QString::fromStdString(row.label.source);
         default: return {};
     }
 }
@@ -75,8 +74,8 @@ QHash<int, QByteArray> SpanLabelModel::roleNames() const
 {
     return {
         {TextRole, "text"},       {X0Role, "x0"},           {PlateWidthRole, "plateWidth"},
-        {RowRole, "row"},         {AnchorXRole, "anchorX"}, {OpacityRole, "labelOpacity"},
-        {LiveRole, "live"},       {HzRole, "hz"},           {ModeRole, "mode"},
+        {RowRole, "row"},         {AnchorXRole, "anchorX"}, {HzRole, "hz"},
+        {ModeRole, "mode"},       {SourceRole, "source"},
     };
 }
 
@@ -91,11 +90,10 @@ void SpanLabelModel::setLink(EngineLink* link)
     link_ = link;
     if (link_ != nullptr) {
         // Every frame signals; takeSpan makes that two compares unless the
-        // span moved. Detections and the view always rebuild.
+        // span moved. A changed view always rebuilds.
         connect(link_, &EngineLink::frameChanged, this, &SpanLabelModel::takeSpan);
         connect(link_, &EngineLink::connectionChanged, this, &SpanLabelModel::rebuild);
         connect(link_, &EngineLink::viewChanged, this, &SpanLabelModel::rebuild);
-        connect(link_, &EngineLink::detectionsChanged, this, &SpanLabelModel::rebuild);
     }
     rebuild();
     emit linkChanged();
@@ -169,7 +167,7 @@ void SpanLabelModel::takeSpan()
 
 void SpanLabelModel::rebuild()
 {
-    SpanLabelView view;
+    PlanTokenView view;
     view.width_px = width_;
     view.regions = region_;
     view.categories = categories_;
@@ -180,17 +178,17 @@ void SpanLabelModel::rebuild()
     laid_low_hz_ = view.low_hz;
     laid_high_hz_ = view.high_hz;
 
-    std::vector<SpanLabel> labels;
+    std::vector<PlanToken> labels;
     if (enabled_ && link_ != nullptr && link_->connected()) {
-        labels = merge_span_labels(link_->detections(), view);
+        labels = plan_tokens(view);
     }
 
     const QFontMetricsF metrics(font_);
     std::vector<LabelCandidate> candidates;
     candidates.reserve(labels.size());
-    for (const SpanLabel& label : labels) {
+    for (const PlanToken& label : labels) {
         candidates.push_back(LabelCandidate{
-            span_label_x(label, view),
+            plan_token_x(label, view),
             metrics.horizontalAdvance(QString::fromStdString(label.text)) + 2.0 * padding_,
             label.priority});
     }
@@ -199,9 +197,18 @@ void SpanLabelModel::rebuild()
     std::vector<Row> next;
     next.reserve(layout.placed.size());
     int rows_used = 0;
+    std::vector<bool> shown(labels.size(), false);
     for (const LabelPlacement& place : layout.placed) {
+        shown[place.index] = true;
         next.push_back(Row{labels[place.index], place});
         rows_used = std::max(rows_used, place.row + 1);
+    }
+
+    QList<double> hidden_anchors;
+    for (std::size_t i = 0; i < shown.size(); ++i) {
+        if (!shown[i]) {
+            hidden_anchors.push_back(candidates[i].anchor_x);
+        }
     }
 
     // Same count keeps the delegates and only changes their data, so a label
@@ -215,8 +222,13 @@ void SpanLabelModel::rebuild()
         endResetModel();
     }
     rows_used_ = rows_used;
-    hidden_ = static_cast<int>(layout.hidden);
+    const bool anchors_moved = hidden_anchors != hidden_anchors_;
+    hidden_anchors_ = std::move(hidden_anchors);
     emit labelsChanged();
+    // Apart from labelsChanged, because a list model reset remakes every tick.
+    if (anchors_moved) {
+        emit hiddenAnchorsChanged();
+    }
 }
 
 void SpanLabelModel::activate(int row)
@@ -224,15 +236,8 @@ void SpanLabelModel::activate(int row)
     if (link_ == nullptr || row < 0 || row >= static_cast<int>(rows_.size())) {
         return;
     }
-    const SpanLabel& label = rows_[static_cast<std::size_t>(row)].label;
-    const QString mode = QString::fromStdString(label.mode);
-    if (label.live) {
-        link_->tuneReceiverToDetection(static_cast<double>(label.hz), mode,
-                                       static_cast<double>(label.bandwidth_hz),
-                                       label.detection_id);
-    } else {
-        link_->tuneReceiver(static_cast<double>(label.hz), mode);
-    }
+    const PlanToken& label = rows_[static_cast<std::size_t>(row)].label;
+    link_->tuneReceiver(static_cast<double>(label.hz), QString::fromStdString(label.mode));
 }
 
 }  // namespace revenant::ui

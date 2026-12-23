@@ -1,10 +1,9 @@
-// The span's overlay labels as a list QML can repeat over, and the two
+// The band-plan strip's tokens as a list QML can repeat over, and the two
 // preferences that govern them.
 //
 // A thin wrapper: models/live_labels.h decides which labels exist and
 // render/label_layout.h where they go, both with their cases in ui/tests.
-// This measures the text, follows the view and the detection list, and turns
-// a click into a tune.
+// This measures the text, follows the view, and turns a click into a tune.
 //
 // Qt thread only.
 
@@ -15,6 +14,7 @@
 
 #include <QAbstractListModel>
 #include <QFont>
+#include <QList>
 #include <QObject>
 #include <QSettings>
 #include <QString>
@@ -69,6 +69,7 @@ class SpanLabelModel : public QAbstractListModel {
     Q_PROPERTY(double padding READ padding WRITE setPadding NOTIFY labelsChanged)
     Q_PROPERTY(int rowsUsed READ rowsUsed NOTIFY labelsChanged)
     Q_PROPERTY(int hiddenCount READ hiddenCount NOTIFY labelsChanged)
+    Q_PROPERTY(QList<double> hiddenAnchors READ hiddenAnchors NOTIFY hiddenAnchorsChanged)
 
 public:
     enum Role : int {
@@ -77,10 +78,9 @@ public:
         PlateWidthRole,
         RowRole,
         AnchorXRole,
-        OpacityRole,
-        LiveRole,
         HzRole,
         ModeRole,
+        SourceRole,
     };
 
     explicit SpanLabelModel(QObject* parent = nullptr);
@@ -104,19 +104,22 @@ public:
     [[nodiscard]] double padding() const { return padding_; }
     void setPadding(double padding);
     [[nodiscard]] int rowsUsed() const { return rows_used_; }
-    [[nodiscard]] int hiddenCount() const { return hidden_; }
+    [[nodiscard]] int hiddenCount() const { return static_cast<int>(hidden_anchors_.size()); }
 
-    // Tunes a receiver to the label at this row with the label's mode: a live
-    // one through the detection path, so its label sets the decoder too.
+    // The x of every token that found no room, for a tick with no plate.
+    [[nodiscard]] QList<double> hiddenAnchors() const { return hidden_anchors_; }
+
+    // Tunes a receiver to the token at this row in the token's mode.
     Q_INVOKABLE void activate(int row);
 
 signals:
     void linkChanged();
     void labelsChanged();
+    void hiddenAnchorsChanged();
 
 private:
     struct Row {
-        SpanLabel label;
+        PlanToken label;
         LabelPlacement place;
     };
 
@@ -135,7 +138,7 @@ private:
     double laid_high_hz_ = 0.0;
     std::vector<Row> rows_;
     int rows_used_ = 0;
-    int hidden_ = 0;
+    QList<double> hidden_anchors_;
 };
 
 }  // namespace revenant::ui

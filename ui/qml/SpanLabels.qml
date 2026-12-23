@@ -1,12 +1,16 @@
-// Band-plan and live labels over the span spectrum, stacked up from its
-// bottom edge with a leader tick down to each label's exact frequency.
+// The band-plan strip: the plan's channels as tokens in a row of their own
+// directly under the frequency ruler, each with a tick up to the ruler at its
+// exact frequency.
 //
-// The bottom and not the top because the detection plates are painted across
-// the top strip by render/spectrum_item.cpp, and a QML plate over one would
-// cover it. models/live_labels.h says which labels exist and
-// render/label_layout.h where they go; this only draws them.
+// Under the ruler and not over the spectrum, since 2026-12-23: over the trace
+// they were stacked on the thing the operator was looking at. In the column
+// between the ruler and the waterfall they cover neither display nor its
+// controls. As tall as the rows in use, and no height at all when labels are
+// off or the span crosses no channel.
 //
-// A click tunes a receiver there in the label's mode.
+// models/live_labels.h says which tokens exist and render/label_layout.h where
+// they go; this only draws them. A click tunes a receiver there in the
+// token's mode.
 
 import QtQuick
 import QtQuick.Controls
@@ -17,8 +21,15 @@ Item {
 
     property bool shown: SpanLabelSettings.showLabels
 
+    // Tokens with no room at this span, for the toggle beside the zoom.
+    readonly property int hiddenCount: labels.hiddenCount
+
     readonly property int rowHeight: 16
-    readonly property int tickHeight: 6
+    readonly property int tickHeight: 5
+    readonly property int stripHeight: labels.rowsUsed > 0
+                                       ? tickHeight + labels.rowsUsed * rowHeight : 0
+
+    clip: true
 
     SpanLabelModel {
         id: labels
@@ -32,69 +43,83 @@ Item {
         padding: 4
     }
 
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.panelSolid
+    }
+
+    // The ticks of the tokens that found no room, so a crowded stretch still
+    // shows that something is there to zoom in on.
+    Repeater {
+        model: labels.hiddenAnchors
+        delegate: Rectangle {
+            required property double modelData
+            x: Math.round(modelData)
+            width: 1
+            height: root.tickHeight - 1
+            color: Theme.inkOff
+        }
+    }
+
+    // Every tick before any plate, so a long tick to a lower row passes
+    // behind the plates it crosses rather than through their text.
+    Repeater {
+        model: labels
+        delegate: Rectangle {
+            required property int row
+            required property double anchorX
+            x: Math.round(anchorX)
+            width: 1
+            height: root.tickHeight + row * root.rowHeight
+            color: Theme.inkDim
+        }
+    }
+
     Repeater {
         model: labels
 
-        delegate: Item {
-            id: entry
+        delegate: Rectangle {
+            id: plate
             required property int index
             required property string text
             required property double x0
             required property double plateWidth
             required property int row
-            required property double anchorX
-            required property double labelOpacity
-            required property bool live
             required property double hz
             required property string mode
+            required property string source
 
-            anchors.fill: parent
-            opacity: entry.labelOpacity
+            x: plate.x0
+            y: root.tickHeight + plate.row * root.rowHeight
+            width: plate.plateWidth
+            height: root.rowHeight - 2
+            radius: 2
+            color: Theme.panelSolid
+            border.color: hit.containsMouse ? Theme.accent : Theme.border
+            border.width: 1
 
-            // The tick runs from the plate's foot to the bottom edge, so the
-            // frequency it marks is exact even when the plate was slid.
-            Rectangle {
-                x: Math.round(entry.anchorX)
-                width: 1
-                y: plate.y + plate.height
-                height: root.height - y
-                color: entry.live ? Theme.inkTune : Theme.inkDim
+            Text {
+                anchors.centerIn: parent
+                text: plate.text
+                color: hit.containsMouse ? Theme.ink : Theme.inkDim
+                font.family: Theme.monoFont
+                font.pixelSize: Theme.sizeSmall
             }
 
-            Rectangle {
-                id: plate
-                x: entry.x0
-                width: entry.plateWidth
-                height: root.rowHeight - 2
-                y: root.height - root.tickHeight - (entry.row + 1) * root.rowHeight
-                radius: 2
-                color: Theme.panelSolid
-                border.color: entry.live ? Theme.inkTune : Theme.border
-                border.width: 1
+            MouseArea {
+                id: hit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: labels.activate(plate.index)
+            }
 
-                Text {
-                    anchors.centerIn: parent
-                    text: entry.text
-                    color: entry.live ? Theme.ink : Theme.inkDim
-                    font.family: Theme.monoFont
-                    font.pixelSize: Theme.sizeSmall
-                }
-
-                MouseArea {
-                    id: hit
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: labels.activate(entry.index)
-                }
-
-                ToolTip {
-                    visible: hit.containsMouse
-                    delay: 400
-                    text: entry.text + "  " + (entry.hz / 1e6).toFixed(4) + " MHz"
-                          + (entry.mode !== "" ? "  " + entry.mode : "")
-                          + (entry.live ? "  (heard now)" : "  (band plan)")
-                }
+            ToolTip {
+                visible: hit.containsMouse
+                delay: 400
+                text: plate.text + "  " + (plate.hz / 1e6).toFixed(4) + " MHz"
+                      + (plate.mode !== "" ? "  " + plate.mode : "")
+                      + "\n" + plate.source
             }
         }
     }

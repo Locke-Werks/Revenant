@@ -1,5 +1,5 @@
-// The span: the instantaneous spectrum, the frequency ruler, and the
-// waterfall, in that order and sharing one horizontal mapping.
+// The span: the instantaneous spectrum, the frequency ruler with the band-plan
+// strip under it, and the waterfall, in that order and sharing one horizontal mapping.
 //
 // THE SCALE IS HERE BECAUSE IT LABELS THESE TWO AND NOTHING ELSE. It was the
 // last row of the window's column, so whenever the receiver's pane, the RDS
@@ -52,13 +52,14 @@ Item {
         anchors.fill: parent
         title: "Spectrum and waterfall"
         needWidth: 240
-        needHeight: bandBar.height + spanRuler.implicitHeight + timeShift.implicitHeight + 120
+        needHeight: bandBar.height + spanRuler.implicitHeight + planStrip.height
+                    + timeShift.implicitHeight + 120
 
         // The height the spectrum and the waterfall divide between them,
         // and the spectrum's part of it, which the operator sets by dragging
         // the ruler's top edge. Each keeps at least 60.
         readonly property real shared: Math.max(0, height - bandBar.height - spanRuler.height
-                                                - timeShift.height)
+                                                - planStrip.height - timeShift.height)
         readonly property real spectrumHeight:
             Math.round(Math.max(60, Math.min(shared - 60, shared * mainLayout.spanShare)))
 
@@ -194,13 +195,9 @@ Item {
                     }
                 }
 
-                // Band-plan overlay labels (feature 18): plan channels and named
-                // detections over the trace, and the toggle for them beside the zoom.
-                SpanLabels {
-                    id: spanLabels
-                    anchors.fill: parent
-                    visible: span.drawing && shown
-                }
+                // The toggle for the band-plan strip under the ruler, beside the
+                // zoom because zooming is how a token with no room is found: it
+                // counts them, so none goes missing without a word.
                 RButton {
                     anchors.left: zoomRow.right
                     anchors.leftMargin: 6
@@ -208,11 +205,15 @@ Item {
                     visible: span.drawing
                     flat: true
                     implicitHeight: 20
-                    text: "labels"
+                    text: "band plan"
                     iconName: "tag"
+                    label: planStrip.hiddenCount > 0 ? "+" + planStrip.hiddenCount : ""
                     checked: SpanLabelSettings.showLabels
                     onClicked: SpanLabelSettings.showLabels = !SpanLabelSettings.showLabels
-                    tip: "Show band-plan and identified-signal labels on the span. Click a label to tune there."
+                    tip: "Show the band plan's channels under the frequency ruler. Click one to tune there."
+                         + (planStrip.hiddenCount > 0
+                            ? "\n" + planStrip.hiddenCount + " more have no room at this span. Zoom in to see them."
+                            : "")
                 }
 
                 PinPlate {
@@ -500,6 +501,15 @@ Item {
                         color: spanBorder.pressed ? Theme.accent : Theme.border
                     }
                 }
+            }
+
+            // The band plan's channels, against the ruler they are read from.
+            SpanLabels {
+                id: planStrip
+                Layout.fillWidth: true
+                // Never made invisible, for the reason the band bar gives.
+                Layout.preferredHeight: stripHeight
+                shown: SpanLabelSettings.showLabels && span.drawing
             }
 
             // ------------------------------------------------------------------

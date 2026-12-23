@@ -1,25 +1,29 @@
-// The labels the span overlay draws: band-plan channels such as "20 m FT8" or
-// "WX3", and the names the engine gave live detections, "P25" or "NFM".
+// The tokens the strip under the frequency ruler draws: band-plan channels
+// such as "20 m FT8" or "WX3", and nothing else.
 //
 // Qt-free so ui/tests can hold it. models/live_labels_model.cpp measures the
 // text and hands the result to render/label_layout.h.
 //
-// LIVE WINS. A detection the engine has named is a measurement of what is on
-// the air now; a plan row is what is usually there. A plan label inside a
-// named detection's occupied band, or within kLiveShadowPx of it, is dropped,
-// so "NOAA" from the plan never sits beside the "NFM" the detector heard at the
-// same frequency. Live labels also outrank every plan label in the layout and
-// carry their label confidence as opacity; plan labels are drawn dimmer.
+// THE PLAN ONLY, SINCE 2026-12-23. These used to be drawn over the trace with
+// the names of live detections among them, and every detection was then
+// labelled twice: here, and on the plate render/spectrum_item.cpp paints
+// across the top of the spectrum. The plate and the block under it are the
+// ones that stay, and a click on either tunes with the label's mode.
 //
 // ONLY CHANNEL ROWS. Allocations and sub-bands already have the band bar above
-// the trace. A channel is a point an operator tunes to, which is what a label
-// with a leader tick is for.
+// the trace. A channel is a point an operator tunes to, which is what a token
+// with a tick to the ruler is for.
 //
-// A CROWDED GROUP COLLAPSES TO ITS PARENT. At a wide span the seven NOAA
-// weather channels sit within a few pixels of each other and would hide one
-// another anyway; when a group's members span less than kGroupSpreadPx each,
-// they are drawn as one label carrying the group name, at the member nearest
-// their middle. Zooming in spreads them and they come apart.
+// A CROWDED GROUP COLLAPSES TO ITS PARENT, EXCEPT IN AN AMATEUR BAND. At a
+// wide span the seven NOAA weather channels sit within a few pixels of each
+// other and are interchangeable, so they are drawn as one token carrying the
+// group name, at the member nearest their middle, until zooming spreads them.
+// Amateur rows are not interchangeable: "20 m channels" says nothing that
+// "20 m FT8" and "20 m SSTV" do not say better. Until 2026-12-23 they did
+// collapse, all into "Amateur calling", and FT8 on 10 m and 2 m could not be
+// seen at any span wide enough to hold the band. They keep their own names
+// and plan_token_priority decides which survive a crowd; the rest leave their
+// tick on the ruler and are counted.
 
 #pragma once
 
@@ -31,16 +35,15 @@
 #include <string_view>
 #include <vector>
 
-#include "core/rpc/types.h"
 #include "models/band_plan.h"
-#include "models/label_tune.h"
 #include "models/ruler.h"
 
 namespace revenant::ui {
 
-// Which kinds of label the operator wants, a bit each, stored as one integer.
+// Which kinds of token the operator wants, a bit each, stored as one integer.
+// Bit 0 was "heard now", the live detections' names, and is retired rather
+// than reused: stored values from before 2026-12-23 carry it.
 enum LabelCategory : std::uint32_t {
-    kLabelLive = 1u << 0,
     kLabelAmateur = 1u << 1,
     kLabelWeather = 1u << 2,
     kLabelAviation = 1u << 3,
@@ -50,14 +53,17 @@ enum LabelCategory : std::uint32_t {
     kLabelBroadcast = 1u << 7,
     kLabelOther = 1u << 8,
 };
-inline constexpr std::uint32_t kLabelAll = (1u << 9) - 1u;
+inline constexpr std::uint32_t kLabelAll = ((1u << 9) - 1u) & ~1u;
 
-inline constexpr double kLiveShadowPx = 6.0;
+// A stored category mask as this version reads it: the retired bit goes, and
+// every choice about the plan's own categories is kept, all of them off
+// included.
+[[nodiscard]] constexpr std::uint32_t restore_label_categories(std::uint32_t stored)
+{
+    return stored & kLabelAll;
+}
+
 inline constexpr double kGroupSpreadPx = 40.0;
-
-inline constexpr double kPlanOpacity = 0.45;
-inline constexpr double kPlanFavouriteOpacity = 0.6;
-inline constexpr double kLiveMinOpacity = 0.35;
 
 [[nodiscard]] constexpr std::uint32_t label_category(BandColour colour)
 {
@@ -78,7 +84,34 @@ inline constexpr double kLiveMinOpacity = 0.35;
     return kLabelOther;
 }
 
-struct SpanLabel {
+// Which tokens survive a crowd. Read off the row's name, because the name is
+// what says which mode it is. FT8 first, as the busiest frequency on most
+// bands; then the places people call and the image and APRS frequencies; then
+// FT4 and WSPR; then everything else; and last the modes with few users and the second choices.
+// A favourite outranks all of them.
+[[nodiscard]] constexpr double plan_token_priority(const Band& band)
+{
+    const auto names = [&](std::string_view word) {
+        return band.name.find(word) != std::string_view::npos;
+    };
+    double priority = 10.0;
+    if (names(" alt") || names("JT65") || names("JT9") || names("Q65") || names("FST4W") ||
+        names("Olivia") || names("Hell") || names("ALE") || names(" DX") || names("events")) {
+        priority = 6.0;
+    } else if (names("FT8")) {
+        priority = 18.0;
+    } else if (names(" call") || names("SSTV") || names("APRS")) {
+        priority = 14.0;
+    } else if (names("FT4") || names("WSPR")) {
+        priority = 12.0;
+    }
+    return priority + (band.favourite ? 10.0 : 0.0);
+}
+
+// A collapsed group stands for all its members, so it ranks over a plain one.
+inline constexpr double kGroupPriority = 15.0;
+
+struct PlanToken {
     std::string text;
     std::int64_t hz = 0;
 
@@ -86,17 +119,13 @@ struct SpanLabel {
     // receiver's own rule.
     std::string mode;
 
-    bool live = false;
-    double opacity = kPlanOpacity;
-    double priority = 0.0;
+    // The published plan the row was read from, for the tooltip.
+    std::string source;
 
-    // Live only: which detection, and its measured width, so a click goes
-    // through the same tune path a click on the detection's bracket does.
-    std::uint64_t detection_id = 0;
-    std::int64_t bandwidth_hz = 0;
+    double priority = 0.0;
 };
 
-struct SpanLabelView {
+struct PlanTokenView {
     double low_hz = 0.0;
     double high_hz = 0.0;
     double width_px = 0.0;
@@ -104,92 +133,36 @@ struct SpanLabelView {
     std::uint32_t categories = kLabelAll;
 };
 
-[[nodiscard]] inline double live_label_opacity(double confidence)
+[[nodiscard]] inline std::vector<PlanToken> plan_tokens(const PlanTokenView& view)
 {
-    const double c = std::isfinite(confidence) ? std::clamp(confidence, 0.0, 1.0) : 0.0;
-    return kLiveMinOpacity + (1.0 - kLiveMinOpacity) * c;
-}
-
-[[nodiscard]] inline std::vector<SpanLabel> merge_span_labels(
-    const std::vector<rpc::Detection>& detections, const SpanLabelView& view)
-{
-    std::vector<SpanLabel> out;
+    std::vector<PlanToken> out;
     if (!(view.high_hz > view.low_hz) || !(view.width_px > 0.0)) {
         return out;
     }
     const double hz_per_px = (view.high_hz - view.low_hz) / view.width_px;
-    const auto in_view = [&](double hz) { return hz >= view.low_hz && hz <= view.high_hz; };
 
-    struct Shadow {
-        double lo = 0.0;
-        double hi = 0.0;
-    };
-    std::vector<Shadow> shadows;
-
-    if ((view.categories & kLabelLive) != 0) {
-        for (const rpc::Detection& d : detections) {
-            if (d.merged_into != 0 || d.label.kind == rpc::LabelKind::Unknown ||
-                d.label.name.empty() || !in_view(static_cast<double>(d.center_hz))) {
-                continue;
-            }
-            const LabelTune tune = label_tune(d.label, static_cast<double>(d.bandwidth_hz));
-            SpanLabel label;
-            label.text = d.label.name;
-            label.hz = d.center_hz;
-            label.mode = std::string(tune.mode);
-            label.live = true;
-            label.opacity = live_label_opacity(d.label.confidence);
-            label.priority = 100.0 + 100.0 * label.opacity;
-            label.detection_id = d.id;
-            label.bandwidth_hz = d.bandwidth_hz;
-            out.push_back(std::move(label));
-
-            const double half = static_cast<double>(std::max<std::int64_t>(d.bandwidth_hz, 0)) / 2.0 +
-                                kLiveShadowPx * hz_per_px;
-            const double c = static_cast<double>(d.center_hz);
-            shadows.push_back(Shadow{c - half, c + half});
-        }
-    }
-
-    const auto shadowed = [&](double hz) {
-        return std::any_of(shadows.begin(), shadows.end(),
-                           [&](const Shadow& s) { return hz >= s.lo && hz <= s.hi; });
+    const auto token = [](const Band& band, std::string_view text, double priority) {
+        return PlanToken{std::string(text), band.centre_hz, std::string(band.mode),
+                         std::string(band.source), priority};
     };
 
-    // Grouped by parent; a row with no parent is a group of one.
+    // Grouped by parent; a row with no parent stands alone.
     std::map<std::string_view, std::vector<const Band*>> groups;
-    std::vector<const Band*> singles;
     for (const Band* band : bands_overlapping(static_cast<std::int64_t>(view.low_hz),
                                               static_cast<std::int64_t>(view.high_hz),
                                               view.regions)) {
-        if (band->kind != BandKind::kChannel ||
+        const double hz = static_cast<double>(band->centre_hz);
+        if (band->kind != BandKind::kChannel || hz < view.low_hz || hz > view.high_hz ||
             (label_category(band->colour) & view.categories) == 0) {
             continue;
         }
-        const double hz = static_cast<double>(band->centre_hz);
-        if (!in_view(hz) || shadowed(hz)) {
-            continue;
-        }
-        if (band->parent.empty()) {
-            singles.push_back(band);
+        if (band->parent.empty() || band->colour == BandColour::kAmateur) {
+            out.push_back(token(*band, band->name, plan_token_priority(*band)));
         } else {
             groups[band->parent].push_back(band);
         }
     }
 
-    const auto plan_label = [](const Band& band, std::string_view text, double priority) {
-        SpanLabel label;
-        label.text = std::string(text);
-        label.hz = band.centre_hz;
-        label.mode = std::string(band.mode);
-        label.opacity = band.favourite ? kPlanFavouriteOpacity : kPlanOpacity;
-        label.priority = priority + (band.favourite ? 10.0 : 0.0);
-        return label;
-    };
-
-    for (const Band* band : singles) {
-        out.push_back(plan_label(*band, band->name, 10.0));
-    }
     for (auto& [parent, members] : groups) {
         std::sort(members.begin(), members.end(),
                   [](const Band* a, const Band* b) { return a->centre_hz < b->centre_hz; });
@@ -197,7 +170,7 @@ struct SpanLabelView {
             static_cast<double>(members.back()->centre_hz - members.front()->centre_hz) / hz_per_px;
         if (members.size() < 2 || spread_px >= kGroupSpreadPx * static_cast<double>(members.size())) {
             for (const Band* band : members) {
-                out.push_back(plan_label(*band, band->name, 10.0));
+                out.push_back(token(*band, band->name, plan_token_priority(*band)));
             }
             continue;
         }
@@ -207,15 +180,15 @@ struct SpanLabelView {
                                                     return std::abs(static_cast<double>(a->centre_hz) - middle) <
                                                            std::abs(static_cast<double>(b->centre_hz) - middle);
                                                 });
-        out.push_back(plan_label(*nearest, parent, 15.0));
+        out.push_back(token(*nearest, parent, kGroupPriority + (nearest->favourite ? 10.0 : 0.0)));
     }
     return out;
 }
 
-// The x of a label's frequency in a view, the same mapping the trace uses.
-[[nodiscard]] inline double span_label_x(const SpanLabel& label, const SpanLabelView& view)
+// The x of a token's frequency in a view, the same mapping the ruler uses.
+[[nodiscard]] inline double plan_token_x(const PlanToken& token, const PlanTokenView& view)
 {
-    return ruler_x(static_cast<double>(label.hz), view.low_hz, view.high_hz, view.width_px);
+    return ruler_x(static_cast<double>(token.hz), view.low_hz, view.high_hz, view.width_px);
 }
 
 }  // namespace revenant::ui

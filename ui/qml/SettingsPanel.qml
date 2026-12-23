@@ -652,10 +652,10 @@ ColumnLayout {
         }
     }
 
-    // Band-plan overlay labels (feature 18); bits are models/live_labels.h's
+    // The band-plan strip under the ruler; bits are models/live_labels.h's
     // LabelCategory.
     RCheckBox {
-        text: "label channels and identified signals on the span"
+        text: "show band-plan channels under the frequency ruler"
         checked: SpanLabelSettings.showLabels
         onToggled: {
             SpanLabelSettings.showLabels = checked
@@ -667,11 +667,10 @@ ColumnLayout {
         spacing: 8
         Repeater {
             model: [
-                { bit: 1, name: "heard now" }, { bit: 2, name: "amateur" },
-                { bit: 4, name: "weather" }, { bit: 8, name: "aviation" },
-                { bit: 16, name: "marine" }, { bit: 32, name: "public safety" },
-                { bit: 64, name: "personal" }, { bit: 128, name: "broadcast" },
-                { bit: 256, name: "other" }
+                { bit: 2, name: "amateur" }, { bit: 4, name: "weather" },
+                { bit: 8, name: "aviation" }, { bit: 16, name: "marine" },
+                { bit: 32, name: "public safety" }, { bit: 64, name: "personal" },
+                { bit: 128, name: "broadcast" }, { bit: 256, name: "other" }
             ]
             delegate: RCheckBox {
                 required property var modelData
