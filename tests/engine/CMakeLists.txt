@@ -167,6 +167,7 @@ add_executable(revenant_engine_tests
     test_engine_agc.cpp
     test_engine_capture.cpp
     test_engine_comb.cpp
+    test_engine_comb_bands.cpp
     test_engine_dv.cpp
     test_engine_noise.cpp
     test_engine_pacing.cpp
