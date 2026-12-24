@@ -1,7 +1,10 @@
-// Span-wide comb cancellation: finding a comb of evenly spaced interference
-// lines in the whole capture and subtracting it before the channelizer, so the
-// spectrum, the waterfall, the detector and every receiver see the cleaned
-// stream.
+// Span-wide cancellation of steady tones, and the comb's detection and types.
+//
+// WHAT RUNS WHERE NOW. The engine uses the detection and the types below for
+// combs, and the trackers and their kernels for spurs, one line each. Combs are
+// taken out by core/dsp/comb_shared.h, which says why: a line that the mains
+// switches on and off is no steady tone. The trackers still hold a comb of
+// steady tones, as their tests do, and the text below describes them so.
 //
 // WHAT IT IS FOR. A switching supply, an LED driver, a USB or Ethernet PHY or
 // the receiver's own clock puts a train of narrow lines across HF, spaced at
@@ -45,11 +48,13 @@
 //              line's complex amplitude as a slow average of its derotated
 //              projection. CombTracker below.
 //
-//   cancel     GPU, two kernels on the device ring, in place, after the
+//   cancel     GPU, three kernels on the device ring, in place, after the
 //              front-end correction and before the impulse excision, which
 //              would otherwise cut a pulse-train comb's peaks out as impulses:
 //                core/shaders/comb_project.comp   the per-line, per-sub-block
 //                                                 projections the tracker reads
+//                core/shaders/comb_gate.comp      zeroes a line whose tone
+//                                                 would not lower this block
 //                core/shaders/comb_subtract.comp  synthesises the comb from the
 //                                                 tracker's amplitudes and
 //                                                 phases and subtracts it
@@ -334,8 +339,10 @@ struct CombStatus {
     CombEstimate comb{};
     std::uint32_t lines_cancelled = 0;
 
-    // Mean over cancelled lines of the line's power before minus the
-    // residual's power at the line after, dB. The figure the UI shows.
+    // How far the comb is down, dB. The figure the UI shows. CombCanceller's
+    // is the comb's total power over the cancelled lines before against after,
+    // measured on the output; a CombTracker's is the mean over its lines, on
+    // its own projections.
     float suppression_db = 0.0F;
 
     // The loops' current estimate of how fast the spacing is moving, Hz/s.

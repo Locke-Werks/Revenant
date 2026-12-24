@@ -942,15 +942,15 @@ struct SourceStats {
     excisionEvents @15 :UInt64;
     excisionSpared @16 :UInt64;
 
-    # The span-wide comb cancellation, core/dsp/comb_cancel.h: whether it is
-    # on, and what its tracker last reported. combLock is 0 idle (no comb
-    # found), 1 acquiring (found, not yet cancelling), 2 locked (cancelling)
-    # 3 lost (gave up: never locked, or could not recover; cancelling
-    # nothing) and 4 recovering (was cancelling, stopped fitting, model kept
-    # while it pulls back in; cancelling nothing meanwhile).
-    # combLines is the lines cancelled now and combSuppressionDb the mean depth
-    # over them; the rest describe the comb as tracked, frequencies in hertz at
-    # baseband.
+    # The span-wide comb cancellation, core/dsp/comb_shared.h: whether it is
+    # on, and what it last measured. combLock is 0 idle (no comb held), 1
+    # acquiring (a grid of lines found and being judged, nothing cancelled yet)
+    # and 2 locked (cancelling). 3 lost and 4 recovering come only from an
+    # engine up to v0.10.0; a comb that is let go now goes back to 0 or 1.
+    # combLines is the lines the stage is lowering, over every comb it holds,
+    # and combSuppressionDb the comb's total power in them before against after,
+    # measured on the output with the noise taken off. The rest describe the
+    # strongest comb, frequencies in hertz at baseband.
     combCancel @17 :Bool;
     combLock @18 :UInt8;
     combLines @19 :UInt32;

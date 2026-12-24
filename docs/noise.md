@@ -232,30 +232,47 @@ retune drops the automatic estimate and keeps a learned one.
 
 ## Span-wide comb cancellation
 
-`core/dsp/comb_cancel.h`, kernels `comb_project.comp` and `comb_subtract.comp`.
-Finds a comb of evenly spaced interference lines in the capture, from a switching
-supply or a clock, tracks its offset and spacing as they drift, and subtracts it
-from the device ring after the front-end correction and before the impulse
-excision. On by default; it cancels nothing until it has detected and locked to a
-comb. `EngineConfig::comb_cancel`, `setCombCancel` on the wire, `--no-comb` on
-revenant-cli. Spur cancelling (`EngineConfig::spur_cancel`, `setSpurCancel`) runs
-the same trackers on single unkeyed carriers the wideband detector names, never on
-a frequency an open receiver is tuned to. The header has the model and the figures.
+`core/dsp/comb_shared.h`, kernels `comb_channels.comp`, `comb_waveforms.comp`,
+`comb_predict.comp` and `comb_resynth.comp`. Finds a comb of evenly spaced
+interference lines in the capture, from a switching supply, and takes it out of the
+device ring after the front-end correction and before the impulse excision. On by
+default. `EngineConfig::comb_cancel`, `setCombCancel` on the wire, `--no-comb` on
+revenant-cli.
 
-A pass that stops fitting after it has locked, through a burst of noise or the comb
-going quiet, reports `recovering` (combLock 4): it cancels nothing meanwhile but
-keeps its model and pulls back in from it, and is only given up as `lost` after 8 s.
-A detection of the same comb re-centres a recovering pass: at once if the comb has
-moved off the pass's lines, otherwise after the pass has had a second to pull in
-alone. A healthy locked pass takes free slots a few lines a block until it covers
-the whole comb, and gives back what it took past an even share when a new comb
-needs the room.
-A line that does not move with the rest of the comb, such as one shared with a
-station, is set aside on its own rather than counting against the pass.
+A line is not assumed to be a tone. On HF the mains switches the comb on and off 120
+times a second and a line is hundreds of hertz wide. Every line carries the same few
+waveforms, so each is predicted from the others, in the block being cleaned, and the
+prediction is subtracted. What only one line carries, a station on it, is not
+predicted by the rest and stays.
 
-Each pass models its comb either as straight, evenly spaced harmonics, or as curved,
-with the period growing away from the centre, and switches between the two as the
-lines call for it.
+A regular grid of lines is not enough to be cancelled. It has to be one source, and
+either a harmonic series (the lines' phases run in order, and the lines stand on
+multiples of their spacing counted from 0 Hz on the air), a copy of such a comb
+folded inside the receiver, or steady carriers whose spacing is moving. Broadcast
+carriers on a 9 or 10 kHz grid are none of these. A source whose centre is not known
+has no harmonic series, so its comb is left alone, and so may be a comb in a
+recording made with a frequency correction set, which stores the corrected centre.
+Lines closer than about 3 kHz are not cancelled, nor more than 384 lines of one comb.
+
+A station's carrier within a few tenths of a hertz of a line looks like the steady
+part of the comb. Such a line stands above what its neighbours carry, and is left
+alone from four times (6 dB) up. A carrier no stronger than the comb's own steady
+part cannot be told from it and can be taken with it; its sidebands stay.
+
+The device measures every line's power with and without the subtraction in each block
+and subtracts nothing from a line it would not lower.
+
+The status is measured on the output: `combLines` is the lines the stage is lowering,
+each counted once, and `combSuppressionDb` the comb's total power over those lines
+before against after, the noise taken off both.
+
+While it holds a comb the stage runs 4096 samples behind at 2.4 MS/s, 1.7 ms, and as
+much again for each further comb.
+
+Spur cancelling (`EngineConfig::spur_cancel`, `setSpurCancel`) is separate:
+`core/dsp/comb_cancel.h`, kernels `comb_project.comp`, `comb_gate.comp` and
+`comb_subtract.comp`, a tracker for each single unkeyed carrier the wideband detector
+names, never on a frequency an open receiver is tuned to.
 
 ## Measured
 

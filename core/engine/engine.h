@@ -347,14 +347,14 @@ struct EngineConfig {
     // carries across a change of source.
     bool impulse_excision = true;
 
-    // The span-wide comb cancellation, core/dsp/comb_cancel.h. On by default
+    // The span-wide comb cancellation, core/dsp/comb_shared.h. On by default
     // for the same reason as the excision: the stage cancels nothing until it
-    // has detected a comb and locked to it, so a capture without one comes
-    // through unchanged. Engine::set_comb_cancel changes it while the engine
+    // has detected a comb and judged it to be one, so a capture without one
+    // comes through unchanged. Engine::set_comb_cancel changes it while the engine
     // runs, and the choice carries across a change of source.
     bool comb_cancel = true;
 
-    // Spur cancelling: the comb stage's trackers, one line each, on the
+    // Spur cancelling: core/dsp/comb_cancel.h's trackers, one line each, on the
     // unkeyed carriers the wideband detector names spurs (detect::Track::spur)
     // and hands over through Engine::set_spurs. On by default, inert without
     // the comb stage, and never on a frequency an open receiver is tuned to.
@@ -781,9 +781,9 @@ struct ImpulseExcisionStatus {
 };
 
 // What the span-wide comb cancellation is doing. The stage is
-// core/shaders/comb_project.comp and comb_subtract.comp, run on each block
-// after the front-end correction and before the impulse excision; core/dsp/comb_cancel.h
-// has the design. `status` is the tracker's as the recording thread last
+// core/engine/comb_stage.h, run on each block after the front-end correction
+// and before the impulse excision; core/dsp/comb_shared.h has the design and
+// CombStatus what its figures mean. `status` is as the recording thread last
 // published it, field by field, so a reader can see one block's lock state
 // beside the next block's line count; nothing acts on it but a person.
 struct CombCancelStatus {
