@@ -945,8 +945,8 @@ struct SourceStats {
     # The span-wide comb cancellation, core/dsp/comb_shared.h: whether it is
     # on, and what it last measured. combLock is 0 idle (no comb held), 1
     # acquiring (a grid of lines found and being judged, nothing cancelled yet)
-    # and 2 locked (cancelling). 3 lost and 4 recovering come only from an
-    # engine up to v0.10.0; a comb that is let go now goes back to 0 or 1.
+    # and 2 locked (cancelling). 3 lost and 4 recovering are no longer
+    # reported; a comb that is let go goes back to 0 or 1.
     # combLines is the lines the stage is lowering, over every comb it holds,
     # and combSuppressionDb the comb's total power in them before against after,
     # measured on the output with the noise taken off. The rest describe the

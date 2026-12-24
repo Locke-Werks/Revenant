@@ -16,6 +16,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <numbers>
@@ -154,11 +155,12 @@ struct Outcome {
     std::uint64_t last_subtracted = 0;
 };
 
-// Runs the canceller block by block over the twins, its answers a block late.
-// `before_block` may reset the stage.
+// Runs the canceller block by block over the twins, its answers `behind` blocks
+// late. `before_block` may reset the stage.
 Outcome run_stage(const Samples& x, const std::vector<dsp::CombEstimate>& found,
                   std::optional<double> center_hz,
-                  const std::function<void(dsp::CombCanceller&, std::uint32_t)>& before_block = {}) {
+                  const std::function<void(dsp::CombCanceller&, std::uint32_t)>& before_block = {},
+                  std::size_t behind = 1) {
     dsp::CombCanceller stage(kRate);
     stage.reset(center_hz);
     const std::uint32_t most = dsp::CombCanceller::most_frames(kRate, kBlock);
@@ -170,14 +172,16 @@ Outcome run_stage(const Samples& x, const std::vector<dsp::CombEstimate>& found,
     std::ranges::copy(x, ring.begin());
     std::map<std::uint64_t, Samples> predicted;
     std::map<std::uint32_t, dsp::CombFilter> filters;
-    std::vector<dsp::CombGridObservation> late;
+    std::deque<std::vector<dsp::CombGridObservation>> late;
     Outcome out;
     dsp::SampleIndex done = 0;
     for (std::uint32_t b = 0; (b + 1ULL) * kBlock <= x.size(); ++b) {
-        for (auto& observation : late) {
-            stage.observe(std::move(observation));
+        while (late.size() >= behind) {
+            for (auto& observation : late.front()) {
+                stage.observe(std::move(observation));
+            }
+            late.pop_front();
         }
-        late.clear();
         stage.work();
         if (before_block) {
             before_block(stage, b);
@@ -186,6 +190,7 @@ Outcome run_stage(const Samples& x, const std::vector<dsp::CombEstimate>& found,
             stage.detected(found, b * static_cast<std::uint64_t>(kBlock));
         }
         dsp::CombStagePlan plan = stage.plan(done, (b + 1ULL) * kBlock);
+        late.emplace_back();
         for (dsp::CombGridPlan& grid : plan.grids) {
             auto& filter = filters[grid.hop];
             if (filter.hop == 0) {
@@ -223,7 +228,7 @@ Outcome run_stage(const Samples& x, const std::vector<dsp::CombEstimate>& found,
                 out.last_subtracted = (grid.first_frame + grid.frames) * grid.hop;
             }
             seen.plan = std::move(grid);
-            late.push_back(std::move(seen));
+            late.back().push_back(std::move(seen));
         }
         done = plan.cleaned_end;
         CHECK(done <= (b + 1ULL) * kBlock);
@@ -778,66 +783,82 @@ TEST_CASE("an AM station within a hertz of a comb line keeps its carrier and its
     // looks like the steady part of the comb, which every line has. The station
     // is measured by its own waveform, so what is taken of the comb line under
     // it does not count.
+    struct Case {
+        double off_hz;
+        float level;
+        std::size_t behind;  // blocks the stage's answers are late
+    };
+    std::vector<Case> cases;
     for (const double off_hz : {0.0, 0.2, 0.8}) {
         for (const float level : {0.02F, 0.06F, 0.3F}) {
-            Scene scene;
-            scene.seconds = 8.0;
-            scene.level = 0.01F;
-            Samples x = noise_of(scene);
-            add_comb(x, scene);
-            const double hz = offset_of(scene, first_line(scene) + 9) + off_hz;
-            Samples carrier(x.size());
-            Samples voice(x.size());
-            for (std::size_t i = 0; i < x.size(); ++i) {
-                const double t = static_cast<double>(i) / kFs;
-                const double cycles = hz * t + 0.31;
-                const dsp::Complex32 tone(std::polar(1.0, kTwoPi * (cycles - std::floor(cycles))));
-                // Speech in bursts, a pause every other second.
-                const double speech = std::fmod(t, 2.0) < 1.2
-                                          ? 0.3 * std::sin(kTwoPi * 420.0 * t) +
-                                                0.2 * std::sin(kTwoPi * 1'130.0 * t + 1.0)
-                                          : 0.0;
-                carrier[i] = level * tone;
-                voice[i] = static_cast<float>(level * speech) * tone;
-                x[i] += carrier[i] + voice[i];
-            }
-            const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
-            CHECK(got.status.lock == dsp::CombLock::kLocked);
-            // The worst half second counts, not the mean of them.
-            const auto kept_db = [&](const Samples& sent) {
-                double least = 1e9;
-                for (std::size_t at = static_cast<std::size_t>(2.0 * kFs);
-                     at + 200'000 <= got.cleaned.size(); at += 200'000) {
-                    std::complex<double> with{};
-                    double power = 0.0;
-                    for (std::size_t i = at; i < at + 200'000; ++i) {
-                        with += std::complex<double>(got.cleaned[i]) *
-                                std::conj(std::complex<double>(sent[i]));
-                        power += std::norm(sent[i]);
-                    }
-                    if (power > 0.01 * level * level * 200'000) {
-                        least = std::min(least, 2.0 * db(std::abs(with) / power));
-                    }
-                }
-                return least;
-            };
-            INFO("station " << 20.0 * std::log10(level / scene.level) << " dB over the line, "
-                            << off_hz << " Hz off it");
-            const double carrier_db = kept_db(carrier);
-            const double voice_db = kept_db(voice);
-            INFO("carrier kept to " << carrier_db << " dB, sidebands to " << voice_db);
-            CHECK(carrier_db > -1.0);
-            CHECK(voice_db > -1.0);
+            cases.push_back({off_hz, level, 1});
         }
+        cases.push_back({off_hz, 0.02F, 5});
+        cases.push_back({off_hz, 0.02F, 20});
+    }
+    for (const auto& [off_hz, level, behind] : cases) {
+        Scene scene;
+        scene.seconds = 8.0;
+        scene.level = 0.01F;
+        Samples x = noise_of(scene);
+        add_comb(x, scene);
+        const double hz = offset_of(scene, first_line(scene) + 9) + off_hz;
+        Samples carrier(x.size());
+        Samples voice(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double t = static_cast<double>(i) / kFs;
+            const double cycles = hz * t + 0.31;
+            const dsp::Complex32 tone(std::polar(1.0, kTwoPi * (cycles - std::floor(cycles))));
+            // Speech in bursts, a pause every other second.
+            const double speech = std::fmod(t, 2.0) < 1.2
+                                      ? 0.3 * std::sin(kTwoPi * 420.0 * t) +
+                                            0.2 * std::sin(kTwoPi * 1'130.0 * t + 1.0)
+                                      : 0.0;
+            carrier[i] = level * tone;
+            voice[i] = static_cast<float>(level * speech) * tone;
+            x[i] += carrier[i] + voice[i];
+        }
+        const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz, {}, behind);
+        CHECK(got.status.lock == dsp::CombLock::kLocked);
+        // The worst half second counts, not the mean of them.
+        const auto kept_db = [&](const Samples& sent) {
+            double least = 1e9;
+            for (std::size_t at = static_cast<std::size_t>(2.0 * kFs);
+                 at + 200'000 <= got.cleaned.size(); at += 200'000) {
+                std::complex<double> with{};
+                double power = 0.0;
+                for (std::size_t i = at; i < at + 200'000; ++i) {
+                    with += std::complex<double>(got.cleaned[i]) *
+                            std::conj(std::complex<double>(sent[i]));
+                    power += std::norm(sent[i]);
+                }
+                if (power > 0.01 * level * level * 200'000) {
+                    least = std::min(least, 2.0 * db(std::abs(with) / power));
+                }
+            }
+            return least;
+        };
+        INFO("station " << 20.0 * std::log10(level / scene.level) << " dB over the line, "
+                        << off_hz << " Hz off it, answers " << behind << " blocks late");
+        const double carrier_db = kept_db(carrier);
+        const double voice_db = kept_db(voice);
+        INFO("carrier kept to " << carrier_db << " dB, sidebands to " << voice_db);
+        CHECK(carrier_db > -1.0);
+        CHECK(voice_db > -1.0);
     }
 }
 
 TEST_CASE("no line comes out stronger while the stream changes under the comb stage",
           "[reference][comb]") {
+    // Measurements a block late, 0.2 s late, and 0.8 s late: three of the engine's
+    // default blocks at 240 kS/s, the oldest a busy device can make them there.
+    const std::size_t behind = GENERATE(std::size_t{1}, std::size_t{5}, std::size_t{20});
     Scene scene;
+    scene.seconds = behind == 20 ? 8.0 : 6.0;
     Samples x = noise_of(scene);
     add_comb(x, scene);
-    const auto at = static_cast<std::size_t>(3.5 * kFs);
+    const auto at = static_cast<std::size_t>((scene.seconds - 2.5) * kFs);
+    INFO("answers " << behind << " blocks late");
     SECTION("the gain drops by 20 dB") {
         for (std::size_t i = at; i < x.size(); ++i) {
             x[i] *= 0.1F;
@@ -865,7 +886,13 @@ TEST_CASE("no line comes out stronger while the stream changes under the comb st
         std::copy(other.begin() + static_cast<std::ptrdiff_t>(at), other.end(),
                   x.begin() + static_cast<std::ptrdiff_t>(at));
     }
-    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
+    SECTION("the comb drifts") {
+        Scene drifting = scene;
+        drifting.drift_hz_per_s = 0.05;
+        x = noise_of(scene);
+        add_comb(x, drifting);
+    }
+    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz, {}, behind);
     CHECK(ever_locked(got));
     const double seconds = static_cast<double>(got.cleaned.size()) / kFs;
     CHECK(most_added_db(x, got.cleaned, scene, 0.0, seconds) < 0.3);
