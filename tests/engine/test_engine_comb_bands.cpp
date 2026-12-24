@@ -1,35 +1,45 @@
-// The comb an HF antenna picks up, through the engine, judged on the displayed
+// The comb a real antenna picks up, through the engine, judged on the displayed
 // spectrum: when the comb stage reports a lock, are the lines gone?
 //
 // test_engine_comb.cpp asks that of 41 pure tones. What is on the air is not
 // tones, and the stage that passes there left lines 10 to 20 dB over the
-// noise on every HF band. This file rebuilds the measured comb instead.
+// noise on HF. This file rebuilds the measured comb instead.
 //
-// WHAT WAS MEASURED. RTL-SDR, 2.4 MS/s, direct sampling, 2026-12-24, eight
-// seconds in each 2 MHz step from 1.2 to 23.2 MHz. The recordings are not in
-// the repository; they hold whatever else was on the air.
+// WHAT WAS MEASURED. RTL-SDR, 2.4 MS/s, 2026-12-24: a survey from 1.2 MHz to
+// 1.76 GHz, then two passes of 30 seconds on 26 frequencies. The recordings are
+// not in the repository; they hold whatever else was on the air. The comb is
+// on nearly every line from 1 to 81 MHz but at 25 MHz, thins out by 95 and
+// comes back in patches to 370 MHz.
 //
-//   spacing    31578.89 Hz, lines on exact multiples of it from 0 Hz, and a
-//              weaker set halfway between, on odd multiples of 15789.44 Hz.
-//              No line moved more than 0.1 Hz in a take.
+//   spacing    31578.897 Hz, lines on exact multiples of it from 0 Hz, and a
+//              set halfway between, on odd multiples of 15789.4485 Hz. That
+//              set is the weaker one on HF and the stronger from 27 to 65 MHz.
 //   shape      every line carries one waveform repeating at the 60 Hz mains:
 //              two bursts a cycle, 1.5 to 2 ms long with edges near 0.3 ms,
-//              and between them a base 10 to 28 dB down. In the spectrum that
-//              is a carrier with a ladder of sidebands every 60 Hz, of which
-//              those past the fourth hold 4% of the power at 7.2 MHz.
+//              and between them a base 11 to 25 dB down. In the spectrum that
+//              is a carrier with a ladder of sidebands every 60 Hz.
 //   profiles   burst and base each have their own strength and phase along
-//              the comb, so one line's waveform is not another's.
+//              the comb, so one line's waveform is not another's. At 65 MHz
+//              there are no bursts to speak of and the lines are plain tones.
 //   the rest   a phase wobble shared by all lines, mostly at 9.25 and
-//              50.75 Hz: 0.06 rad at 3 to 7 MHz, 0.2 at 9 to 13 MHz.
+//              50.75 Hz: 0.06 rad at 3 to 7 MHz, 0.2 at 9 to 14 MHz.
+//
+// FOLDED. With the tuner bypassed the converter also takes what lies the other
+// side of half its 28.8 MHz clock, mirrored. The comb's lines there land 45.9
+// Hz above the direct ones, so below 25 MHz every line is two, each with its
+// own waveform. One comb alone does not describe any of these bands.
 //
 // Width follows how deep the base is under the burst, not the harmonic
-// number: the same lines are seen again, mirrored about 14.4 MHz, with the
-// widths they have below it. Displayed at 36.6 Hz a bin, width at 10 dB down
-// of the median line: 110 Hz at 3.2 MHz, 257 at 7.2, 294 at 9.2, 532 at 11.2
-// where it runs from 327 to 771 across one span, and 771 at 13.2 MHz.
+// number. Displayed at 36.6 Hz a bin, width at 10 dB down of the median line:
+// 110 Hz at 3.2 and 65.2 MHz, 257 at 7.15, 404 to 440 at 10.125, 532 at 11.2
+// where it ran from 327 to 771 across one span, 771 at 13.2, 881 at 14.2.
 //
-// The strengths below are those measurements, in dB over the noise in one
-// 36.6 Hz bin while the burst is on, at 17 points across the span.
+// The bands below are the narrowest and widest found, the strongest, one whose
+// width varies across the span, two on which the stage never locked in either
+// 30 second pass, and one through the tuner. The strengths are measurements,
+// in dB over the noise in one 36.6 Hz bin while the burst is on, at 17 points
+// across the span. With the stage on, each fails as its recording does: the
+// same lock state, and a residual of the same order.
 //
 // WHAT IS JUDGED. Every line in the span, whether or not a tracker claims it,
 // by two figures over 1.5 kHz each side of it, which holds what stands over
@@ -46,9 +56,9 @@
 // brighter than its neighbours is a few percent of the colour scale, inside
 // the 5.6 dB scatter of the noise around it. One line in twenty is allowed up
 // to twice that in dB, which a person can find when told where to look. The
-// recordings can meet it: subtracting three shared waveforms from them offline
-// left excess at 0.2 to 0.5 dB and peak 0.2 to 0.6 dB over noise at the median
-// line.
+// recordings can meet it: three shared waveforms fitted on seconds 0 to 3 and
+// subtracted from seconds 4 to 7, each line predicted from the other lines
+// only, left excess at 0.2 to 0.6 dB at the median line of each HF band.
 //
 // WHAT MUST SURVIVE. A CW tone and a voice-width signal between lines, and a
 // voice-width signal lying across a line. Loss is against the same capture
@@ -57,10 +67,14 @@
 // looks like the comb: 1 dB. A signal may not come out much STRONGER either,
 // which is comb left under it.
 //
-// NOT HERE. The same bands carry humps 14 to 19 kHz wide about 298 kHz apart,
-// one wandering carrier repeated. The best prediction of one from the others
-// took 17 dB of hump to 12 dB, so removing them means removing everything
-// beneath, and no limit for them belongs in this test.
+// NOT HERE. The same receiver shows humps 14 to 19 kHz wide about 298 kHz
+// apart, from 0.5 to 10 MHz and 26 to 29 MHz: one wandering carrier repeated,
+// not gated by the mains. The best prediction of one from nine others took
+// 17 dB of hump to 11 dB, so there is no limit for them here. The detector
+// called none of those catalogued below 10 MHz OFDM. Where it did say OFDM,
+// around 14 MHz, it had taken a run of comb lines as one signal, whose 63.3 us
+// repeat reads as a cyclic prefix, and that is judged: no track may sit on a
+// line.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -106,8 +120,12 @@ constexpr std::uint32_t kTransform = 2048;
 constexpr double kSeconds = 13.0;
 constexpr double kMeasureFrom = 10.0;
 
-constexpr double kHalfSpacingHz = 15'789.445;
+constexpr double kHalfSpacingHz = 15'789.4485;
 constexpr double kBinHz = 36.62;
+
+// Where the comb folded about the 28.8 MHz converter clock lands beside the
+// direct one: 28.8 MHz less 1824 half spacings.
+constexpr double kFoldedShiftHz = 28'800'000.0 - 1'824.0 * kHalfSpacingHz;
 
 // The outermost lines judged. The rest of the span is the receiver's edge.
 constexpr double kJudgedHz = 1'170'000.0;
@@ -119,63 +137,83 @@ constexpr double kNoiseRms = 0.008;
 constexpr std::size_t kPoints = 17;
 using Profile = std::array<double, kPoints>;
 
-struct Band {
-    const char* name;
-    double center_hz;
-
-    // dB over one bin's noise while the burst is on, evenly spaced over the
+// One of the two combs on the air. See FOLDED at the head of this file.
+struct Comb {
+    // dB over one bin's noise during the mains bursts, evenly spaced over the
     // span: lines on multiples of the spacing, and those halfway between.
     Profile full_db;
     Profile half_db;
 
-    // The base under the burst at the two ends of the span, and how far its
-    // phase has turned from the burst's.
+    // The level between bursts against the level in them, at the two ends of
+    // the span, and how far its phase has turned from the burst's, rad.
     double base_low_db;
     double base_high_db;
     double base_turn_low;
     double base_turn_high;
 
-    double burst_ms;
-
-    // The step ahead of every other burst, under the burst.
+    // The step ahead of every other burst, against the burst.
     double step_db;
 
-    // Phase wobble common to every line, rad rms.
-    double wobble_rad;
-
-    // How far the lines are from being in step, rad per line squared. Small
-    // makes the comb a train of sharp pulses, which the impulse excision
+    // How far the lines are from being in step, rad per half-spacing squared.
+    // Small makes the comb a train of sharp pulses, which the impulse excision
     // downstream of the comb stage cuts into.
     double phase_curve;
-
-    double mains_hz;
 };
 
+struct Band {
+    const char* name;
+    double center_hz;
+    bool folds;
+    double burst_ms;
+    double wobble_rad;  // common to every line, rad per tone
+    double mains_hz;
+    Comb direct;
+    Comb folded;
+};
+
+constexpr Comb kNone{};
+
 const std::array<Band, 6> kBands{{
-    {"narrowest, 65.2 MHz through the tuner", 65.2e6,
-     {11, 10, 15, 16, 14, 12, 4, 1, 7, 7, 2, 5, 7, 5, 3, 7, 8},
-     {17, 20, 21, 23, 24, 24, 24, 24, 24, 24, 23, 22, 22, 21, 20, 19, 17},
-     -0.4, -0.4, 0.0, -0.03, 2.0, -0.4, 0.06, 0.0002, 60.015},
-    {"narrowest on HF, 3.2 MHz", 3.2e6,
-     {33, 36, 24, 22, 32, 37, 35, 33, 31, 28, 14, 28, 35, 38, 38, 35, 30},
-     {11, 10, 4, 13, 18, 19, 11, 6, 16, 19, 19, 14, 4, 14, 18, 18, 15},
-     -10.5, -10.5, 0.0, 0.0, 2.0, -3.0, 0.07, 0.002, 60.009},
-    {"strongest, 7.2 MHz", 7.2e6,
-     {34, 38, 37, 35, 36, 40, 42, 43, 42, 39, 41, 43, 44, 43, 39, 36, 36},
-     {10, 21, 24, 25, 23, 22, 20, 14, 23, 29, 32, 31, 26, 23, 31, 33, 31},
-     -12.0, -14.0, -0.09, -0.25, 1.9, -4.5, 0.06, 0.0005, 60.0},
-    {"middle, 9.2 MHz", 9.2e6,
-     {31, 35, 37, 35, 31, 26, 30, 32, 32, 30, 25, 22, 26, 29, 29, 24, 18},
-     {28, 27, 22, 25, 29, 29, 27, 20, 20, 25, 25, 22, 15, 14, 22, 23, 18},
-     -13.0, -14.0, -0.2, -0.6, 1.9, -3.5, 0.19, 0.0007, 59.991},
-    {"width varying across the span, 11.2 MHz", 11.2e6,
-     {20, 25, 29, 29, 27, 22, 21, 21, 17, 20, 19, 22, 28, 31, 30, 23, 19},
-     {19, 15, 5, 17, 19, 18, 10, -7, 2, 12, 15, 15, 16, 18, 18, 17, 18},
-     -15.0, -21.0, -0.4, -1.0, 1.6, -7.0, 0.20, 0.003, 59.985},
-    {"widest, 13.2 MHz", 13.2e6,
-     {17, 28, 33, 33, 26, 24, 34, 37, 34, 13, 31, 33, 32, 27, 9, 21, 23},
-     {18, 24, 27, 26, 19, 25, 31, 33, 30, 22, 25, 29, 28, 24, 17, 23, 23},
-     -22.0, -22.0, -0.8, -2.5, 1.5, -15.0, 0.20, 0.003, 59.988},
+    {"narrowest, 65.2 MHz through the tuner", 65.2e6, false, 2.0, 0.06, 60.015,
+     {{11, 10, 15, 16, 14, 12, 4, 1, 7, 7, 2, 5, 7, 5, 3, 7, 8},
+      {17, 20, 21, 23, 24, 24, 24, 24, 24, 24, 23, 22, 22, 21, 20, 19, 17},
+      -0.4, -0.4, 0.0, -0.03, -0.4, 0.0002},
+     kNone},
+    {"narrowest on HF, 3.2 MHz", 3.2e6, true, 2.0, 0.07, 60.022,
+     {{38, 39, 24, 14, 35, 38, 37, 35, 32, 29, 10, 32, 39, 41, 39, 37, 34},
+      {13, 11, 6, 6, 20, 20, 13, 8, 18, 22, 22, 15, 4, 15, 20, 20, 18},
+      -11.0, -11.0, -0.05, -0.05, -3.0, 0.0007},
+     {{5, 8, 5, -13, -4, 4, 7, 7, 4, 1, 4, 8, 9, 7, 3, 1, 6},
+      {7, 17, 18, 5, 0, 9, 16, 16, 12, -2, 12, 14, 12, 2, 1, 9, 10},
+      0.0, -1.0, 0.0, 0.0, 0.0, 0.0001}},
+    {"strongest, 7.15 MHz", 7.15e6, true, 1.9, 0.06, 60.013,
+     {{40, 41, 42, 38, 40, 43, 46, 46, 45, 42, 43, 45, 47, 46, 41, 38, 39},
+      {3, 24, 28, 27, 27, 26, 24, 16, 25, 31, 33, 32, 28, 25, 32, 35, 34},
+      -12.0, -14.0, -0.08, -0.26, -4.0, 0.0001},
+     {{11, 7, 12, 16, 20, 20, 18, 15, 18, 22, 22, 19, 15, 15, 18, 20, 20},
+      {10, 13, 6, 6, 13, 14, 13, 12, 15, 15, 8, 9, 18, 21, 20, 16, 8},
+      4.0, 5.0, 0.7, 0.5, 4.0, 0.0001}},
+    {"middle, never locked, 10.125 MHz", 10.125e6, true, 1.6, 0.19, 60.016,
+     {{36, 36, 33, 27, 27, 27, 32, 31, 27, 25, 29, 30, 28, 23, 19, 19, 16},
+      {19, 23, 27, 27, 23, 13, 18, 24, 24, 19, 0, 16, 20, 18, 12, -1, -3},
+      -13.5, -19.0, -0.44, -0.8, -4.0, 0.0001},
+     {{20, 19, 18, 20, 22, 18, 21, 18, 18, 18, 19, 18, 15, 11, 12, 14, 13},
+      {16, 16, 15, 12, 5, 7, 10, 12, 13, 10, 5, -1, 10, 13, 12, 9, -1},
+      9.0, 0.0, 0.9, 1.7, 2.0, 0.0002}},
+    {"width varying across the span, 11.2 MHz", 11.2e6, true, 1.6, 0.20, 59.986,
+     {{24, 28, 31, 30, 28, 23, 22, 22, 17, 20, 19, 25, 30, 32, 29, 18, 25},
+      {23, 17, 5, 18, 20, 18, 10, -8, 1, 13, 15, 15, 17, 19, 18, 17, 22},
+      -16.0, -21.0, -0.35, -0.8, -7.0, 0.0001},
+     {{22, 24, 24, 23, 19, 16, 16, 17, 16, 12, 6, -4, 4, 6, 10, 9, 13},
+      {16, 14, 8, 8, 13, 14, 12, 8, 5, 10, 10, 8, 1, -1, 6, 6, 4},
+      -1.0, -1.0, 0.0, 0.0, 2.0, 0.0002}},
+    {"widest, never locked, 14.2 MHz", 14.2e6, true, 1.6, 0.20, 60.018,
+     {{35, 20, 30, 36, 35, 32, 20, 21, 27, 27, 23, 23, 24, 22, 12, 19, 25},
+      {30, 23, 26, 30, 30, 25, 18, 25, 27, 25, 17, 13, 23, 25, 23, 18, -4},
+      -25.0, -9.0, -1.7, -2.95, -9.0, 0.0005},
+     {{19, 23, 25, 26, 22, 6, 21, 24, 23, 23, 27, 28, 24, 13, 30, 34, 35},
+      {17, 19, 16, -2, 18, 24, 25, 23, 12, 20, 26, 27, 24, 17, 24, 29, 29},
+      -5.0, -21.0, 2.85, 2.2, -5.0, 0.0001}},
 }};
 
 // The signals that must survive, by offset from the line nearest the stated
@@ -307,7 +345,7 @@ struct States {
     std::vector<std::complex<float>> base;
 };
 
-[[nodiscard]] States render_states(const Band& band, const Grid& grid, std::int32_t middle) {
+[[nodiscard]] States render_states(const Comb& band, const Grid& grid, std::int32_t middle) {
     std::vector<std::complex<double>> burst(kTable);
     std::vector<std::complex<double>> base(kTable);
     for (std::int32_t n = grid.first; n <= grid.last; ++n) {
@@ -350,17 +388,18 @@ struct States {
     return ramp(ms - from) * (1.0 - ramp(ms - to));
 }
 
-void add_comb(Samples& out, const Band& band, const Grid& grid) {
+void add_one_comb(Samples& out, const Band& band, const Comb& comb, double shift_hz,
+                  const Grid& grid) {
     const std::int32_t middle = grid.line_near(0.0);
-    const States states = render_states(band, grid, middle);
-    const double middle_hz = grid.offset(middle);
+    const States states = render_states(comb, grid, middle);
+    const double middle_hz = grid.offset(middle) + shift_hz;
 
     constexpr double kEdgeMs = 0.3;
     constexpr double kFirstMs = 1.5;
     constexpr double kStepMs = 2.5;
     const double cycle_ms = 1000.0 / band.mains_hz;
     const double second_ms = kFirstMs + cycle_ms / 2.0;
-    const double step_level = std::sqrt(from_db(band.step_db));
+    const double step_level = std::sqrt(from_db(comb.step_db));
 
     // Bursts differ from one another by a few percent.
     std::mt19937_64 random(0x4255525354ULL);
@@ -413,6 +452,13 @@ void add_comb(Samples& out, const Band& band, const Grid& grid) {
                 x -= static_cast<double>(kTable);
             }
         }
+    }
+}
+
+void add_comb(Samples& out, const Band& band, const Grid& grid) {
+    add_one_comb(out, band, band.direct, 0.0, grid);
+    if (band.folds) {
+        add_one_comb(out, band, band.folded, kFoldedShiftHz, grid);
     }
 }
 
@@ -738,6 +784,27 @@ void print_reading(const char* label, const View& view, const Reading& reading, 
     }
 }
 
+// What the stage did in absolute terms: to the power within 1.5 kHz of each
+// line, and to the noise beside it.
+void print_change(const View& off, const View& on, const Grid& grid) {
+    std::vector<double> line;
+    std::vector<double> noise;
+    for (std::int32_t n = grid.first; n <= grid.last; ++n) {
+        const double hz = grid.offset(n);
+        if (std::abs(hz) > kJudgedHz) {
+            continue;
+        }
+        line.push_back(to_db(on.sum(hz - kLineHalfWidthHz, hz + kLineHalfWidthHz) /
+                             off.sum(hz - kLineHalfWidthHz, hz + kLineHalfWidthHz)));
+        noise.push_back(to_db(on.noise_beside(hz) / off.noise_beside(hz)));
+    }
+    std::ranges::sort(line);
+    std::ranges::sort(noise);
+    std::printf("  stage changed line power by %+.1f / %+.1f / %+.1f dB (least / median / most), "
+                "the noise beside by %+.1f dB (median)\n",
+                line.front(), line[line.size() / 2], line.back(), noise[noise.size() / 2]);
+}
+
 void print_status(const View& view) {
     std::printf("  stage says: %s, %u cancelled at %.1f dB, spacing %.3f Hz, found in %llu of "
                 "%llu detections\n",
@@ -750,7 +817,7 @@ void print_status(const View& view) {
 
 }  // namespace
 
-TEST_CASE("the comb measured on each HF band is gone from the display once locked",
+TEST_CASE("the comb measured on the air is gone from the display once locked",
           "[gpu][engine][comb][combbands]") {
     REVENANT_NEEDS_GPU();
     const auto index = GENERATE(range(std::size_t{0}, kBands.size()));
@@ -789,11 +856,12 @@ TEST_CASE("the comb measured on each HF band is gone from the display once locke
     print_reading(" no comb", clean, nothing, grid, covered);
     print_reading(" stage off", off, before, grid, covered);
     print_reading(" stage on", on, after, grid, covered);
+    print_change(off, on, grid);
     print_status(on);
 
     // The scene is what it says: the comb plain with the stage off, and
     // nothing at the lines without one.
-    REQUIRE(spread_of(before, &LineReading::peak_db, 0).median > 5.0);
+    REQUIRE(spread_of(before, &LineReading::peak_db, -1).most > 8.0);
     REQUIRE(spread_of(nothing, &LineReading::excess_db, -1).worst < 0.5);
     REQUIRE(spread_of(nothing, &LineReading::peak_db, -1).worst < 1.0);
     REQUIRE(tracks_on_lines(clean, grid, covered) == 0);
@@ -870,5 +938,6 @@ TEST_CASE("comb residual on a recording", "[.][gpu][engine][combrecording]") {
     std::printf("\n%s\n", uri);
     print_reading(" stage off", off, read_lines(off, grid, {}), grid, {});
     print_reading(" stage on", on, read_lines(on, grid, {}), grid, {});
+    print_change(off, on, grid);
     print_status(on);
 }
