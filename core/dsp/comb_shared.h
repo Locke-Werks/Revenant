@@ -84,6 +84,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "core/dsp/comb_cancel.h"
@@ -118,6 +119,9 @@ struct CombFilter {
 // channels wide enough to hold them.
 [[nodiscard]] std::uint32_t comb_hop(SampleRate rate, double spacing_hz);
 [[nodiscard]] CombFilter design_comb_filter(std::uint32_t hop);
+
+// Every hop comb_hop can return at a rate, finest first; empty when none.
+[[nodiscard]] std::vector<std::uint32_t> comb_hops(SampleRate rate);
 
 // ---------------------------------------------------------------------------
 // The kernels' contract
@@ -257,6 +261,7 @@ struct CombIdentity {
 // One comb's work for one block.
 struct CombGridPlan {
     std::uint64_t id = 0;
+    std::uint32_t slot = 0;  // below kCombGrids, its own while it is held
     std::uint32_t hop = 0;
     std::uint64_t first_frame = 0;  // absolute; its first sample is first_frame * hop
     std::uint32_t frames = 0;
@@ -337,6 +342,8 @@ private:
     void measure(Model& model, const CombGridObservation& observation);
     void publish(Model& model);
     [[nodiscard]] bool held(const CombEstimate& estimate) const;
+    // Where a grid's line 0 stands now and how far apart its lines are, Hz.
+    [[nodiscard]] std::pair<double, double> standing(const Grid& grid) const;
 
     SampleRate rate_ = 0;
     std::uint32_t most_frames_ = 1024;

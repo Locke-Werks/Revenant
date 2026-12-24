@@ -695,10 +695,14 @@ public:
     void set_spurs(std::span<const dsp::Hertz> baseband, std::span<const dsp::Hertz> withdrawn,
                    std::uint64_t epoch);
 
-    // The source's centre moved. Any thread. The comb tracker is reset at the
-    // next block and the detection's averaging starts again, because a comb
-    // measured at the old centre says nothing reliable about the new one.
-    void note_source_retune();
+    // The source's centre is, or has moved to, `device_center`: on the device's
+    // own crystal's scale, before any correction, zero when it is not known.
+    // Any thread. Every comb and spur is forgotten at the next block and the
+    // detection starts again, because a comb measured at the old centre says
+    // nothing reliable about the new one. Uncorrected because one crystal runs
+    // the tuner and the converter, which puts a supply's harmonics on multiples
+    // of their spacing on that scale and on no other.
+    void note_source_retune(dsp::Hertz device_center);
 
     // --- the sample path, the source thread only ----------------------------
 

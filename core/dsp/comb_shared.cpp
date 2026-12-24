@@ -9,6 +9,7 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <tuple>
 
 namespace revenant::dsp {
 
@@ -217,6 +218,12 @@ std::uint32_t comb_hop(SampleRate rate, double spacing_hz) {
         }
     }
     return 0;
+}
+
+std::vector<std::uint32_t> comb_hops(SampleRate rate) {
+    const std::uint32_t finest = comb_hop(rate, static_cast<double>(rate));
+    return finest == 0 ? std::vector<std::uint32_t>{}
+                       : std::vector<std::uint32_t>{finest, 2 * finest};
 }
 
 CombFilter design_comb_filter(std::uint32_t hop) {
@@ -624,6 +631,7 @@ bool CombIdentity::comb() const { return lines >= kCombMinLines && (harmonic() |
 
 struct CombCanceller::Grid {
     std::uint64_t id = 0;
+    std::uint32_t slot = 0;
     std::uint32_t hop = 0;
     double offset_hz = 0.0;   // line 0, the one nearest the middle of the span
     double spacing_hz = 0.0;  // between lines, half the detected one or all of it
@@ -769,9 +777,17 @@ namespace {
 
 }  // namespace
 
+std::pair<double, double> CombCanceller::standing(const Grid& grid) const {
+    const std::scoped_lock held(lock_);
+    return {grid.offset_hz + grid.told.common_hz,
+            grid.spacing_hz + grid.told.rate * static_cast<double>(rate_) /
+                                  static_cast<double>(grid.hop)};
+}
+
 bool CombCanceller::held(const CombEstimate& estimate) const {
     return std::ranges::any_of(grids_, [&](const auto& grid) {
-        return overlap(estimate, grid->offset_hz, grid->spacing_hz) > 0.5;
+        const auto [offset_hz, spacing_hz] = standing(*grid);
+        return overlap(estimate, offset_hz, spacing_hz) > 0.5;
     });
 }
 
@@ -792,7 +808,13 @@ void CombCanceller::detected(std::span<const CombEstimate> estimates, SampleInde
             continue;
         }
         auto grid = std::make_shared<Grid>();
-        grid->detected_every = fs / (0.5 * estimate.spacing_hz) <= kHalvedLines ? 2 : 1;
+        // Half the spacing is tried too, since every other line may be weak; not
+        // for a copy of a comb held at this one.
+        const bool copy = std::ranges::any_of(grids_, [&](const auto& other) {
+            return std::abs(standing(*other).second - estimate.spacing_hz) < 1.0;
+        });
+        grid->detected_every =
+            !copy && fs / (0.5 * estimate.spacing_hz) <= kHalvedLines ? 2 : 1;
         grid->spacing_hz = estimate.spacing_hz / grid->detected_every;
         grid->hop = comb_hop(rate_, grid->spacing_hz);
         if (grid->hop == 0 && grid->detected_every == 2) {
@@ -804,6 +826,9 @@ void CombCanceller::detected(std::span<const CombEstimate> estimates, SampleInde
             continue;
         }
         grid->id = next_id_++;
+        while (std::ranges::any_of(grids_, [&](const auto& g) { return g->slot == grid->slot; })) {
+            ++grid->slot;
+        }
         grid->found = estimate;
         const double k0 = std::round(-estimate.offset_hz / estimate.spacing_hz);
         grid->offset_hz = estimate.offset_hz + k0 * estimate.spacing_hz;
@@ -895,6 +920,7 @@ CombStagePlan CombCanceller::plan(SampleIndex from, SampleIndex end) {
         if (last > grid.next_frame) {
             CombGridPlan work;
             work.id = grid.id;
+            work.slot = grid.slot;
             work.hop = grid.hop;
             work.first_frame = grid.next_frame;
             work.frames = static_cast<std::uint32_t>(last - grid.next_frame);
@@ -1797,9 +1823,12 @@ CombStatus CombCanceller::status() const {
 bool CombCanceller::covers(double offset_hz) const {
     const std::scoped_lock held(lock_);
     return std::ranges::any_of(live_, [&](const auto& grid) {
-        return grid->told.weights != nullptr && !grid->told.finished &&
-               std::abs(std::remainder(offset_hz - grid->offset_hz, grid->spacing_hz)) <
-                   kSameChannelHz;
+        const Grid::Told& told = grid->told;
+        const double spacing_hz = grid->spacing_hz + told.rate * static_cast<double>(rate_) /
+                                                         static_cast<double>(grid->hop);
+        return told.weights != nullptr && !told.finished &&
+               std::abs(std::remainder(offset_hz - grid->offset_hz - told.common_hz,
+                                       spacing_hz)) < kSameChannelHz;
     });
 }
 
@@ -1807,8 +1836,7 @@ std::vector<CombEstimate> CombCanceller::active_estimates() const {
     std::vector<CombEstimate> out;
     for (const auto& grid : grids_) {
         CombEstimate estimate = grid->found;
-        estimate.offset_hz = grid->offset_hz;
-        estimate.spacing_hz = grid->spacing_hz;
+        std::tie(estimate.offset_hz, estimate.spacing_hz) = standing(*grid);
         estimate.k_lo = grid->k_lo;
         estimate.k_hi = grid->k_lo + static_cast<std::int32_t>(grid->lines) - 1;
         out.push_back(estimate);

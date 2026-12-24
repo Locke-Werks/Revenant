@@ -299,6 +299,7 @@ add_library(revenant_core STATIC
     dsp/synth/wideband.cpp
     engine/audio_egress.cpp
     engine/audio_wasapi.cpp
+    engine/comb_stage.cpp
     engine/device_ring.cpp
     engine/engine.cpp
     engine/graph.cpp

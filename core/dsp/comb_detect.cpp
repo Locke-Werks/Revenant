@@ -65,6 +65,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <vector>
@@ -1076,6 +1077,141 @@ Expected<std::vector<CombEstimate>> detect_combs(const CombSpectrum& spectrum,
     std::ranges::stable_sort(found, [](const Found& l, const Found& r) { return l.power > r.power; });
     for (const Found& f : found) {
         out.push_back(f.estimate);
+    }
+    return out;
+}
+
+Expected<std::vector<CombEstimate>> detect_comb_copies(const CombSpectrum& spectrum,
+                                                       std::span<const CombEstimate> active)
+{
+    // A held line's skirts, and the closest two lines the canceller would not
+    // hold in one channel.
+    constexpr double kClearHz = 1'500.0;
+    // One strong station must not outvote the lines.
+    constexpr double kTallestDb = 6.0;
+    // The best of some hundreds of offsets reaches three and a half sigma on
+    // noise alone.
+    constexpr double kSigmas = 8.0;
+    constexpr double kLeastDb = 0.3;
+    // A line's own top stands over everything this near; the edge of a held
+    // line's skirt does not.
+    constexpr double kTopHz = 300.0;
+
+    auto db = spectrum_db(spectrum);
+    if (!db) {
+        return std::unexpected(db.error());
+    }
+    std::vector<CombEstimate> out;
+    if (db->empty() || active.empty()) {
+        return out;
+    }
+    const std::size_t n = db->size();
+    const double hz_per_bin = static_cast<double>(spectrum.rate) / static_cast<double>(n);
+    const auto dc = static_cast<double>(n / 2);
+    // The floor from the clear bins alone: held lines raise it by how much of the
+    // window they fill, which repeats at the very spacing being searched.
+    std::vector<bool> clear(n);
+    std::vector<double> between;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double hz = (static_cast<double>(i) - dc) * hz_per_bin;
+        clear[i] = std::ranges::none_of(active, [&](const CombEstimate& held) {
+            return std::abs(std::remainder(hz - held.offset_hz, held.spacing_hz)) < kClearHz;
+        });
+        if (clear[i]) {
+            between.push_back((*db)[i]);
+        }
+    }
+    if (between.size() < kMinBins) {
+        return out;
+    }
+    const std::vector<double> floor = running_floor(between);
+    std::vector<double> height(n);
+    for (std::size_t i = 0, j = 0; i < n; ++i) {
+        if (clear[i]) {
+            height[i] = std::min(between[j] - floor[j], kTallestDb);
+            ++j;
+        }
+    }
+
+    for (const CombEstimate& held : active) {
+        const double d = held.spacing_hz / hz_per_bin;
+        const auto offsets = static_cast<std::size_t>(d);
+        const auto lines = static_cast<std::size_t>(static_cast<double>(n) / d);
+        if (lines < kCombMinLines || d * hz_per_bin < 4.0 * kClearHz) {
+            continue;
+        }
+        const double hidden = -std::numeric_limits<double>::infinity();
+        std::vector<double> score(offsets, hidden);
+        std::vector<double> seen;
+        for (std::size_t at = 0; at < offsets; ++at) {
+            double sum = 0.0;
+            std::size_t count = 0;
+            for (std::size_t k = 0;; ++k) {
+                const auto i = static_cast<std::size_t>(
+                    std::lround(static_cast<double>(at) + static_cast<double>(k) * d));
+                if (i >= n) {
+                    break;
+                }
+                if (clear[i]) {
+                    sum += height[i];
+                    ++count;
+                }
+            }
+            if (count >= kCombMinLines && 2 * count >= lines) {
+                score[at] = sum / static_cast<double>(count);
+                seen.push_back(score[at]);
+            }
+        }
+        if (seen.size() < 32) {
+            continue;
+        }
+        const double middle = percentile(seen, 0.5);
+        for (double& v : seen) {
+            v = std::abs(v - middle);
+        }
+        const double sigma = 1.4826 * percentile(seen, 0.5);
+        const auto near = static_cast<std::size_t>(std::ceil(kTopHz / hz_per_bin));
+        const auto is_top = [&](std::size_t at) {
+            for (std::size_t m = 1; m <= near; ++m) {
+                for (const double beside :
+                     {score[(at + offsets - m) % offsets], score[(at + m) % offsets]}) {
+                    if (beside == hidden || beside > score[at]) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        const double least = middle + std::max(kSigmas * sigma, kLeastDb);
+        std::size_t best = offsets;
+        for (std::size_t at = 0; at < offsets; ++at) {
+            if (score[at] >= least && (best == offsets || score[at] > score[best]) && is_top(at)) {
+                best = at;
+            }
+        }
+        if (best == offsets) {
+            continue;
+        }
+        const double before = score[(best + offsets - 1) % offsets];
+        const double after = score[(best + 1) % offsets];
+        const double curvature = before - 2.0 * score[best] + after;
+        const double shift =
+            curvature < 0.0 ? std::clamp(0.5 * (before - after) / curvature, -0.5, 0.5) : 0.0;
+
+        Fit fit;
+        fit.c = static_cast<double>(best) + shift;
+        fit.d = d;
+        fit.k_lo = 0;
+        for (std::size_t k = 0;; ++k) {
+            const long i = std::lround(fit.c + static_cast<double>(k) * d);
+            if (i >= static_cast<long>(n)) {
+                break;
+            }
+            fit.k_hi = static_cast<std::int64_t>(k);
+            fit.heights.push_back(height[static_cast<std::size_t>(std::max(i, 0L))]);
+            ++fit.found;
+        }
+        out.push_back(to_estimate(fit, n, spectrum.rate));
     }
     return out;
 }

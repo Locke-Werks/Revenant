@@ -114,6 +114,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -132,6 +133,7 @@
 #include "core/dsp/spectrum_reference.h"
 #include "core/dsp/vrx_reference.h"
 #include "core/engine/audio_spectrum.h"
+#include "core/engine/comb_stage.h"
 #include "core/engine/listener_level.h"
 #include "core/engine/load_clock.h"
 #include "core/engine/passband_notch.h"
@@ -926,7 +928,7 @@ struct Graph::Impl {
         VkDescriptorSet excise_set = VK_NULL_HANDLE;
         bool excise_counted = false;
 
-        // The comb cancellation's lines for this frame, written by the host
+        // The spur cancellation's lines for this frame, written by the host
         // into staging and copied to the device at the head of the stage, and
         // the projections the project pass wrote straight into host-visible
         // memory. Read back by the recording thread when it next takes this
@@ -936,6 +938,7 @@ struct Graph::Impl {
         gpu::Buffer comb_lines;
         gpu::Buffer comb_projections;
         VkDescriptorSet comb_project_set = VK_NULL_HANDLE;
+        VkDescriptorSet comb_gate_set = VK_NULL_HANDLE;
         VkDescriptorSet comb_subtract_set = VK_NULL_HANDLE;
         dsp::SampleIndex comb_observed_start = 0;
         std::uint32_t comb_observed_count = 0;
@@ -1028,17 +1031,33 @@ struct Graph::Impl {
     std::atomic<std::uint64_t> excise_events{0};
     std::atomic<std::uint64_t> excise_spared{0};
 
-    // The span-wide comb cancellation, core/dsp/comb_cancel.h. Two pipelines
-    // built with the coarse chain whether or not the stage is on, the shared
-    // phase-to-tone table, and the ring the subtract pass writes what it
-    // removed into.
+    // The comb cancellation, core/dsp/comb_shared.h, with its buffers and its
+    // worker thread. Null at a source rate too low for it.
+    std::unique_ptr<CombStage> comb_stage;
+
+    // Recording thread only. One past the last block the stage was given, and
+    // how far it has finished: it runs behind the newest sample while it holds
+    // a comb. comb_fed_from is where this block's finished samples begin.
+    dsp::SampleIndex comb_block_end = 0;
+    dsp::SampleIndex comb_cleaned_end = 0;
+    dsp::SampleIndex comb_fed_from = 0;
+
+    // The device's centre on its own crystal's scale, Hz, or zero when it is
+    // not known. Written with the epoch by note_source_retune.
+    std::atomic<dsp::Hertz> comb_center{0};
+
+    // The spur cancellation, core/dsp/comb_cancel.h: a steady tone at a time.
+    // Three pipelines built with the coarse chain whether or not the stage is
+    // on, the shared phase-to-tone table, and the ring the subtract pass
+    // writes what it removed into.
     gpu::ComputePipeline comb_project_pipeline;
+    gpu::ComputePipeline comb_gate_pipeline;
     gpu::ComputePipeline comb_subtract_pipeline;
     gpu::Buffer comb_table;
     gpu::Buffer comb_removed;
     std::uint32_t comb_removed_mask = 0;
 
-    // Recording thread only. The tracker, the next sample the stage has not
+    // Recording thread only. The spurs' trackers, the next sample they have not
     // yet covered (so a range is never cancelled twice when the excision is
     // switched and the range the stage follows jumps), whether the stage ran
     // on the previous block, and the retune epoch the tracker was last reset
@@ -1062,11 +1081,12 @@ struct Graph::Impl {
     std::mutex spur_lock;
     std::vector<dsp::Hertz> spur_list;       // spur_lock
     std::vector<dsp::Hertz> spur_withdrawn;  // spur_lock, gathered until taken
+    std::vector<double> spurs_named;         // recording thread, every one asked for
     std::atomic<std::uint64_t> spur_generation{0};
     std::uint64_t spur_taken = 0;
     std::atomic<std::uint32_t> spurs_cancelled{0};
 
-    // The tracker's status as the recording thread last published it. Field
+    // The comb's status as the recording thread last published it. Field
     // by field, for the reason FrontEndCorrectionStatus gives: only a person
     // reads these.
     std::atomic<std::uint8_t> comb_lock{0};
@@ -1089,9 +1109,9 @@ struct Graph::Impl {
     // comb_job_state. The detection thread averages its own fine spectrum
     // from them (core/dsp/comb_spectrum.h, which says why the display
     // spectrum is too coarse), runs detect_combs, and leaves its answer in
-    // comb_result for the recording thread, which hands it to the bank at its
-    // next block. The samples are taken before the cancellation, so every
-    // comb is seen every time and the bank drops the ones it already holds.
+    // comb_result for the recording thread, which hands it to the canceller at
+    // its next block. The samples are taken before the cancellation, so every
+    // comb is seen every time and the canceller drops the ones it holds.
     //
     // Two single-slot handoffs, each with one writer and one reader, and an
     // atomic that says whose turn it is; no lock on either side:
@@ -1109,7 +1129,7 @@ struct Graph::Impl {
     //                  still full is dropped the same way.
     //
     // Every job and result carries the retune epoch it was taken under, so
-    // samples from before a retune never reach the bank after it.
+    // samples from before a retune never reach the canceller after it.
     static constexpr std::uint32_t kCombJobIdle = 0;
     static constexpr std::uint32_t kCombJobReady = 1;
     static constexpr std::uint32_t kCombJobStop = 2;
@@ -1122,7 +1142,7 @@ struct Graph::Impl {
     std::uint64_t comb_tap_epoch = 0;
 
     std::vector<dsp::Complex32> comb_job_samples;
-    // The bank's held combs as the job was handed over, a copy the recording
+    // The combs held as the job was handed over, a copy the recording
     // thread writes with the samples and the detection thread reads with
     // them, under the same turn: detect_combs spends its passes on the rest.
     std::vector<dsp::CombEstimate> comb_job_active;
@@ -1301,6 +1321,7 @@ struct Graph::Impl {
             }
         }
         frames.clear();
+        comb_stage.reset();
         if (descriptors != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device, descriptors, nullptr);
             descriptors = VK_NULL_HANDLE;
@@ -1559,24 +1580,19 @@ struct Graph::Impl {
     }
 
     // Recording thread. Takes a finished detection if one is waiting.
-    void take_comb_detection() {
+    void take_comb_detection(dsp::SampleIndex now) {
         if (!comb_result_full.load(std::memory_order_acquire)) {
             return;
         }
         const CombResult result = comb_result;
         comb_result_full.store(false, std::memory_order_release);
         if (result.epoch != comb_epoch.load(std::memory_order_acquire) ||
-            result.estimates.empty()) {
+            comb_stage == nullptr) {
             return;
         }
-        // Every detection goes to the bank, which drops what its trackers
-        // already hold. The detection's samples are tapped before the
-        // cancellation, so a held comb stands in its spectrum at full
-        // strength; the job carried the bank's held grids (comb_job_active)
-        // and detect_combs spent its passes on the others, which is how a
-        // second, weaker comb beside a locked one is picked up. The bank's
-        // own held check stays as the backstop for a comb started since.
-        comb_bank.detected(result.estimates);
+        // The canceller drops what it already holds or has lately judged to be
+        // no comb.
+        comb_stage->canceller().detected(result.estimates, now);
     }
 
     // Recording thread. How far beyond an open receiver's passband a spur is
@@ -1621,6 +1637,19 @@ struct Graph::Impl {
         const std::vector<dsp::CombBank::SpurBand> listened = listened_bands();
         comb_bank.drop_spurs_in(listened);
 
+        // A comb's lines are named as spurs until the comb is taken out; from
+        // then on they are the comb stage's.
+        const auto in_comb = [this](double f) {
+            return comb_stage != nullptr && comb_stage->canceller().covers(f);
+        };
+        std::vector<double> gone;
+        for (const double f : spurs_named) {
+            if (in_comb(f)) {
+                gone.push_back(f);
+            }
+        }
+        std::erase_if(spurs_named, [&](double f) { return std::ranges::contains(gone, f); });
+
         const std::uint64_t generation = spur_generation.load(std::memory_order_acquire);
         if (generation != spur_taken) {
             spur_taken = generation;
@@ -1631,8 +1660,6 @@ struct Graph::Impl {
                 offsets = spur_list;
                 withdrawn.swap(spur_withdrawn);
             }
-            std::vector<double> gone;
-            gone.reserve(withdrawn.size());
             for (const dsp::Hertz f : withdrawn) {
                 gone.push_back(static_cast<double>(f));
             }
@@ -1640,8 +1667,12 @@ struct Graph::Impl {
             std::vector<dsp::CombEstimate> estimates;
             for (const dsp::Hertz offset : offsets) {
                 const auto f = static_cast<double>(offset);
-                if (std::ranges::any_of(listened, [&](const auto& b) { return b.contains(f); })) {
+                if (in_comb(f) ||
+                    std::ranges::any_of(listened, [&](const auto& b) { return b.contains(f); })) {
                     continue;
+                }
+                if (!std::ranges::contains(spurs_named, f)) {
+                    spurs_named.push_back(f);
                 }
                 dsp::CombEstimate spur;
                 spur.offset_hz = f;
@@ -1652,13 +1683,15 @@ struct Graph::Impl {
                 estimates.push_back(spur);
             }
             comb_bank.spurs(estimates);
+        } else if (!gone.empty()) {
+            comb_bank.withdraw_spurs(gone);
         }
         spurs_cancelled.store(comb_bank.spurs_cancelled(), std::memory_order_relaxed);
     }
 
-
     void publish_comb_status() {
-        const dsp::CombStatus status = comb_bank.status();
+        const dsp::CombStatus status =
+            comb_stage != nullptr ? comb_stage->canceller().status() : dsp::CombStatus{};
         comb_lines_cancelled.store(status.lines_cancelled, std::memory_order_relaxed);
         comb_suppression_db.store(status.suppression_db, std::memory_order_relaxed);
         comb_drift.store(status.spacing_drift_hz_per_s, std::memory_order_relaxed);
@@ -1671,15 +1704,27 @@ struct Graph::Impl {
         comb_lock.store(static_cast<std::uint8_t>(status.lock), std::memory_order_release);
     }
 
-    // Recording thread. Plans the comb cancellation over [start, end), the
-    // block just written, and returns the plan to record, or nothing.
-    std::optional<dsp::CombBlockPlan> plan_comb_cancel(dsp::SampleIndex start,
+    // Recording thread. Forgets every comb and spur.
+    void reset_combs() {
+        comb_bank.reset();
+        spurs_named.clear();
+        if (comb_stage != nullptr) {
+            const dsp::Hertz center = comb_center.load(std::memory_order_acquire);
+            comb_stage->canceller().reset(
+                center > 0 ? std::optional<double>(static_cast<double>(center)) : std::nullopt);
+        }
+    }
+
+    // Recording thread. Takes the switches, a retune and what the detectors
+    // found, then plans the spur cancellation over [start, end), the block just
+    // written, and returns the plan to record, or nothing.
+    std::optional<dsp::CombBlockPlan> plan_spur_cancel(dsp::SampleIndex start,
                                                        dsp::SampleIndex end) {
         const bool on = comb_on.load(std::memory_order_acquire);
         const std::uint64_t epoch = comb_epoch.load(std::memory_order_acquire);
         if (!on) {
             if (comb_was_on) {
-                comb_bank.reset();
+                reset_combs();
                 publish_comb_status();
             }
             spurs_cancelled.store(0, std::memory_order_relaxed);
@@ -1687,32 +1732,57 @@ struct Graph::Impl {
             return std::nullopt;
         }
         if (!comb_was_on || epoch != comb_tracker_epoch) {
-            comb_bank.reset();
+            reset_combs();
             comb_tracker_epoch = epoch;
         }
         comb_was_on = true;
-        take_comb_detection();
+        take_comb_detection(end);
         take_spurs();
+        publish_comb_status();
 
         start = std::max(start, comb_next);
         if (end <= start) {
-            publish_comb_status();
             return std::nullopt;
         }
         comb_next = end;
         dsp::CombBlockPlan plan =
             comb_bank.plan(start, static_cast<std::uint32_t>(end - start));
-        publish_comb_status();
         if (plan.lines.empty() || plan.count == 0) {
             return std::nullopt;
         }
         return plan;
     }
 
-    // Recording thread. Records the project pass and, once the tracker is
-    // cancelling, the subtract pass, both in place on the ring after the
-    // front-end correction and before the impulse excision.
-    void record_comb_cancel(Frame& frame, const dsp::CombBlockPlan& plan) {
+    // Recording thread, after plan_spur_cancel. Plans the comb's passes over
+    // the block just written and what earlier blocks left unfinished. Below the
+    // plan's cleaned_end the samples are what the stages after this one may
+    // read; from comb_fed_from, new to them.
+    [[nodiscard]] Expected<dsp::CombStagePlan> plan_comb_cancel(std::uint32_t frame_index,
+                                                                dsp::SampleIndex start,
+                                                                dsp::SampleIndex end) {
+        // After a hole the samples still waiting are never finished; nothing
+        // reads across it.
+        comb_fed_from = start == comb_block_end ? comb_cleaned_end : start;
+        comb_block_end = end;
+        dsp::CombStagePlan plan;
+        plan.cleaned_end = end;
+        if (comb_stage != nullptr && comb_was_on) {
+            auto made = comb_stage->plan(frame_index, comb_fed_from, end);
+            if (!made) {
+                return std::unexpected(made.error());
+            }
+            plan = std::move(*made);
+        }
+        comb_cleaned_end = plan.cleaned_end;
+        return plan;
+    }
+
+    // Recording thread. Records the spurs' project pass and, once a tracker is
+    // cancelling, the gate and the subtract, in place on the ring after the
+    // front-end correction and before the comb. The gate drops a tone this
+    // block does not hold: the trackers run frames_in_flight blocks behind, and
+    // a carrier that has stopped or turned over would otherwise be put back.
+    void record_spur_cancel(Frame& frame, const dsp::CombBlockPlan& plan) {
         const auto lines = static_cast<std::uint32_t>(
             std::min<std::size_t>(plan.lines.size(), dsp::kCombMaxLines));
         dsp::CombParams params;
@@ -1762,11 +1832,20 @@ struct Graph::Impl {
             return;
         }
 
-        // The subtract overwrites what the project read.
-        record_barrier(frame.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        // The gate reads the projections; the subtract reads the gated lines and
+        // overwrites what the project read.
+        const auto after_pass = [&] {
+            record_barrier(frame.commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        };
+        after_pass();
+        record_dispatch(frame.commands, comb_gate_pipeline, frame.comb_gate_set,
+                        std::as_bytes(std::span<const dsp::CombParams>(&params, 1)),
+                        group_count(lines, geometry.local_size_x));
+        dispatches.fetch_add(1, std::memory_order_relaxed);
+        after_pass();
         record_dispatch(frame.commands, comb_subtract_pipeline, frame.comb_subtract_set,
                         std::as_bytes(std::span<const dsp::CombParams>(&params, 1)),
                         group_count(plan.count, geometry.local_size_x));
@@ -1811,7 +1890,9 @@ struct Graph::Impl {
 
         if (comb_job_state.load(std::memory_order_acquire) == kCombJobIdle) {
             std::swap(comb_tap, comb_job_samples);
-            comb_job_active = comb_bank.active_estimates();
+            comb_job_active = comb_stage != nullptr
+                                  ? comb_stage->canceller().active_estimates()
+                                  : std::vector<dsp::CombEstimate>{};
             comb_job_rate = config.source_rate;
             comb_job_epoch = epoch;
             comb_job_state.store(kCombJobReady, std::memory_order_release);
@@ -1896,6 +1977,10 @@ struct Graph::Impl {
                 }
             }
             auto found = dsp::detect_combs(spectrum, comb_job_active);
+            if (auto copies = dsp::detect_comb_copies(spectrum, comb_job_active);
+                found && copies) {
+                found->insert(found->begin(), copies->begin(), copies->end());
+            }
             comb_detections.fetch_add(1, std::memory_order_relaxed);
             if (found && !found->empty()) {
                 comb_detections_found.fetch_add(1, std::memory_order_relaxed);
@@ -3451,15 +3536,15 @@ Expected<std::unique_ptr<Graph>> Graph::create(const gpu::Context& context, Devi
     // The buffer count is the sum of the seven kernels' bindings: convert 2,
     // branch 3, transform 3, spectrum 4, levels 2, and the front-end
     // correction's moments 2 and correct 2, and the impulse excision's 7 in
-    // one set its four pipelines share, and the comb cancellation's project 4
-    // and subtract 5.
+    // one set its four pipelines share, and the spur cancellation's project 4,
+    // gate 3 and subtract 5. The comb cancellation has a pool of its own.
     VkDescriptorPoolSize pool_size{};
     pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    pool_size.descriptorCount = config.frames_in_flight * 34;
+    pool_size.descriptorCount = config.frames_in_flight * 37;
 
     VkDescriptorPoolCreateInfo pool_info{};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.maxSets = config.frames_in_flight * 10;
+    pool_info.maxSets = config.frames_in_flight * 11;
     pool_info.poolSizeCount = 1;
     pool_info.pPoolSizes = &pool_size;
 
@@ -3895,8 +3980,14 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
     {
         const dsp::ExcisionConfig design = dsp::design_excision(impl.config.source_rate);
         const auto ring_mask = static_cast<std::uint32_t>(impl.ring->geometry().capacity_mask);
-        auto rings = dsp::size_excision_rings(design, impl.geometry.block_samples,
-                                              impl.config.frames_in_flight, ring_mask);
+        // While it holds a comb the comb stage runs behind the newest sample,
+        // and hands the excision all of that at once when it lets go.
+        const std::uint64_t behind = CombStage::most_lag(impl.config.source_rate);
+        const std::uint64_t most_fed =
+            impl.geometry.block_samples +
+            (behind + impl.config.frames_in_flight - 1U) / impl.config.frames_in_flight;
+        auto rings = dsp::size_excision_rings(design, most_fed, impl.config.frames_in_flight,
+                                              ring_mask);
         if (!rings) {
             return std::unexpected(with_context(rings.error(), "Graph::prepare excision rings"));
         }
@@ -3939,8 +4030,9 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
             design, ring_mask, *rings, dsp::excision_threshold(dsp::kExciseDefaultThresholdDb));
     }
 
-    // The comb cancellation: two kernels, the tone table both read, and the
-    // ring of what was removed. The table goes up through a one-off runner,
+    // The spur cancellation: three kernels, the tone table, and the ring of
+    // what was removed; then the comb cancellation, which reads the same table.
+    // The table goes up through a one-off runner,
     // like the filter tables above, because it is not the sample path.
     {
         gpu::ComputePipeline::Options project;
@@ -3954,6 +4046,17 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
                 with_context(project_pipeline.error(), "Graph::prepare comb project"));
         }
         impl.comb_project_pipeline = std::move(*project_pipeline);
+
+        gpu::ComputePipeline::Options gate;
+        gate.spirv = gpu::shaders::comb_gate();
+        gate.storage_buffer_count = 3;
+        gate.local_size_x = impl.geometry.local_size_x;
+        gate.push_constant_bytes = sizeof(dsp::CombParams);
+        auto gate_pipeline = gpu::ComputePipeline::create(context, gate);
+        if (!gate_pipeline) {
+            return std::unexpected(with_context(gate_pipeline.error(), "Graph::prepare spur gate"));
+        }
+        impl.comb_gate_pipeline = std::move(*gate_pipeline);
 
         gpu::ComputePipeline::Options subtract;
         subtract.spirv = gpu::shaders::comb_subtract();
@@ -4013,6 +4116,21 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
             static_cast<std::size_t>(dsp::kCombMaxLines) * dsp::kCombMaxSubBlocks,
             dsp::Complex32{});
         impl.comb_bank = dsp::CombBank(impl.config.source_rate);
+
+        CombStageConfig stage_config;
+        stage_config.rate = impl.config.source_rate;
+        stage_config.block_samples = impl.geometry.block_samples;
+        stage_config.frames_in_flight = impl.config.frames_in_flight;
+        stage_config.ring = impl.ring->buffer();
+        stage_config.ring_mask = static_cast<std::uint32_t>(impl.ring->geometry().capacity_mask);
+        stage_config.table = impl.comb_table.handle();
+        stage_config.local_size_x = impl.geometry.local_size_x;
+        stage_config.may_wait = impl.config.flow == source::FlowControl::Demand;
+        auto comb_stage = CombStage::create(context, stage_config);
+        if (!comb_stage) {
+            return std::unexpected(with_context(comb_stage.error(), "Graph::prepare"));
+        }
+        impl.comb_stage = std::move(*comb_stage);
         // Sized once here, before the detection thread starts; the recording
         // thread reads its size and only the detection thread uses it.
         impl.comb_averager =
@@ -4169,7 +4287,7 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
             frame.comb_projections = std::move(*projections);
         }
 
-        VkDescriptorSetLayout layouts[10]{};
+        VkDescriptorSetLayout layouts[11]{};
         std::uint32_t set_count = 0;
         if (impl.has_convert) {
             layouts[set_count++] = impl.convert_pipeline.descriptor_layout();
@@ -4184,6 +4302,7 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
         layouts[set_count++] = impl.iq_correct_pipeline.descriptor_layout();
         layouts[set_count++] = impl.excise_pipelines[0].descriptor_layout();
         layouts[set_count++] = impl.comb_project_pipeline.descriptor_layout();
+        layouts[set_count++] = impl.comb_gate_pipeline.descriptor_layout();
         layouts[set_count++] = impl.comb_subtract_pipeline.descriptor_layout();
 
         VkDescriptorSetAllocateInfo set_alloc{};
@@ -4192,7 +4311,7 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
         set_alloc.descriptorSetCount = set_count;
         set_alloc.pSetLayouts = layouts;
 
-        VkDescriptorSet sets[10]{};
+        VkDescriptorSet sets[11]{};
         result = vkAllocateDescriptorSets(device, &set_alloc, sets);
         if (result != VK_SUCCESS) {
             return fail(std::format("vkAllocateDescriptorSets failed for frame {} ({})", i,
@@ -4275,8 +4394,8 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
             }
         }
 
-        // The comb's two sets. The ring twice in the subtract's, as the
-        // source and the destination, in place like the excision.
+        // The spurs' three sets. The lines twice in the gate's and the ring
+        // twice in the subtract's, in place like the excision.
         frame.comb_project_set = sets[next++];
         {
             const VkBuffer bound[] = {impl.ring->buffer(), frame.comb_lines.handle(),
@@ -4284,6 +4403,14 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
             if (auto wrote = write_storage_set(device, frame.comb_project_set, bound); !wrote) {
                 return std::unexpected(
                     with_context(wrote.error(), "Graph::prepare comb project set"));
+            }
+        }
+        frame.comb_gate_set = sets[next++];
+        {
+            const VkBuffer bound[] = {frame.comb_projections.handle(), frame.comb_lines.handle(),
+                                      frame.comb_lines.handle()};
+            if (auto wrote = write_storage_set(device, frame.comb_gate_set, bound); !wrote) {
+                return std::unexpected(with_context(wrote.error(), "Graph::prepare spur gate set"));
             }
         }
         frame.comb_subtract_set = sets[next++];
@@ -4954,6 +5081,9 @@ Status Graph::on_block(const source::SourceBlock& block) {
     impl.read_front_end_moments(frame);
     impl.read_excision_counters(frame);
     impl.read_comb_projections(frame);
+    if (impl.comb_stage != nullptr) {
+        impl.comb_stage->read_back(frame_index);
+    }
 
     // The one host pass over the samples, into pinned memory the convert
     // kernel reads directly. Partitioned across the pool because at 20 MS/s
@@ -5022,24 +5152,31 @@ Status Graph::on_block(const source::SourceBlock& block) {
         impl.samples_dropped.fetch_add(skipped, std::memory_order_relaxed);
     }
 
-    // The impulse excision lags the newest sample, and the channelizer reads
-    // only what it has finished. Planned here, recorded after the correction.
+    // The comb cancellation runs BEFORE the excision. A comb from a switching
+    // supply is a pulse train in time: run after the excision, the excision cut
+    // its peaks out as impulses (6% of samples on the owner's HF comb, 24,000
+    // "impulses" a second) and left a comb with holes in it. Cancelled first,
+    // the periodic part is gone before the excision looks, and the excision is
+    // left the impulses that are not periodic. The spurs go first, being
+    // steady tones with no lag.
+    const dsp::SampleIndex block_end =
+        block.stamp.start + static_cast<dsp::SampleIndex>(block.sample_count);
+    const std::optional<dsp::CombBlockPlan> spurs =
+        impl.plan_spur_cancel(block.stamp.start, block_end);
+    const auto comb = impl.plan_comb_cancel(frame_index, block.stamp.start, block_end);
+    if (!comb) {
+        impl.ring->release_reservation(granted);
+        return std::unexpected(with_context(comb.error(), "Graph::on_block"));
+    }
+
+    // Each of these lags the newest sample, and is given what the one before it
+    // has finished; the channelizer reads only what they all have. Planned
+    // here, recorded after the correction.
     std::optional<dsp::ExcisionPlan> excision;
     const dsp::SampleIndex channel_limit = impl.plan_impulse_excision(
-        block.stamp.start, static_cast<std::uint32_t>(block.sample_count), published_end,
-        excision);
-
-    // The comb cancellation runs BEFORE the excision, over the whole block
-    // just written. A comb from a switching supply is a pulse train in time:
-    // run after the excision, the excision cut its peaks out as impulses
-    // (6% of samples on the owner's HF comb, 24,000 "impulses" a second) and
-    // left the tracker projecting a comb with holes in it. Cancelled first,
-    // the periodic part is gone before the excision looks, and the excision
-    // is left the impulses that are not periodic. The comb has no lag, so
-    // the excision's limit above still bounds the channelizer.
-    const std::optional<dsp::CombBlockPlan> comb = impl.plan_comb_cancel(
-        block.stamp.start,
-        block.stamp.start + static_cast<dsp::SampleIndex>(block.sample_count));
+        impl.comb_fed_from,
+        static_cast<std::uint32_t>(comb->cleaned_end - impl.comb_fed_from),
+        std::min(published_end, comb->cleaned_end), excision);
 
     // After the plan, so the held combs handed to the detection with this run
     // of samples include any tracker this block's plan just started.
@@ -5155,8 +5292,12 @@ Status Graph::on_block(const source::SourceBlock& block) {
 
     impl.record_front_end_correction(frame, destination,
                                      static_cast<std::uint32_t>(block.sample_count));
-    if (comb.has_value()) {
-        impl.record_comb_cancel(frame, *comb);
+    if (spurs.has_value()) {
+        impl.record_spur_cancel(frame, *spurs);
+    }
+    if (impl.comb_stage != nullptr) {
+        impl.dispatches.fetch_add(impl.comb_stage->record(frame_index, frame.commands, *comb),
+                                  std::memory_order_relaxed);
     }
     if (excision.has_value()) {
         impl.record_impulse_excision(frame, *excision);
@@ -5550,7 +5691,7 @@ void Graph::set_spurs(std::span<const dsp::Hertz> baseband, std::span<const dsp:
     impl.spur_generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void Graph::note_source_retune() {
+void Graph::note_source_retune(dsp::Hertz device_center) {
     Impl& impl = *impl_;
     // The spur list first, then the epoch, both under the lock set_spurs
     // checks the epoch under: a list named before the retune measured an
@@ -5560,9 +5701,9 @@ void Graph::note_source_retune() {
     impl.spur_list.clear();
     impl.spur_withdrawn.clear();
     impl.spur_generation.fetch_add(1, std::memory_order_acq_rel);
+    impl.comb_center.store(device_center, std::memory_order_release);
     impl.comb_epoch.fetch_add(1, std::memory_order_acq_rel);
 }
-
 
 CombCancelStatus Graph::comb_cancel() const {
     const Impl& impl = *impl_;

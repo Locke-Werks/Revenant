@@ -622,6 +622,56 @@ TEST_CASE("a folded copy of a comb is taken with the comb it copies", "[referenc
     }
 }
 
+TEST_CASE("a copy of a held comb is found from its spacing", "[reference][comb]") {
+    // Eight averages of noise with a held comb 20 dB up, its lines a thousand
+    // hertz wide, and a broadcast station. The copy's lines are 1.6 dB over
+    // the noise, too low to be found one by one.
+    constexpr std::size_t kBins = 131'072;
+    constexpr double kWide = 2'400'000.0;
+    constexpr double kCopy = 6'100.0;
+    dsp::CombEstimate held;
+    held.offset_hz = -2'410.0;
+    held.spacing_hz = kSpacing;
+    held.k_lo = -75;
+    held.k_hi = 75;
+    std::mt19937_64 engine(9U);
+    std::gamma_distribution<double> average(8.0, 1.0 / 8.0);
+    const auto spectrum_with = [&](double copy) {
+        std::vector<float> power(kBins);
+        for (std::size_t i = 0; i < kBins; ++i) {
+            const double hz = (static_cast<double>(i) - kBins / 2.0) * kWide / kBins;
+            const double from_held = std::remainder(hz - held.offset_hz, kSpacing) / 500.0;
+            const double from_copy = std::remainder(hz - held.offset_hz - kCopy, kSpacing) / 60.0;
+            const double from_station = (hz - 412'000.0) / 3'000.0;
+            const double expected = 1.0 + 100.0 * std::exp(-0.5 * from_held * from_held) +
+                                    copy * std::exp(-0.5 * from_copy * from_copy) +
+                                    1'000.0 * std::exp(-0.5 * from_station * from_station);
+            power[i] = static_cast<float>(expected * average(engine));
+        }
+        return power;
+    };
+    const std::vector<dsp::CombEstimate> active{held};
+    const auto search = [&](const std::vector<float>& power,
+                            const std::vector<dsp::CombEstimate>& known) {
+        dsp::CombSpectrum spectrum;
+        spectrum.power = power;
+        spectrum.rate = static_cast<dsp::SampleRate>(kWide);
+        auto found = dsp::detect_comb_copies(spectrum, known);
+        REQUIRE(found.has_value());
+        return *found;
+    };
+    const auto with = spectrum_with(0.45);
+    const auto found = search(with, active);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].spacing_hz == held.spacing_hz);
+    CHECK(std::abs(std::remainder(found[0].offset_hz - held.offset_hz - kCopy, kSpacing)) < 60.0);
+    CHECK(found[0].line_count() >= 150U);
+    CHECK(search(with, {}).empty());
+    for (int draw = 0; draw < 10; ++draw) {
+        CHECK(search(spectrum_with(0.0), active).empty());
+    }
+}
+
 TEST_CASE("a comb at a high harmonic still stands on its multiples", "[reference][comb]") {
     // The 21,533rd line. The spacing has to be right to 7 mHz for the multiple
     // to be found to 150 Hz.

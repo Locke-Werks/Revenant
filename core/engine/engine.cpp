@@ -656,6 +656,7 @@ public:
         // which is the change to make then and not now." The change is made:
         // the engine has a tune call, and this field follows it.
         info_.source_center = source_->center();
+        graph_->note_source_retune(device_center());
 
         // Truncating division, deliberately and only for display. See the note
         // at the top of this file.
@@ -916,7 +917,7 @@ public:
         // A comb found at the old centre is somewhere else at the new one, or
         // gone; the stage forgets it and averages a fresh spectrum.
         if (graph_ != nullptr) {
-            graph_->note_source_retune();
+            graph_->note_source_retune(device_center());
         }
 
         // And the marker on every receiver's stream, so a consumer that
@@ -1596,8 +1597,7 @@ public:
         options.pace = pace_.load(std::memory_order_acquire);
 
         Graph* graph = graph_.get();
-        followed_device_center_ = corrected_ != nullptr ? corrected_->device_center()
-                                                        : source_->center();
+        followed_device_center_ = device_center();
         // Shared by whichever sink runs; the source calls it from one thread.
         auto origin = std::make_shared<ReplayOrigin>(replays_capture());
         source::BlockSink sink = [this, graph, origin](const source::SourceBlock& block) {
@@ -1754,6 +1754,12 @@ public:
         return {};
     }
 
+    // Where the device is tuned on its own crystal's scale, beneath any
+    // correction.
+    [[nodiscard]] dsp::Hertz device_center() const {
+        return corrected_ != nullptr ? corrected_->device_center() : source_->center();
+    }
+
     [[nodiscard]] bool replays_capture() const {
         return capabilities_.uri.starts_with("capture:");
     }
@@ -1816,7 +1822,7 @@ public:
         publish_capture_retune(landed, at, at);
 
         if (graph_ != nullptr) {
-            graph_->note_source_retune();
+            graph_->note_source_retune(block.center);
         }
         SourceRetune out = rebase_receivers(was, landed);
         out.at = at;

@@ -231,6 +231,15 @@ struct CombSpectrum {
 [[nodiscard]] Expected<std::vector<CombEstimate>> detect_combs(
     const CombSpectrum& spectrum, std::span<const CombEstimate> active = {});
 
+// Grids at the spacing of a comb already held but standing off its lines: the
+// same supply folded about the converter's clock, or its other half. With the
+// spacing known only the offset is left to find, so the lines are summed over
+// the whole span and need not show one by one, as detect_combs needs. At most
+// one for each held comb. What it finds is a place to look and no more; the
+// canceller judges it like any other.
+[[nodiscard]] Expected<std::vector<CombEstimate>> detect_comb_copies(
+    const CombSpectrum& spectrum, std::span<const CombEstimate> active);
+
 // ---------------------------------------------------------------------------
 // The kernels' contract
 // ---------------------------------------------------------------------------
