@@ -54,8 +54,9 @@ public:
     // it has room for.
     [[nodiscard]] static std::uint64_t most_lag(dsp::SampleRate rate);
 
-    // Before the device's use of `frame` again: hands what it measured last
-    // time to the worker.
+    // Once the device has finished with `frame`, and at the latest before its
+    // next use: hands what it measured to the worker. In the order the frames
+    // were planned; a second call for the same use does nothing.
     void read_back(std::uint32_t frame);
 
     // Plans the passes over the ring, contiguous from `from` and written to

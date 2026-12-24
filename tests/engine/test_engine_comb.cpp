@@ -445,3 +445,141 @@ TEST_CASE("a spur named to the engine is cancelled, and not under a receiver",
     CHECK(listened.comb.spurs_cancelled == 0);
     CHECK(listened.height_db > off.height_db - 1.0);
 }
+
+TEST_CASE("a supply's comb is cancelled with eight frames in flight and a crystal correction set",
+          "[gpu][engine][comb]") {
+    REVENANT_NEEDS_GPU();
+    INFO("running on " << test::shared_context_description());
+
+    // A supply switched by the mains 120 times a second, on multiples of its
+    // frequency counted from 0 Hz as the device sees it. 40 ppm is 568 Hz at
+    // this centre: were the stage handed the corrected centre the lines would
+    // stand that far off their multiples, and it takes none past 150 Hz.
+    constexpr double kCenter = 14'200'000.0;
+    constexpr double kSupply = 15'789.4485;
+    constexpr std::int64_t kPpb = 40'000;
+    const auto rate = static_cast<double>(kRate);
+    const auto count = static_cast<std::size_t>(kSeconds * rate);
+    std::vector<dsp::Complex32> capture(count);
+    std::mt19937_64 random(kSeed);
+    std::normal_distribution<double> noise(0.0, kNoiseRms);
+    for (auto& sample : capture) {
+        sample = dsp::Complex32(static_cast<float>(noise(random)),
+                                static_cast<float>(noise(random)));
+    }
+    std::vector<double> lines;
+    for (auto k = static_cast<std::int64_t>(std::ceil((kCenter - 0.48 * rate) / kSupply));
+         static_cast<double>(k) * kSupply < kCenter + 0.48 * rate; ++k) {
+        lines.push_back(static_cast<double>(k) * kSupply - kCenter);
+    }
+    for (std::size_t line = 0; line < lines.size(); ++line) {
+        const auto n = static_cast<double>(line);
+        const double phase = 0.13 * n + 0.004 * n * n;
+        const std::complex<double> step =
+            std::polar(1.0, 2.0 * std::numbers::pi * lines[line] / rate);
+        for (std::size_t base = 0; base < count; base += 256) {
+            const double t = static_cast<double>(base) / rate;
+            const double into = std::fmod(t, 1.0 / 120.0);
+            const double gate =
+                0.2 + 0.8 * std::clamp((0.9e-3 - std::abs(into - 2e-3)) / 0.3e-3, 0.0, 1.0);
+            const double cycles = lines[line] * t + phase;
+            std::complex<double> phasor = std::polar(
+                0.01 * gate, 2.0 * std::numbers::pi * (cycles - std::floor(cycles)));
+            for (std::size_t i = base; i < std::min(count, base + 256); ++i) {
+                capture[i] += dsp::Complex32(phasor);
+                phasor *= step;
+            }
+        }
+    }
+
+    const std::filesystem::path path = test::unique_temp_path("revenant_test_comb_ppm", ".cf32");
+    struct Remove {
+        std::filesystem::path path;
+        ~Remove() {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+    } remove{path};
+    {
+        std::FILE* file = std::fopen(path.string().c_str(), "wb");
+        REQUIRE(file != nullptr);
+        const std::size_t wrote =
+            std::fwrite(capture.data(), sizeof(dsp::Complex32), capture.size(), file);
+        std::fclose(file);
+        REQUIRE(wrote == capture.size());
+    }
+
+    engine::EngineConfig config;
+    config.channels = kChannels;
+    config.taps_per_branch = 17;
+    config.ring_seconds = 0.5;
+    config.spectrum_transform = kTransform;
+    // Blocks small enough for the engine to keep eight in flight, and no
+    // multiple of the mains period, or every row would see the same moment of it.
+    config.spectrum_rows_per_second = 110.0;
+    config.gpu_index = -1;
+    auto created = engine::Engine::create(config);
+    INFO(test::message_of(created));
+    REQUIRE(created.has_value());
+    auto& eng = **created;
+    const auto opened = eng.open_source("file:///" + path.generic_string() +
+                                        "?rate=" + std::to_string(kRate) +
+                                        "&format=cf32&center=14200000&pace=1");
+    INFO(test::message_of(opened));
+    REQUIRE(opened.has_value());
+    REQUIRE(eng.info().frames_in_flight == 8);
+    const auto set = eng.set_calibration({.correction_ppb = kPpb});
+    INFO(test::message_of(set));
+    REQUIRE(set.has_value());
+    REQUIRE(std::abs(static_cast<double>(eng.info().source_center) - kCenter) > 500.0);
+
+    // Power in the lines' bins and in the whole frame's middle, over the last
+    // two seconds.
+    std::mutex lock;
+    std::vector<double> power;
+    double bin_width = 0.0;
+    double bin_zero = 0.0;
+    const auto attached = eng.set_spectrum_sink([&](const engine::SpectrumFrame& frame) -> Status {
+        if (static_cast<double>(frame.start) / rate < kMeasureFrom) {
+            return {};
+        }
+        const std::lock_guard<std::mutex> guard(lock);
+        power.resize(frame.power_db.size());
+        for (std::size_t i = 0; i < power.size(); ++i) {
+            power[i] += std::pow(10.0, 0.1 * static_cast<double>(frame.power_db[i]));
+        }
+        bin_width = frame.geometry.bin_width_hz();
+        bin_zero = frame.geometry.bin_zero_hz();
+        return {};
+    });
+    REQUIRE(attached.has_value());
+    const auto ran = eng.run();
+    INFO(test::message_of(ran));
+    REQUIRE(ran.has_value());
+
+    const engine::CombCancelStatus comb = eng.graph_conditions().comb_cancel;
+    INFO(std::format("{}, {} of {} lines at {:.1f} dB", lock_name(comb.status.lock),
+                     comb.status.lines_cancelled, lines.size(), comb.status.suppression_db));
+    REQUIRE(comb.status.lock == dsp::CombLock::kLocked);
+    CHECK(comb.status.lines_cancelled + 4U >= lines.size());
+    REQUIRE(!power.empty());
+    std::vector<double> sorted = power;
+    std::ranges::nth_element(sorted, sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2));
+    const double floor = sorted[sorted.size() / 2];
+    // Two seconds of rows scatter by a third of a decibel a line, so one line is
+    // held to two and their mean to one, as the bands' scenes are.
+    double sum = 0.0;
+    std::size_t seen = 0;
+    for (const double hz : lines) {
+        const auto bin = static_cast<std::size_t>(std::lround((hz - bin_zero) / bin_width));
+        if (bin >= power.size() || std::abs(hz) < 2'000.0) {
+            continue;
+        }
+        INFO("the line at " << hz << " Hz");
+        CHECK(10.0 * std::log10(power[bin] / floor) < 2.0);
+        sum += power[bin] / floor;
+        ++seen;
+    }
+    REQUIRE(seen > 60);
+    CHECK(10.0 * std::log10(sum / static_cast<double>(seen)) < 1.0);
+}

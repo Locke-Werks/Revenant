@@ -5030,6 +5030,21 @@ Status Graph::on_block(const source::SourceBlock& block) {
     // wait, so an unavailable slot loses the block and says so.
     const std::uint64_t ticket = impl.submitted.load(std::memory_order_relaxed);
     const auto in_flight = static_cast<std::uint64_t>(impl.geometry.frames_in_flight);
+    // The comb stage steers by what earlier blocks measured, and does worse on
+    // old news: on the recordings, blocks 0.16 s late left a fast-changing comb
+    // half a decibel higher than blocks 0.1 s late. A file is made to wait for
+    // the device; a radio cannot be, and does not need to, since it leaves the
+    // device idle for most of a block.
+    std::uint64_t allowed = in_flight;
+    if (impl.config.flow == source::FlowControl::Demand && impl.comb_stage != nullptr &&
+        impl.comb_stage->canceller().holding()) {
+        constexpr double kFreshSeconds = 0.11;
+        const double blocks = kFreshSeconds * static_cast<double>(impl.config.source_rate) /
+                              static_cast<double>(block.sample_count);
+        allowed = std::clamp<std::uint64_t>(static_cast<std::uint64_t>(blocks), 2,
+                                            std::max<std::uint64_t>(in_flight, 2));
+        allowed = std::min(allowed, in_flight);
+    }
     bool counted_stall = false;
     std::uint64_t stall_began = 0;
     for (;;) {
@@ -5040,7 +5055,7 @@ Status Graph::on_block(const source::SourceBlock& block) {
         // snapshotted the counter before reading that state.
         const std::uint64_t epoch = impl.frame_epoch.load(std::memory_order_acquire);
         const std::uint64_t done = impl.completed.load(std::memory_order_acquire);
-        if (ticket - done < in_flight) {
+        if (ticket - done < allowed) {
             if (counted_stall) {
                 impl.frame_wait_ns.fetch_add(load_clock_ns() - stall_began,
                                              std::memory_order_relaxed);
@@ -5082,7 +5097,12 @@ Status Graph::on_block(const source::SourceBlock& block) {
     impl.read_excision_counters(frame);
     impl.read_comb_projections(frame);
     if (impl.comb_stage != nullptr) {
-        impl.comb_stage->read_back(frame_index);
+        // Every frame the device has finished with since, oldest first, and not
+        // this slot's alone, which is the oldest of them.
+        const std::uint64_t done = impl.completed.load(std::memory_order_acquire);
+        for (std::uint64_t t = ticket - std::min(ticket, in_flight); t < done; ++t) {
+            impl.comb_stage->read_back(static_cast<std::uint32_t>(t % in_flight));
+        }
     }
 
     // The one host pass over the samples, into pinned memory the convert

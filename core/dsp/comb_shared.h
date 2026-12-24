@@ -325,6 +325,8 @@ public:
     [[nodiscard]] CombStatus status() const;
     // Whether an offset stands on a line being cancelled.
     [[nodiscard]] bool covers(double offset_hz) const;
+    // Whether any grid is held or being judged. The recording thread's.
+    [[nodiscard]] bool holding() const { return !grids_.empty(); }
     // The combs held, in the form detect_combs passes over.
     [[nodiscard]] std::vector<CombEstimate> active_estimates() const;
 
