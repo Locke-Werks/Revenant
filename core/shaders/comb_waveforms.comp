@@ -1,0 +1,50 @@
+// The comb stage's second pass: the few waveforms every line shares, gathered
+// from all the lines' channels.
+//
+// core/dsp/comb_shared.h states the contract:
+//
+//     u[r * frames + j] = sum over n of gather[r * lines + n] z[n * frames + j]
+//
+// One invocation per waveform and frame, the lines summed in order from zero,
+// `precise` throughout. The twin is reference_comb_waveforms, bit-identical.
+
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+layout(std430, binding = 0) readonly buffer Channels { vec2 values[]; } channels;
+layout(std430, binding = 1) readonly buffer Weights { vec2 values[]; } weights;
+layout(std430, binding = 2) writeonly buffer Shared { vec2 values[]; } shared_;
+
+// dsp::CombGridParams.
+layout(push_constant) uniform Params {
+    uint ring_mask;
+    uint first;
+    uint frames;
+    uint lines;
+    uint hop_log2;
+    uint waveforms;
+    uint frame_first;
+    uint frame_mask;
+    uint history;
+} params;
+
+void main() {
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= params.waveforms * params.frames) {
+        return;
+    }
+    const uint r = id / params.frames;
+    const uint j = id - r * params.frames;
+    precise float sum_re = 0.0;
+    precise float sum_im = 0.0;
+    for (uint n = 0u; n < params.lines; ++n) {
+        const vec2 w = weights.values[r * params.lines + n];
+        const vec2 z = channels.values[n * params.frames + j];
+        precise float re = w.x * z.x - w.y * z.y;
+        precise float im = w.x * z.y + w.y * z.x;
+        sum_re = sum_re + re;
+        sum_im = sum_im + im;
+    }
+    shared_.values[id] = vec2(sum_re, sum_im);
+}

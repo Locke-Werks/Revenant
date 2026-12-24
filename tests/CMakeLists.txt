@@ -57,6 +57,7 @@ add_executable(revenant_reference_tests
     reference/test_cmul.cpp
     reference/test_carrier_tracker.cpp
     reference/test_comb_kernels.cpp
+    reference/test_comb_shared.cpp
     reference/test_comb_tracker.cpp
     reference/test_convert.cpp
     reference/test_denormal_mode.cpp

@@ -1,0 +1,85 @@
+// The comb stage's last pass: the predicted comb rebuilt at the sample rate and
+// taken off the ring in place.
+//
+// core/dsp/comb_shared.h states the contract. For sample i of the dispatch,
+// in frame j = i / H at offset o = i mod H,
+//
+//     e_n = sum over q in [0, 16) of g[q H + o] y[n][j - q]
+//     x[first + i] -= sum over n of e_n tone_n(i)
+//
+// with frames older than `history` before the dispatch's first left out: they
+// were never predicted. One invocation per sample, q inside n, both in order
+// from zero, `precise` throughout. The twin is reference_comb_resynth,
+// bit-identical.
+//
+// IN PLACE THROUGH TWO BINDINGS, as in comb_subtract.comp: each invocation
+// reads and writes only its own slot.
+
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+const uint kTableShift = 32u - 12u;  // dsp::kCombTableLog2
+const uint kSpan = 16u;              // dsp::kCombFrameSpan
+
+struct Tone {
+    uint phase0;
+    uint step;
+};
+
+layout(std430, binding = 0) readonly buffer Source { vec2 samples[]; } src;
+layout(std430, binding = 1) readonly buffer Tones { Tone values[]; } tones;
+layout(std430, binding = 2) readonly buffer Table { vec2 values[]; } table;
+layout(std430, binding = 3) readonly buffer Taps { float values[]; } taps;
+layout(std430, binding = 4) readonly buffer Predicted { vec2 values[]; } predicted;
+layout(std430, binding = 5) writeonly buffer Destination { vec2 samples[]; } dst;
+
+// dsp::CombGridParams.
+layout(push_constant) uniform Params {
+    uint ring_mask;
+    uint first;
+    uint frames;
+    uint lines;
+    uint hop_log2;
+    uint waveforms;
+    uint frame_first;
+    uint frame_mask;
+    uint history;
+} params;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= (params.frames << params.hop_log2)) {
+        return;
+    }
+    const uint j = i >> params.hop_log2;
+    const uint o = i - (j << params.hop_log2);
+    const uint reach = min(kSpan, j + params.history + 1u);
+
+    precise float sum_re = 0.0;
+    precise float sum_im = 0.0;
+    for (uint n = 0u; n < params.lines; ++n) {
+        const uint row = n * (params.frame_mask + 1u);
+        precise float e_re = 0.0;
+        precise float e_im = 0.0;
+        for (uint q = 0u; q < reach; ++q) {
+            const float g = taps.values[(q << params.hop_log2) + o];
+            const vec2 y = predicted.values[row + ((params.frame_first + j - q) & params.frame_mask)];
+            precise float a = g * y.x;
+            precise float b = g * y.y;
+            e_re = e_re + a;
+            e_im = e_im + b;
+        }
+        const uint phase = tones.values[n].phase0 + i * tones.values[n].step;
+        const vec2 t = table.values[phase >> kTableShift];
+        precise float re = e_re * t.x - e_im * t.y;
+        precise float im = e_re * t.y + e_im * t.x;
+        sum_re = sum_re + re;
+        sum_im = sum_im + im;
+    }
+    const uint slot = (params.first + i) & params.ring_mask;
+    const vec2 x = src.samples[slot];
+    precise float out_re = x.x - sum_re;
+    precise float out_im = x.y - sum_im;
+    dst.samples[slot] = vec2(out_re, out_im);
+}

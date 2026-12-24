@@ -224,6 +224,8 @@ add_library(revenant_core STATIC
     dsp/comb_kernels_reference.cpp
     dsp/comb_tracker.cpp
     dsp/comb_bank.cpp
+    dsp/comb_shared.cpp
+    dsp/comb_shared_reference.cpp
     dsp/comb_spectrum.cpp
     dsp/complex_ops.cpp
     dsp/convert.cpp
@@ -392,6 +394,10 @@ revenant_add_shaders(revenant_core
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/noise_spectral.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_project.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_subtract.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_channels.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_waveforms.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_predict.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_resynth.comp"
 )
 
 revenant_apply_warnings(revenant_core)

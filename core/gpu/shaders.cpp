@@ -25,6 +25,10 @@
 #include "shaders/noise_spectral_comp.h"
 #include "shaders/comb_project_comp.h"
 #include "shaders/comb_subtract_comp.h"
+#include "shaders/comb_channels_comp.h"
+#include "shaders/comb_waveforms_comp.h"
+#include "shaders/comb_predict_comp.h"
+#include "shaders/comb_resynth_comp.h"
 
 namespace revenant::gpu::shaders {
 
@@ -118,6 +122,24 @@ std::span<const std::uint32_t> comb_project() {
 std::span<const std::uint32_t> comb_subtract() {
     return std::span<const std::uint32_t>(comb_subtract_comp_spv,
                                           std::size(comb_subtract_comp_spv));
+}
+
+std::span<const std::uint32_t> comb_channels() {
+    return std::span<const std::uint32_t>(comb_channels_comp_spv,
+                                          std::size(comb_channels_comp_spv));
+}
+
+std::span<const std::uint32_t> comb_waveforms() {
+    return std::span<const std::uint32_t>(comb_waveforms_comp_spv,
+                                          std::size(comb_waveforms_comp_spv));
+}
+
+std::span<const std::uint32_t> comb_predict() {
+    return std::span<const std::uint32_t>(comb_predict_comp_spv, std::size(comb_predict_comp_spv));
+}
+
+std::span<const std::uint32_t> comb_resynth() {
+    return std::span<const std::uint32_t>(comb_resynth_comp_spv, std::size(comb_resynth_comp_spv));
 }
 
 }  // namespace revenant::gpu::shaders

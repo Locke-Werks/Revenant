@@ -1,0 +1,90 @@
+// The comb stage's third pass: what the comb put on each line, predicted from
+// the other lines, and the check that taking it off lowers the line's power.
+//
+// core/dsp/comb_shared.h states the contract:
+//
+//     y[n][j] = sum over r of spread[n * waveforms + r] u[r][j] - own[n] z[n][j]
+//
+// `own` takes the line's own share back out of the waveforms, so nothing only
+// this line carries is in y. Then, over the dispatch's frames,
+//
+//     before = sum |z|^2        after = sum |z - y|^2
+//
+// and y is written as zero for the whole line unless after < before. This is
+// the stage's guarantee that no line comes out stronger, whatever the host's
+// model is worth at that moment. A NaN fails the comparison and removes
+// nothing.
+//
+// One invocation per line. The frames are walked in order twice, once for the
+// powers and once to write, `precise` throughout. The twin is
+// reference_comb_predict, bit-identical.
+
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+layout(std430, binding = 0) readonly buffer Channels { vec2 values[]; } channels;
+layout(std430, binding = 1) readonly buffer Weights { vec2 values[]; } weights;
+layout(std430, binding = 2) readonly buffer Shared { vec2 values[]; } shared_;
+layout(std430, binding = 3) writeonly buffer Predicted { vec2 values[]; } predicted;
+layout(std430, binding = 4) writeonly buffer Powers { vec2 values[]; } powers;
+
+// dsp::CombGridParams.
+layout(push_constant) uniform Params {
+    uint ring_mask;
+    uint first;
+    uint frames;
+    uint lines;
+    uint hop_log2;
+    uint waveforms;
+    uint frame_first;
+    uint frame_mask;
+    uint history;
+} params;
+
+vec2 predict(uint n, uint j) {
+    precise float re = 0.0;
+    precise float im = 0.0;
+    const uint spread = params.waveforms * params.lines + n * params.waveforms;
+    for (uint r = 0u; r < params.waveforms; ++r) {
+        const vec2 w = weights.values[spread + r];
+        const vec2 u = shared_.values[r * params.frames + j];
+        precise float a = w.x * u.x - w.y * u.y;
+        precise float b = w.x * u.y + w.y * u.x;
+        re = re + a;
+        im = im + b;
+    }
+    const float own = weights.values[2u * params.waveforms * params.lines + n].x;
+    const vec2 z = channels.values[n * params.frames + j];
+    precise float own_re = own * z.x;
+    precise float own_im = own * z.y;
+    re = re - own_re;
+    im = im - own_im;
+    return vec2(re, im);
+}
+
+void main() {
+    const uint n = gl_GlobalInvocationID.x;
+    if (n >= params.lines) {
+        return;
+    }
+    precise float before = 0.0;
+    precise float after = 0.0;
+    for (uint j = 0u; j < params.frames; ++j) {
+        const vec2 z = channels.values[n * params.frames + j];
+        const vec2 y = predict(n, j);
+        precise float zz = z.x * z.x + z.y * z.y;
+        precise float re = z.x - y.x;
+        precise float im = z.y - y.y;
+        precise float rr = re * re + im * im;
+        before = before + zz;
+        after = after + rr;
+    }
+    const bool lowers = after < before;
+    for (uint j = 0u; j < params.frames; ++j) {
+        const uint slot =
+            n * (params.frame_mask + 1u) + ((params.frame_first + j) & params.frame_mask);
+        predicted.values[slot] = lowers ? predict(n, j) : vec2(0.0);
+    }
+    powers.values[n] = vec2(before, after);
+}

@@ -1,0 +1,79 @@
+// The comb stage's first pass: every line mixed to zero and filtered to its own
+// channel, one output a frame.
+//
+// core/dsp/comb_shared.h states the design and the contract:
+//
+//     z[n * frames + j] = sum over m of h[m] x[first + jH + m] conj(tone_n(jH + m))
+//
+// with tone_n(i) = table[(phase0_n + i step_n) >> (32 - kCombTableLog2)].
+//
+// REDUCTION ORDER. One invocation per line and frame. The taps are walked in
+// order in chunks of 64, each chunk summed from zero and the chunk sums added
+// from zero in order, for the reason comb_project.comp gives. Everything is
+// `precise`. The twin is reference_comb_channels, bit-identical.
+
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+const uint kTableShift = 32u - 12u;  // dsp::kCombTableLog2
+const uint kSpan = 16u;              // dsp::kCombFrameSpan
+const uint kChunk = 64u;
+
+struct Tone {
+    uint phase0;
+    uint step;
+};
+
+layout(std430, binding = 0) readonly buffer Source { vec2 samples[]; } src;
+layout(std430, binding = 1) readonly buffer Tones { Tone values[]; } tones;
+layout(std430, binding = 2) readonly buffer Table { vec2 values[]; } table;
+layout(std430, binding = 3) readonly buffer Taps { float values[]; } taps;
+layout(std430, binding = 4) writeonly buffer Channels { vec2 values[]; } channels;
+
+// dsp::CombGridParams.
+layout(push_constant) uniform Params {
+    uint ring_mask;
+    uint first;
+    uint frames;
+    uint lines;
+    uint hop_log2;
+    uint waveforms;
+    uint frame_first;
+    uint frame_mask;
+    uint history;
+} params;
+
+void main() {
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= params.lines * params.frames) {
+        return;
+    }
+    const uint n = id / params.frames;
+    const uint begin = (id - n * params.frames) << params.hop_log2;
+    const uint length = kSpan << params.hop_log2;
+    const uint step = tones.values[n].step;
+    const uint phase0 = tones.values[n].phase0 + begin * step;
+
+    precise float total_re = 0.0;
+    precise float total_im = 0.0;
+    for (uint c = 0u; c < length; c += kChunk) {
+        const uint end = min(c + kChunk, length);
+        precise float chunk_re = 0.0;
+        precise float chunk_im = 0.0;
+        for (uint m = c; m < end; ++m) {
+            const vec2 x = src.samples[(params.first + begin + m) & params.ring_mask];
+            const vec2 t = table.values[(phase0 + m * step) >> kTableShift];
+            const float h = taps.values[m];
+            precise float re = x.x * t.x + x.y * t.y;
+            precise float im = x.y * t.x - x.x * t.y;
+            precise float scaled_re = h * re;
+            precise float scaled_im = h * im;
+            chunk_re = chunk_re + scaled_re;
+            chunk_im = chunk_im + scaled_im;
+        }
+        total_re = total_re + chunk_re;
+        total_im = total_im + chunk_im;
+    }
+    channels.values[id] = vec2(total_re, total_im);
+}

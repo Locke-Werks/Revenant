@@ -85,10 +85,18 @@ namespace revenant::gpu::shaders {
 [[nodiscard]] std::span<const std::uint32_t> noise_line();
 [[nodiscard]] std::span<const std::uint32_t> noise_spectral();
 
-// Span-wide comb cancellation on the ring: the per-line, per-sub-block
-// projections the host tracker reads, and the in-place subtraction of the
-// synthesised comb. Twins in core/dsp/comb_cancel.h.
+// Steady tone cancellation on the ring, for the spurs: the per-line,
+// per-sub-block projections the host tracker reads, and the in-place
+// subtraction of the synthesised tones. Twins in core/dsp/comb_cancel.h.
 [[nodiscard]] std::span<const std::uint32_t> comb_project();
 [[nodiscard]] std::span<const std::uint32_t> comb_subtract();
+
+// Comb cancellation on the ring: each line's narrow channel, the waveforms the
+// lines share, each line predicted from the others and checked, and the
+// prediction rebuilt and taken off in place. Twins in core/dsp/comb_shared.h.
+[[nodiscard]] std::span<const std::uint32_t> comb_channels();
+[[nodiscard]] std::span<const std::uint32_t> comb_waveforms();
+[[nodiscard]] std::span<const std::uint32_t> comb_predict();
+[[nodiscard]] std::span<const std::uint32_t> comb_resynth();
 
 }  // namespace revenant::gpu::shaders
