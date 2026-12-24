@@ -9,7 +9,7 @@
 // 1.76 GHz, then two passes of 30 seconds on 26 frequencies. The recordings are
 // not in the repository; they hold whatever else was on the air. The comb is
 // on nearly every line from 1 to 81 MHz but at 25 MHz, thins out by 95 and
-// comes back in patches to 370 MHz.
+// comes back in patches to 370 MHz, with traces at 430 and 440.
 //
 //   spacing    31578.897 Hz, lines on exact multiples of it from 0 Hz, and a
 //              set halfway between, on odd multiples of 15789.4485 Hz. That
