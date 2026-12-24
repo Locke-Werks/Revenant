@@ -772,6 +772,66 @@ TEST_CASE("a station on one line of a comb is not the comb", "[reference][comb]"
     }
 }
 
+TEST_CASE("an AM station within a hertz of a comb line keeps its carrier and its sidebands",
+          "[reference][comb]") {
+    // Within a hertz the carrier turns so slowly that over the model's memory it
+    // looks like the steady part of the comb, which every line has. The station
+    // is measured by its own waveform, so what is taken of the comb line under
+    // it does not count.
+    for (const double off_hz : {0.0, 0.2, 0.8}) {
+        for (const float level : {0.02F, 0.06F, 0.3F}) {
+            Scene scene;
+            scene.seconds = 8.0;
+            scene.level = 0.01F;
+            Samples x = noise_of(scene);
+            add_comb(x, scene);
+            const double hz = offset_of(scene, first_line(scene) + 9) + off_hz;
+            Samples carrier(x.size());
+            Samples voice(x.size());
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const double t = static_cast<double>(i) / kFs;
+                const double cycles = hz * t + 0.31;
+                const dsp::Complex32 tone(std::polar(1.0, kTwoPi * (cycles - std::floor(cycles))));
+                // Speech in bursts, a pause every other second.
+                const double speech = std::fmod(t, 2.0) < 1.2
+                                          ? 0.3 * std::sin(kTwoPi * 420.0 * t) +
+                                                0.2 * std::sin(kTwoPi * 1'130.0 * t + 1.0)
+                                          : 0.0;
+                carrier[i] = level * tone;
+                voice[i] = static_cast<float>(level * speech) * tone;
+                x[i] += carrier[i] + voice[i];
+            }
+            const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
+            CHECK(got.status.lock == dsp::CombLock::kLocked);
+            // The worst half second counts, not the mean of them.
+            const auto kept_db = [&](const Samples& sent) {
+                double least = 1e9;
+                for (std::size_t at = static_cast<std::size_t>(2.0 * kFs);
+                     at + 200'000 <= got.cleaned.size(); at += 200'000) {
+                    std::complex<double> with{};
+                    double power = 0.0;
+                    for (std::size_t i = at; i < at + 200'000; ++i) {
+                        with += std::complex<double>(got.cleaned[i]) *
+                                std::conj(std::complex<double>(sent[i]));
+                        power += std::norm(sent[i]);
+                    }
+                    if (power > 0.01 * level * level * 200'000) {
+                        least = std::min(least, 2.0 * db(std::abs(with) / power));
+                    }
+                }
+                return least;
+            };
+            INFO("station " << 20.0 * std::log10(level / scene.level) << " dB over the line, "
+                            << off_hz << " Hz off it");
+            const double carrier_db = kept_db(carrier);
+            const double voice_db = kept_db(voice);
+            INFO("carrier kept to " << carrier_db << " dB, sidebands to " << voice_db);
+            CHECK(carrier_db > -1.0);
+            CHECK(voice_db > -1.0);
+        }
+    }
+}
+
 TEST_CASE("no line comes out stronger while the stream changes under the comb stage",
           "[reference][comb]") {
     Scene scene;

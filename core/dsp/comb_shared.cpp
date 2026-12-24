@@ -82,6 +82,20 @@ constexpr std::uint32_t kFewestFrames = 16;
 constexpr double kNoWeaker = 1.01;
 constexpr double kHoldSeconds = 2.0;
 
+// A steady carrier within a few tenths of a hertz of a line looks, for as long
+// as the model remembers, like the steady part of the comb, and the fit gives
+// that line a share to match. A comb's lines grow and shrink over many lines, so
+// what the ones around a line do not have is not the comb's. Up to twice the
+// power of the second strongest of the eight nearest a line's share is taken
+// whole, and from four times not at all: a comb line left under a station is
+// the lesser harm. Second strongest, since lines often alternate and one
+// neighbour may have a station of its own. Near the end of a grid the eight are
+// mostly on one side and a comb still growing that way stands three times over
+// them, so there it is twice as much. On the recordings no line passed 1.6.
+constexpr std::uint32_t kSupportLines = 8;
+constexpr double kSupported = 2.0;
+constexpr double kUnsupported = 4.0;
+
 [[nodiscard]] double turn(double cycles) { return cycles - std::floor(cycles); }
 [[nodiscard]] double nearest(double cycles) { return cycles - std::round(cycles); }
 [[nodiscard]] double to_db(double ratio) { return 10.0 * std::log10(std::max(ratio, 1e-12)); }
@@ -1732,6 +1746,27 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
 void CombCanceller::publish(Model& model) {
     Grid& grid = *model.grid;
     CombWeights scaled = model.factors.weights();
+    const auto supported = [&](std::uint32_t line) {
+        const std::uint32_t across = std::min(kSupportLines + 1U, grid.lines);
+        const std::uint32_t first =
+            std::min(line - std::min(line, kSupportLines / 2U), grid.lines - across);
+        double most = 0.0;
+        double second = 0.0;
+        for (std::uint32_t i = first; i < first + across; ++i) {
+            if (i != line) {
+                const double here = model.foretold[i];
+                second = std::max(second, std::min(here, most));
+                most = std::max(most, here);
+            }
+        }
+        const bool at_end = line < kSupportLines / 2U || line + kSupportLines / 2U >= grid.lines;
+        second *= at_end ? 2.0 : 1.0;
+        if (model.foretold[line] <= kSupported * second) {
+            return 1.0;
+        }
+        const double times = second > 0.0 ? model.foretold[line] / second : kUnsupported;
+        return std::clamp((kUnsupported - times) / (kUnsupported - kSupported), 0.0, 1.0);
+    };
     for (std::uint32_t i = 0; i < grid.lines; ++i) {
         // How much of its prediction a line was seen to hold, less twice what
         // that is uncertain by. A line under a strong station has loads that
@@ -1743,6 +1778,7 @@ void CombCanceller::publish(Model& model) {
             const double error = std::sqrt(0.75 * model.per_bin[i] / model.foretold[i]);
             trust = std::clamp(model.agreed[i] / model.foretold[i] - 2.0 * error, 0.0, 1.0);
         }
+        trust *= supported(i);
         trust = trust < 0.2 ? 0.0 : trust;
         const std::size_t w = scaled.waveforms;
         const std::size_t n = grid.lines;
