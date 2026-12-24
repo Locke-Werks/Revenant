@@ -39,13 +39,23 @@
 //
 //   a harmonic series of a switching supply: the phases of neighbouring lines
 //   run in order (their second difference is steady), AND the lines stand on
-//   multiples of the spacing counted from 0 Hz on the air, or from the
-//   converter clock for the folded comb. A supply's harmonics must do both. A
-//   pulse train with its own carrier is in order but stands anywhere;
+//   multiples of the spacing counted from 0 Hz on the air. A supply's harmonics
+//   must do both. A pulse train with its own carrier is in order but stands
+//   anywhere. An image of such a comb, folded about some clock in the receiver,
+//   is off the multiples but has the comb's own spacing to the millihertz, and
+//   is taken when the comb it copies has been;
 //
-//   or bare steady carriers with nothing on them.
+//   or bare steady carriers whose spacing is moving, each in proportion to its
+//   place, as an unregulated supply's does and separate transmitters cannot.
 //
-// Anything else is left alone.
+// Anything else is left alone. Broadcast carriers stand on multiples of 9 or
+// 10 kHz, and many are locked to one time standard, so a quiet band of them is
+// bare steady tones on an exact grid: standing on the multiples is not enough,
+// and neither is being bare.
+//
+// The multiples are counted on the receiver's own scale, uncorrected: its
+// synthesiser and its sample clock run from one crystal, so an error in that
+// scales the spacing and the centre alike and the lines stay on multiples.
 //
 // THE PASSES, per block, in place on the ring (core/shaders/comb_*.comp):
 //
@@ -181,6 +191,11 @@ public:
     // Folds more channels in, weighted against what is held, and refits.
     void update(std::span<const Complex32> x, std::uint32_t frames, float weight);
 
+    // How far the lines have stepped out of time with the model, in cycles a
+    // line, when a step explains them: samples were lost.
+    [[nodiscard]] std::optional<double> slipped(std::span<const Complex32> x,
+                                                std::uint32_t frames) const;
+
     [[nodiscard]] CombWeights weights() const;
     // Each line from the others, on the host: x and y lines by frames.
     static void predict(const CombWeights& weights, std::span<const Complex32> x,
@@ -216,16 +231,20 @@ struct CombIdentity {
     double order = 0.0;
     std::uint32_t order_count = 0;
     // Distance of the comb's middle frequency from the nearest multiple of the
-    // spacing, from 0 Hz and from the converter clock, Hz. Negative: unknown.
+    // spacing, Hz. Negative: unknown.
     double from_zero_hz = -1.0;
-    double from_clock_hz = -1.0;
+    // The spacing is that of a harmonic series already being cancelled.
+    bool image = false;
     // Share of the common waveforms' power that is one steady tone.
     double steady = 0.0;
+    // How fast the detected spacing is moving.
+    double spacing_drift_hz_per_s = 0.0;
     // What stands at the median line after the subtraction, over the noise, dB.
     double left_db = 0.0;
     // Lines that carry the common waveforms.
     std::uint32_t lines = 0;
 
+    [[nodiscard]] bool ordered() const;
     [[nodiscard]] bool harmonic() const;
     [[nodiscard]] bool bare() const;
     [[nodiscard]] bool comb() const;
@@ -281,8 +300,9 @@ public:
     void set_most_frames(std::uint32_t frames) { most_frames_ = frames; }
 
     // Forgets every comb. `center_hz` is where the span's middle is on the
-    // air, or nothing when it is not known; without it no comb is known to be
-    // a harmonic series.
+    // air, on the receiver's own scale before any correction for its crystal,
+    // or nothing when it is not known; without it no comb is known to be a
+    // harmonic series.
     void reset(std::optional<double> center_hz);
 
     // Fresh detections, strongest first. Any on a comb already held, or lately
@@ -313,6 +333,7 @@ private:
     void acquire(Model& model);
     void track(Model& model, const CombGridObservation& observation);
     void judge(Model& model);
+    void decide(Model& model);
     void measure(Model& model, const CombGridObservation& observation);
     void publish(Model& model);
     [[nodiscard]] bool held(const CombEstimate& estimate) const;

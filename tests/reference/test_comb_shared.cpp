@@ -8,6 +8,7 @@
 // engine, is tests/engine/test_engine_comb_bands.cpp.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -89,6 +90,7 @@ struct Scene {
     double shift_hz = 0.0;       // the whole comb off its multiples
     double spacing_hz = kSpacing;
     double repeat_hz = 120.0;    // bursts a second; zero is steady
+    double drift_hz_per_s = 0.0; // of the spacing
     bool random_phases = false;
     float level = 0.02F;         // a line's amplitude in the burst
     double seconds = 6.0;
@@ -125,7 +127,9 @@ void add_comb(Samples& x, const Scene& s) {
                 // A 1.8 ms burst with 0.3 ms edges over a base 14 dB down.
                 gate = 0.2 + 0.8 * std::clamp((0.9e-3 - std::abs(into - 2e-3)) / 0.3e-3, 0.0, 1.0);
             }
-            const double cycles = hz * t + phase;
+            const double cycles =
+                hz * t + phase +
+                0.5 * static_cast<double>(n) * s.drift_hz_per_s * t * t;
             x[i] += dsp::Complex32(std::polar(level * gate, kTwoPi * (cycles - std::floor(cycles))));
         }
     }
@@ -486,10 +490,11 @@ TEST_CASE("the comb stage takes a mains-switched comb down to the noise",
     CHECK(most_added_db(x, got.cleaned, scene, 0.0, 5.9) < 0.3);
 }
 
-TEST_CASE("the comb stage takes bare steady carriers whatever their phases",
+TEST_CASE("the comb stage takes bare carriers whose spacing moves, whatever their phases",
           "[reference][comb]") {
     Scene scene;
     scene.shift_hz = 3'000.0;
+    scene.drift_hz_per_s = 0.5;
     scene.repeat_hz = 0.0;
     scene.random_phases = true;
     scene.level = 0.004F;
@@ -517,11 +522,170 @@ TEST_CASE("the comb stage leaves a regular pulse train that is no supply's harmo
     add_comb(x, scene);
     const Outcome got = run_stage(x, {estimate_of(scene)}, center);
     INFO("order " << got.identity.order << ", from zero " << got.identity.from_zero_hz
-                  << ", from clock " << got.identity.from_clock_hz);
+                  << ", moving " << got.identity.spacing_drift_hz_per_s << " Hz/s");
     CHECK(got.identity.lines >= dsp::kCombMinLines);
     CHECK_FALSE(got.identity.comb());
     CHECK_FALSE(ever_locked(got));
     CHECK(untouched(got, x));
+}
+
+TEST_CASE("the comb stage leaves a broadcast band alone", "[reference][comb]") {
+    // Stations on every channel of a raster, which is exact multiples of it from
+    // 0 Hz. Strengths over 50 dB, phases as they come. Some carriers are bare for
+    // as long as anyone looks, some have programme at or under the noise, some
+    // programme with pauses.
+    double raster = 0.0;
+    double error_hz = 0.0;
+    std::uint64_t seed = 0;
+    for (const double spacing : {10'000.0, 9'000.0}) {
+        // Locked to one time standard, off by millihertz, and by a few hertz.
+        for (const double error : {0.0, 0.01, 3.0}) {
+            for (const std::uint64_t draw : {1U, 2U}) {
+                DYNAMIC_SECTION(spacing << " Hz raster, carriers within " << error
+                                        << " Hz, draw " << draw) {
+                    raster = spacing;
+                    error_hz = error;
+                    seed = draw;
+                }
+            }
+        }
+    }
+    if (raster == 0.0) {
+        return;
+    }
+    Scene scene;
+    scene.center_hz = 1'003'000.0;
+    scene.spacing_hz = raster;
+    Samples x = noise_of(scene);
+    std::mt19937_64 engine(seed);
+    std::uniform_real_distribution<double> any(0.0, 1.0);
+    std::uint32_t n = 0;
+    for (std::int64_t k = first_line(scene); offset_of(scene, k) < 0.5 * kFs; ++k, ++n) {
+        const double hz = offset_of(scene, k) + error_hz * (2.0 * any(engine) - 1.0);
+        const double level = 1e-3 * std::pow(10.0, 2.5 * any(engine));
+        const double phase = any(engine);
+        // Nothing, programme under the noise, programme, programme with pauses.
+        const std::uint32_t kind = n % 4;
+        const double depth = kind == 0 ? 0.0 : (kind == 1 ? 0.02 : 0.4);
+        const Samples drive = noise(x.size() / 40 + 2, seed * 1000 + n, 1.0F);
+        double low = 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double t = static_cast<double>(i) / kFs;
+            low += 0.02 * (static_cast<double>(drive[i / 40].real()) - low);
+            const bool talking = kind != 3 || std::fmod(t + phase, 1.7) < 1.0;
+            const double cycles = hz * t + phase;
+            x[i] += dsp::Complex32(std::polar(level * (1.0 + (talking ? depth * low : 0.0)),
+                                              kTwoPi * (cycles - std::floor(cycles))));
+        }
+    }
+    dsp::CombEstimate found = estimate_of(scene);
+    found.offset_hz -= 0.4;
+    found.spacing_hz -= 0.03;
+    const Outcome got = run_stage(x, {found}, scene.center_hz);
+    INFO("order " << got.identity.order << " over " << got.identity.order_count << ", steady "
+                  << got.identity.steady << ", left " << got.identity.left_db << ", moving "
+                  << got.identity.spacing_drift_hz_per_s << " Hz/s");
+    CHECK_FALSE(got.identity.comb());
+    CHECK_FALSE(ever_locked(got));
+    CHECK(untouched(got, x));
+}
+
+TEST_CASE("a folded copy of a comb is taken with the comb it copies", "[reference][comb]") {
+    // Folded about some clock the lines run the other way from another start, so
+    // they are in order and off the multiples. Alone that is a pulse train.
+    const Scene direct;
+    Scene folded = direct;
+    folded.shift_hz = 5'200.0;
+    folded.level = 0.012F;
+    Samples x = noise_of(direct);
+    add_comb(x, folded);
+    SECTION("alone") {
+        const Outcome got = run_stage(x, {estimate_of(folded)}, direct.center_hz);
+        CHECK_FALSE(ever_locked(got));
+        CHECK(untouched(got, x));
+    }
+    SECTION("found before the comb itself") {
+        add_comb(x, direct);
+        const Outcome got =
+            run_stage(x, {estimate_of(folded), estimate_of(direct)}, direct.center_hz);
+        REQUIRE(got.status.lock == dsp::CombLock::kLocked);
+        const Samples quiet = noise_of(direct);
+        for (const Scene& scene : {direct, folded}) {
+            for (std::int64_t k = first_line(scene) + 2; offset_of(scene, k + 2) < 0.5 * kFs;
+                 k += 4) {
+                const double hz = offset_of(scene, k);
+                INFO("line at " << hz << " Hz");
+                CHECK(db(band_power(got.cleaned, hz, 4.0, 5.9) /
+                         band_power(quiet, hz, 4.0, 5.9)) < 1.0);
+            }
+        }
+    }
+}
+
+TEST_CASE("a comb at a high harmonic still stands on its multiples", "[reference][comb]") {
+    // The 21,533rd line. The spacing has to be right to 7 mHz for the multiple
+    // to be found to 150 Hz.
+    Scene scene;
+    scene.center_hz = 340'000'000.0;
+    scene.level = 0.003F;
+    Samples x = noise_of(scene);
+    add_comb(x, scene);
+    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
+    INFO("from zero " << got.identity.from_zero_hz << " Hz, order " << got.identity.order);
+    CHECK(got.identity.harmonic());
+    CHECK(got.identity.from_zero_hz < 75.0);
+    CHECK(got.status.lock == dsp::CombLock::kLocked);
+}
+
+TEST_CASE("the comb stage is back in step within half a second of losing samples",
+          "[reference][comb]") {
+    // Every line steps by its number times the same angle, far more than the
+    // loop can follow line by line.
+    const std::size_t lost = GENERATE(37U, 1'000U, 61'234U);
+    Scene scene;
+    scene.level = 0.004F;
+    Samples x = noise_of(scene);
+    add_comb(x, scene);
+    Samples quiet = noise_of(scene);
+    const auto cut = static_cast<std::ptrdiff_t>(4.0 * kFs);
+    for (Samples* s : {&x, &quiet}) {
+        s->erase(s->begin() + cut, s->begin() + cut + static_cast<std::ptrdiff_t>(lost));
+    }
+    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
+    INFO(lost << " samples lost");
+    CHECK(got.status.lock == dsp::CombLock::kLocked);
+    for (std::int64_t k = first_line(scene) + 2; offset_of(scene, k + 2) < 0.5 * kFs; k += 5) {
+        const double hz = offset_of(scene, k);
+        INFO("line at " << hz << " Hz");
+        CHECK(db(band_power(got.cleaned, hz, 4.5, 5.7) / band_power(quiet, hz, 4.5, 5.7)) < 1.0);
+        CHECK(db(band_power(got.cleaned, hz, 3.9, 4.5) / band_power(x, hz, 3.9, 4.5)) < 0.3);
+    }
+}
+
+TEST_CASE("a station beside a comb line does not raise the line", "[reference][comb]") {
+    // On 1040 kHz a station 40 dB over the noise stood 2.1 kHz from a line, inside
+    // the line's channel, and a fit that trusted what it read there put comb where
+    // there was none.
+    Scene scene;
+    scene.level = 0.004F;
+    const std::int64_t k = first_line(scene) + 9;
+    const double hz = offset_of(scene, k) + 2'100.0;
+    Samples x = noise_of(scene);
+    add_comb(x, scene);
+    const Samples drive = noise(x.size() / 40 + 2, 21U, 1.0F);
+    double low = 0.0;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        low += 0.02 * (static_cast<double>(drive[i / 40].real()) - low);
+        x[i] += dsp::Complex32(std::polar(
+            0.2 * (1.0 + 0.4 * low), kTwoPi * std::fmod(hz * static_cast<double>(i) / kFs, 1.0)));
+    }
+    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz);
+    REQUIRE(got.status.lock == dsp::CombLock::kLocked);
+    const double line = offset_of(scene, k);
+    CHECK(db(band_power(got.cleaned, line, 3.0, 5.9) / band_power(x, line, 3.0, 5.9)) < 0.3);
+    CHECK(std::abs(db(band_power(got.cleaned, hz, 3.0, 5.9, 600.0) /
+                      band_power(x, hz, 3.0, 5.9, 600.0))) < 0.1);
+    CHECK(got.status.suppression_db > 0.0F);
 }
 
 TEST_CASE("a station on one line of a comb is not the comb", "[reference][comb]") {

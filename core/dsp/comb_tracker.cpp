@@ -1394,7 +1394,9 @@ void CombTracker::observe(const CombObservation& observation)
         if (record.subtract && (planned.amp.real() != 0.0F || planned.amp.imag() != 0.0F)) {
             const Cd amp{planned.amp.real(), planned.amp.imag()};
             const double before = std::norm(P / N);
-            const double after = std::norm(P / N - amp);
+            // The gate pass takes nothing off a line it would not lower.
+            const double after = spur_ ? std::min(std::norm(P / N - amp), before)
+                                       : std::norm(P / N - amp);
             line.before += kStatWeight * (before - line.before);
             line.after += kStatWeight * (after - line.after);
         }

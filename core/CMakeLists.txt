@@ -393,6 +393,7 @@ revenant_add_shaders(revenant_core
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/noise_line.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/noise_spectral.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_project.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_gate.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_subtract.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_channels.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/comb_waveforms.comp"

@@ -139,6 +139,36 @@ Status reference_comb_project(const CombParams& params, ConstComplexSpan raw,
     return {};
 }
 
+Status reference_comb_gate(const CombParams& params, ConstComplexSpan projections,
+                           std::span<CombLine> lines) {
+    if (auto valid = validate(params); !valid) {
+        return valid;
+    }
+    if (lines.size() < params.lines ||
+        projections.size() < static_cast<std::size_t>(params.lines) * params.sub_blocks) {
+        return fail("reference_comb_gate: a buffer is shorter than its parameters");
+    }
+    const ScopedDenormalFlush flush_denormals;
+    for (std::uint32_t l = 0; l < params.lines; ++l) {
+        float re = 0.0F;
+        float im = 0.0F;
+        for (std::uint32_t s = 0; s < params.sub_blocks; ++s) {
+            const Complex32 p = projections[static_cast<std::size_t>(l) * params.sub_blocks + s];
+            re = re + p.real();
+            im = im + p.imag();
+        }
+        const Complex32 a = lines[l].amplitude;
+        const float along = re * a.real() + im * a.imag();
+        const float gained = 2.0F * along;
+        const float power = a.real() * a.real() + a.imag() * a.imag();
+        const float spent = static_cast<float>(params.count) * power;
+        if (!(gained > spent)) {
+            lines[l].amplitude = Complex32{};
+        }
+    }
+    return {};
+}
+
 Status reference_comb_subtract(const CombParams& params, ConstComplexSpan raw,
                                std::span<const CombLine> lines, ConstComplexSpan table,
                                ComplexSpan cleaned, ComplexSpan removed) {

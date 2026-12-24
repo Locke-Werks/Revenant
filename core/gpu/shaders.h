@@ -86,9 +86,10 @@ namespace revenant::gpu::shaders {
 [[nodiscard]] std::span<const std::uint32_t> noise_spectral();
 
 // Steady tone cancellation on the ring, for the spurs: the per-line,
-// per-sub-block projections the host tracker reads, and the in-place
-// subtraction of the synthesised tones. Twins in core/dsp/comb_cancel.h.
+// per-sub-block projections the host tracker reads, the check that a tone is
+// still there, and the in-place subtraction of the synthesised tones. Twins in core/dsp/comb_cancel.h.
 [[nodiscard]] std::span<const std::uint32_t> comb_project();
+[[nodiscard]] std::span<const std::uint32_t> comb_gate();
 [[nodiscard]] std::span<const std::uint32_t> comb_subtract();
 
 // Comb cancellation on the ring: each line's narrow channel, the waveforms the

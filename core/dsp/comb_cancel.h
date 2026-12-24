@@ -294,6 +294,11 @@ static_assert(sizeof(CombParams) == 8 * sizeof(std::uint32_t),
 [[nodiscard]] Status reference_comb_project(const CombParams& params, ConstComplexSpan raw,
                                             std::span<const CombLine> lines,
                                             ConstComplexSpan table, ComplexSpan projections);
+// Zeroes, in place, the amplitude of every line whose subtraction would not
+// lower the power projected on it in this very block: a tone that has stopped
+// or turned since its amplitude was averaged. Runs between the other two.
+[[nodiscard]] Status reference_comb_gate(const CombParams& params, ConstComplexSpan projections,
+                                         std::span<CombLine> lines);
 [[nodiscard]] Status reference_comb_subtract(const CombParams& params, ConstComplexSpan raw,
                                              std::span<const CombLine> lines,
                                              ConstComplexSpan table, ComplexSpan cleaned,

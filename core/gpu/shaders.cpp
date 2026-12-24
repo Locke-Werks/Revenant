@@ -24,6 +24,7 @@
 #include "shaders/noise_line_comp.h"
 #include "shaders/noise_spectral_comp.h"
 #include "shaders/comb_project_comp.h"
+#include "shaders/comb_gate_comp.h"
 #include "shaders/comb_subtract_comp.h"
 #include "shaders/comb_channels_comp.h"
 #include "shaders/comb_waveforms_comp.h"
@@ -117,6 +118,10 @@ std::span<const std::uint32_t> noise_spectral() {
 
 std::span<const std::uint32_t> comb_project() {
     return std::span<const std::uint32_t>(comb_project_comp_spv, std::size(comb_project_comp_spv));
+}
+
+std::span<const std::uint32_t> comb_gate() {
+    return std::span<const std::uint32_t>(comb_gate_comp_spv, std::size(comb_gate_comp_spv));
 }
 
 std::span<const std::uint32_t> comb_subtract() {

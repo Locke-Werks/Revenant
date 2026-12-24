@@ -59,13 +59,27 @@ constexpr std::uint32_t kRefusedDoublings = 4;
 // A detected line this near a held one is that line: inside the channel.
 constexpr double kSameChannelHz = 1'500.0;
 
-// The clock the RTL2832U samples at, about which a comb folds with the tuner
-// bypassed. The one thing here that is a fact about a receiver; on any other
-// it matches nothing.
-constexpr double kConverterClockHz = 28'800'000.0;
+// Two grids this near in spacing are one supply's: a comb and its image about
+// some clock of the receiver's. A model measures its spacing to a few
+// millihertz.
+constexpr double kSameSpacingHz = 0.02;
+
+// How long a grid in order but off the multiples waits for another that is
+// still being judged, whose image it may be.
+constexpr double kWaitSeconds = 4.0;
 
 // Frames in one power spectrum of a line's channel.
 constexpr std::uint32_t kSegment = 128;
+// A block that holds less than this share of what was foretold may have slipped.
+constexpr double kSlipped = 0.6;
+// And below this the time loop coasts.
+constexpr double kSteers = 0.2;
+// Below this many frames in a block a line cannot be told from what is beside it.
+constexpr std::uint32_t kFewestFrames = 16;
+// A line whose power came out above this share of what went in is left alone
+// for so long.
+constexpr double kNoWeaker = 1.01;
+constexpr double kHoldSeconds = 2.0;
 
 [[nodiscard]] double turn(double cycles) { return cycles - std::floor(cycles); }
 [[nodiscard]] double nearest(double cycles) { return cycles - std::round(cycles); }
@@ -79,6 +93,27 @@ constexpr std::uint32_t kSegment = 128;
         sum += term;
     }
     return sum;
+}
+
+// The products the block loops take, written out: the library's multiply minds
+// infinities and costs ten times as much.
+[[nodiscard]] inline Cd times(const Cd& a, const Cd& b) {
+    return {a.real() * b.real() - a.imag() * b.imag(), a.real() * b.imag() + a.imag() * b.real()};
+}
+[[nodiscard]] inline Cd times_conj(const Complex32& a, const Complex32& b) {
+    const double ar = a.real();
+    const double ai = a.imag();
+    const double br = b.real();
+    const double bi = b.imag();
+    return {ar * br + ai * bi, ai * br - ar * bi};
+}
+
+// Multiplies a row by a phasor that turns by `step` a frame.
+void turn(std::span<Complex32> row, Cd phasor, const Cd& step) {
+    for (Complex32& v : row) {
+        v = Complex32(times(Cd(v), phasor));
+        phasor = times(phasor, step);
+    }
 }
 
 // In place, natural order in and out, forward. The size is a power of two.
@@ -222,8 +257,14 @@ void CombFactorModel::accumulate(std::span<const Complex32> x, std::uint32_t fra
     for (float& v : cov_im_) {
         v *= keep;
     }
-    const float scale = take / static_cast<float>(frames);
-    for (std::uint32_t j = 0; j < frames; ++j) {
+    // The channels are sampled at over twice their width, so every second frame
+    // says nearly all there is. With many lines, whose cost here is the square
+    // of their number, fewer do: a memory of a second still holds thousands.
+    const std::uint32_t every =
+        std::min(std::max<std::uint32_t>(2U, static_cast<std::uint32_t>((n + 95U) / 96U)),
+                 std::max(frames / 16U, 1U));
+    const float scale = take / static_cast<float>((frames + every - 1U) / every);
+    for (std::uint32_t j = 0; j < frames; j += every) {
         for (std::size_t i = 0; i < n; ++i) {
             re[i] = x[i * frames + j].real();
             im[i] = x[i * frames + j].imag();
@@ -464,6 +505,51 @@ CombWeights CombFactorModel::weights() const {
     return out;
 }
 
+std::optional<double> CombFactorModel::slipped(std::span<const Complex32> x,
+                                               std::uint32_t frames) const {
+    // Lines i + m and i move against each other by m times the slip, so the sum
+    // over i of what is seen against what the model has, taken as a sequence in
+    // m, turns at it.
+    const std::size_t n = lines_;
+    constexpr std::size_t kPoints = 4096;
+    const std::uint32_t every = std::max(frames / 64U, 1U);
+    std::vector<Cd> turning(kPoints);
+    double most = 0.0;
+    double whole = 0.0;  // what the comb the model has would come to
+    const double looks = (frames + every - 1U) / every;
+    for (std::size_t m = 1; m < std::min<std::size_t>(n, kPoints / 4); ++m) {
+        Cd sum{};
+        for (std::size_t i = 0; i + m < n; ++i) {
+            const Complex32* a = &x[(i + m) * frames];
+            const Complex32* b = &x[i * frames];
+            Cd seen{};
+            for (std::uint32_t j = 0; j < frames; j += every) {
+                seen += times_conj(a[j], b[j]);
+            }
+            Cd held{};
+            for (std::uint32_t r = 0; r < waveforms_; ++r) {
+                held += times(loads_[(i + m) * waveforms_ + r],
+                              std::conj(loads_[i * waveforms_ + r]));
+            }
+            sum += times(seen, std::conj(held)) / (own_[i] * own_[i + m]);
+            whole += looks * std::norm(held) / (own_[i] * own_[i + m]);
+        }
+        turning[m] = sum;
+        most += std::abs(sum);
+    }
+    const double still =
+        std::accumulate(turning.begin(), turning.end(), 0.0,
+                        [](double to, const Cd& v) { return to + v.real(); });
+    fft(turning);
+    const auto top = std::ranges::max_element(
+        turning, [](const Cd& a, const Cd& b) { return a.real() < b.real(); });
+    // A comb that has stopped leaves noise, which also peaks somewhere.
+    if (top->real() < 0.6 * most || top->real() < 1.5 * still || top->real() < 0.4 * whole) {
+        return std::nullopt;
+    }
+    return nearest(static_cast<double>(top - turning.begin()) / static_cast<double>(kPoints));
+}
+
 void CombFactorModel::predict(const CombWeights& weights, std::span<const Complex32> x,
                               std::uint32_t frames, std::span<Complex32> y) {
     const std::size_t n = weights.lines;
@@ -500,25 +586,36 @@ namespace {
 
 // Second differences of the comb's phase have a mean resultant of 0.92 to 1.00
 // on every band recorded, 0.07 to 0.20 on the other grid at 590 and 600 MHz,
-// and one in the square root of their number by chance.
+// and by chance R over n of them with odds exp(-n R^2). Stations' carriers on a
+// channel raster are such a draw, and hold it for as long as they are on the
+// air, so the odds have to be long: e^-12, one band in 160,000.
 constexpr double kOrdered = 0.8;
-constexpr std::uint32_t kOrderedLines = kCombMinLines;
+constexpr double kOrderEvidence = 12.0;
 // Two lines count towards that when this coherent.
 constexpr double kCoherent = 0.1;
-// How far the comb's middle may stand from its place: the mains ladder's
-// strongest rung is not always the carrier.
-constexpr double kAnchorHz = 250.0;
+// How far the comb's middle may stand from its place. The recorded ones are
+// within 25 Hz. The rest is room for what the tuner does not say: an R820T's
+// synthesiser lands within one step of what was asked, 110 Hz at 340 MHz.
+constexpr double kAnchorHz = 150.0;
 constexpr double kSteady = 0.9;
 constexpr double kCleanDb = 1.0;
+// How fast the spacing of bare tones must be moving. Transmitters' carriers
+// do not move in proportion to their place in a list, and a receiver whose
+// crystal warms at 2 ppm a second moves a 15 kHz spacing by 0.03 Hz/s.
+constexpr double kMovingHzPerS = 0.1;
 
 }  // namespace
 
 bool CombIdentity::harmonic() const {
-    const bool anchored = (from_zero_hz >= 0.0 && from_zero_hz <= kAnchorHz) ||
-                          (from_clock_hz >= 0.0 && from_clock_hz <= kAnchorHz);
-    return order >= kOrdered && order_count >= kOrderedLines && anchored;
+    return ordered() && ((from_zero_hz >= 0.0 && from_zero_hz <= kAnchorHz) || image);
 }
-bool CombIdentity::bare() const { return steady >= kSteady && left_db <= kCleanDb; }
+bool CombIdentity::ordered() const {
+    return order >= kOrdered && order * order * order_count >= kOrderEvidence;
+}
+bool CombIdentity::bare() const {
+    return steady >= kSteady && left_db <= kCleanDb &&
+           std::abs(spacing_drift_hz_per_s) >= kMovingHzPerS;
+}
 bool CombIdentity::comb() const { return lines >= kCombMinLines && (harmonic() || bare()); }
 
 // ---------------------------------------------------------------------------
@@ -573,8 +670,18 @@ struct CombCanceller::Model {
     std::uint64_t expected_frame = 0;
 
     bool fitted = false;
+    bool judged = false;
     bool accepted = false;
+    CombIdentity identity;
     CombFactorModel factors;
+    // Each line against its prediction, on blocks the fit had not seen: the
+    // running sums, within reach of the line, of <channel, prediction> and of
+    // the prediction's power, and the channel's mean power a bin.
+    std::vector<double> agreed;
+    std::vector<double> foretold;
+    std::vector<double> per_bin;
+    // Seconds a line is left alone for, having come out no weaker.
+    std::vector<double> held;
     double seconds = 0.0;
     double at = 0.0;
     double lead = 0.0;
@@ -1046,9 +1153,128 @@ void CombCanceller::acquire(Model& model) {
     model.rate = beat / frame_rate;
     model.bend = drift / (frame_rate * frame_rate);
     model.kept.assign(2UL * n, {});
+    model.agreed.assign(n, 0.0);
+    model.foretold.assign(n, 0.0);
+    model.per_bin.assign(n, 0.0);
+    model.held.assign(n, 0.0);
     model.slow.size(n);
     model.quick.size(n);
 }
+
+namespace {
+
+// Power within reach of a line and the noise beside it, per bin, from Hann
+// spectra of up to kSegment frames.
+struct Spectrum {
+    std::vector<double> window;
+    double frame_rate = 0.0;
+    double reach_hz = 0.0;
+    std::uint32_t size = 0;
+    std::vector<Cd> turns;             // e^{-2 pi i k / size}
+    std::vector<std::uint32_t> order;  // bit reversal
+
+    Spectrum(double rate, std::size_t frames)
+        : frame_rate(rate),
+          size(static_cast<std::uint32_t>(
+              std::bit_floor(std::min<std::size_t>(frames, kSegment)))) {
+        window.resize(size);
+        for (std::uint32_t i = 0; i < size; ++i) {
+            window[i] = 0.5 - 0.5 * std::cos(kTwoPi * (i + 0.5) / size);
+        }
+        turns.resize(size / 2);
+        for (std::uint32_t k = 0; k < size / 2; ++k) {
+            turns[k] = std::polar(1.0, -kTwoPi * k / size);
+        }
+        order.resize(size);
+        for (std::uint32_t i = 1; i < size; ++i) {
+            order[i] = (order[i / 2] / 2) | ((i & 1U) != 0 ? size / 2 : 0U);
+        }
+        reach_hz = std::min(1'500.0, 0.16 * rate);
+    }
+
+    // The windowed spectrum of `size` frames. Thousands of these are taken a
+    // second, so the twiddles are kept.
+    void transform(const Complex32* x, std::vector<Cd>& out) const {
+        out.resize(size);
+        for (std::uint32_t i = 0; i < size; ++i) {
+            out[order[i]] = Cd(x[i]) * window[i];
+        }
+        for (std::uint32_t half = 1; half < size; half *= 2) {
+            const std::uint32_t skip = size / (2 * half);
+            for (std::uint32_t at = 0; at < size; at += 2 * half) {
+                for (std::uint32_t k = 0; k < half; ++k) {
+                    const Cd w = turns[static_cast<std::size_t>(k) * skip];
+                    const Cd odd = out[at + half + k];
+                    const Cd t{odd.real() * w.real() - odd.imag() * w.imag(),
+                               odd.real() * w.imag() + odd.imag() * w.real()};
+                    out[at + half + k] = out[at + k] - t;
+                    out[at + k] += t;
+                }
+            }
+        }
+    }
+
+    // Sum over the bins in reach, and the mean of a bin beside.
+    [[nodiscard]] std::pair<double, double> read(std::span<const Complex32> x) const {
+        double in = 0.0;
+        double beside = 0.0;
+        std::uint32_t in_bins = 0;
+        std::uint32_t beside_bins = 0;
+        std::vector<Cd> work(size);
+        const std::size_t segments = x.size() / size;
+        for (std::size_t s = 0; s < segments; ++s) {
+            transform(&x[s * size], work);
+            for (std::uint32_t p = 0; p < size; ++p) {
+                const auto at = static_cast<std::int32_t>(p < size / 2 ? p : p - size);
+                const double hz = std::abs(at * frame_rate / size);
+                if (hz <= reach_hz) {
+                    in += std::norm(work[p]);
+                    ++in_bins;
+                } else if (hz >= 1.1 * reach_hz && hz <= 0.22 * frame_rate) {
+                    beside += std::norm(work[p]);
+                    ++beside_bins;
+                }
+            }
+        }
+        if (in_bins == 0 || beside_bins == 0) {
+            return {0.0, 0.0};
+        }
+        const auto per = static_cast<double>(segments);
+        return {in / per, beside / beside_bins * (in_bins / per)};
+    }
+
+    struct Agreement {
+        double together = 0.0;  // Re of the sum of a * conj(b)
+        double foretold = 0.0;  // the sum of |b|^2
+        double per_bin = 0.0;   // the mean of |a|^2
+    };
+    // Row a against its prediction b, over the bins in reach only, so what
+    // stands beside a line says nothing about the line.
+    [[nodiscard]] Agreement compare(const Complex32* a, const Complex32* b,
+                                    std::size_t frames) const {
+        Agreement out;
+        std::uint32_t bins = 0;
+        std::vector<Cd> one(size);
+        std::vector<Cd> two(size);
+        for (std::size_t s = 0; s + size <= frames; s += size) {
+            transform(a + s, one);
+            transform(b + s, two);
+            for (std::uint32_t p = 0; p < size; ++p) {
+                const auto at = static_cast<double>(p < size / 2 ? p : size - p);
+                if (at * frame_rate / size <= reach_hz) {
+                    out.together += one[p].real() * two[p].real() + one[p].imag() * two[p].imag();
+                    out.foretold += std::norm(two[p]);
+                    out.per_bin += std::norm(one[p]);
+                    ++bins;
+                }
+            }
+        }
+        out.per_bin /= std::max(bins, 1U);
+        return out;
+    }
+};
+
+}  // namespace
 
 void CombCanceller::track(Model& model, const CombGridObservation& observation) {
     Grid& grid = *model.grid;
@@ -1075,40 +1301,69 @@ void CombCanceller::track(Model& model, const CombGridObservation& observation) 
         return model.lead + model.rate * t + 0.5 * model.bend * t * t;
     };
     const auto start = static_cast<double>(plan.first_frame);
-    const double off0 = expect(start) - plan.lead;
-    const double off1 = expect(start + frames) - plan.lead - plan.lead_per_frame * frames;
-    std::vector<Complex32> x(observation.channels);
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const double k = grid.k_lo + static_cast<std::int32_t>(i);
-        Cd phasor = std::polar(1.0, -kTwoPi * nearest(k * nearest(off0)));
-        const Cd step = std::polar(1.0, -kTwoPi * k * (off1 - off0) / frames);
-        Complex32* row = &x[static_cast<std::size_t>(i) * frames];
-        for (std::uint32_t j = 0; j < frames; ++j) {
-            row[j] = Complex32(Cd(row[j]) * phasor);
-            phasor *= step;
+    const auto in_time = [&] {
+        const double off0 = expect(start) - plan.lead;
+        const double off1 = expect(start + frames) - plan.lead - plan.lead_per_frame * frames;
+        std::vector<Complex32> out(observation.channels);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const double k = grid.k_lo + static_cast<std::int32_t>(i);
+            const Cd phasor = std::polar(1.0, -kTwoPi * nearest(k * nearest(off0)));
+            const Cd step = std::polar(1.0, -kTwoPi * k * (off1 - off0) / frames);
+            turn(std::span(out).subspan(static_cast<std::size_t>(i) * frames, frames), phasor, step);
         }
-    }
-
+        return out;
+    };
+    std::vector<Complex32> x = in_time();
     std::vector<Complex32> y(x.size());
     CombFactorModel::predict(model.factors.weights(), x, frames, y);
 
     // Each line against its prediction: the comb's spacing is off by what
     // turns with the line's number.
+    const Spectrum spectrum(frame_rate, frames);
+    const double keep = std::exp(-seconds / kMemorySeconds);
     std::vector<double> angle(n);
     std::vector<double> weight(n);
     Cd advance{};
+    std::vector<Spectrum::Agreement> seen(n);
+    const auto look = [&] {
+        double together = 0.0;
+        double foretold = 0.0;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::size_t row = static_cast<std::size_t>(i) * frames;
+            seen[i] = spectrum.compare(&x[row], &y[row], frames);
+            together += seen[i].together / model.factors.own_power(i);
+            foretold += seen[i].foretold / model.factors.own_power(i);
+        }
+        return foretold > 0.0 ? together / foretold : 1.0;
+    };
+    // Samples lost on the way in put every line out by its number times one
+    // step. The loop below follows a drift and would take seconds over that,
+    // teaching the model nonsense meanwhile.
+    double agreement = look();
+    if (agreement < kSlipped) {
+        if (const auto slip = model.factors.slipped(x, frames); slip.has_value()) {
+            model.lead += *slip;
+            x = in_time();
+            CombFactorModel::predict(model.factors.weights(), x, frames, y);
+            agreement = look();
+        }
+    }
     for (std::uint32_t i = 0; i < n; ++i) {
         const Complex32* a = &x[static_cast<std::size_t>(i) * frames];
         const Complex32* b = &y[static_cast<std::size_t>(i) * frames];
         Cd against{};
         Cd turned{};
         for (std::uint32_t j = 0; j < frames; ++j) {
-            against += Cd(a[j]) * std::conj(Cd(b[j]));
+            against += times_conj(a[j], b[j]);
             if (j > 0) {
-                turned += Cd(b[j]) * std::conj(Cd(b[j - 1]));
+                turned += times_conj(b[j], b[j - 1]);
             }
         }
         const double own = model.factors.own_power(i);
+        model.agreed[i] = keep * model.agreed[i] + seen[i].together;
+        model.foretold[i] = keep * model.foretold[i] + seen[i].foretold;
+        model.per_bin[i] += (1.0 - keep) * (seen[i].per_bin - model.per_bin[i]);
+        model.held[i] = std::max(0.0, model.held[i] - seconds);
         angle[i] = std::arg(against);
         weight[i] = std::abs(against) / std::sqrt(own);
         advance += turned / own;
@@ -1130,7 +1385,10 @@ void CombCanceller::track(Model& model, const CombGridObservation& observation) 
         ska += w * k * angle[i];
     }
     const double spread = sw * skk - sk * sk;
-    const double error = spread > 0.0 ? (sw * ska - sk * sa) / spread / kTwoPi : 0.0;
+    // With next to nothing of the comb in the block there is nothing to steer by.
+    const double error = spread > 0.0 && agreement > kSteers
+                             ? (sw * ska - sk * sa) / spread / kTwoPi
+                             : 0.0;
 
     const double now = start + 0.5 * frames;
     const double was = expect(now);
@@ -1145,10 +1403,8 @@ void CombCanceller::track(Model& model, const CombGridObservation& observation) 
     const double fixed = model.lead - was;
     for (std::uint32_t i = 0; i < n; ++i) {
         const double k = grid.k_lo + static_cast<std::int32_t>(i);
-        const Complex32 by(std::polar(1.0, -kTwoPi * k * fixed));
-        for (std::uint32_t j = 0; j < frames; ++j) {
-            x[static_cast<std::size_t>(i) * frames + j] *= by;
-        }
+        turn(std::span(x).subspan(static_cast<std::size_t>(i) * frames, frames),
+             std::polar(1.0, -kTwoPi * k * fixed), Cd{1.0, 0.0});
     }
     model.seconds += seconds;
     model.factors.update(x, frames,
@@ -1167,6 +1423,10 @@ void CombCanceller::track(Model& model, const CombGridObservation& observation) 
         model.since_nudge = 0.0;
     }
 
+    if (model.judged && !model.accepted) {
+        decide(model);
+        return;
+    }
     if (!model.accepted) {
         for (std::uint32_t i = 0; i < n; ++i) {
             const std::size_t row = static_cast<std::size_t>(i) * frames;
@@ -1183,57 +1443,6 @@ void CombCanceller::track(Model& model, const CombGridObservation& observation) 
     }
     publish(model);
 }
-
-namespace {
-
-// Power within reach of a line and the noise beside it, per bin, from Hann
-// spectra of kSegment frames.
-struct Spectrum {
-    std::vector<double> window;
-    double frame_rate = 0.0;
-    double reach_hz = 0.0;
-
-    explicit Spectrum(double rate) : window(kSegment), frame_rate(rate) {
-        for (std::uint32_t i = 0; i < kSegment; ++i) {
-            window[i] = 0.5 - 0.5 * std::cos(kTwoPi * (i + 0.5) / kSegment);
-        }
-        reach_hz = std::min(1'500.0, 0.16 * rate);
-    }
-
-    // Sum over the bins in reach, and the mean of a bin beside.
-    [[nodiscard]] std::pair<double, double> read(std::span<const Complex32> x) const {
-        double in = 0.0;
-        double beside = 0.0;
-        std::uint32_t in_bins = 0;
-        std::uint32_t beside_bins = 0;
-        std::vector<Cd> work(kSegment);
-        const std::size_t segments = x.size() / kSegment;
-        for (std::size_t s = 0; s < segments; ++s) {
-            for (std::uint32_t i = 0; i < kSegment; ++i) {
-                work[i] = Cd(x[s * kSegment + i]) * window[i];
-            }
-            fft(work);
-            for (std::uint32_t p = 0; p < kSegment; ++p) {
-                const auto at = static_cast<std::int32_t>(p < kSegment / 2 ? p : p - kSegment);
-                const double hz = std::abs(at * frame_rate / kSegment);
-                if (hz <= reach_hz) {
-                    in += std::norm(work[p]);
-                    ++in_bins;
-                } else if (hz >= 1.1 * reach_hz && hz <= 0.22 * frame_rate) {
-                    beside += std::norm(work[p]);
-                    ++beside_bins;
-                }
-            }
-        }
-        if (in_bins == 0 || beside_bins == 0) {
-            return {0.0, 0.0};
-        }
-        const auto per = static_cast<double>(segments);
-        return {in / per, beside / beside_bins * (in_bins / per)};
-    }
-};
-
-}  // namespace
 
 void CombCanceller::judge(Model& model) {
     Grid& grid = *model.grid;
@@ -1265,7 +1474,7 @@ void CombCanceller::judge(Model& model) {
                 ++count;
             }
         }
-        if (count >= kOrderedLines && std::abs(sum) / count > id.order) {
+        if (count >= kCombMinLines && std::abs(sum) / count > id.order) {
             id.order = std::abs(sum) / count;
             id.order_count = count;
         }
@@ -1276,7 +1485,7 @@ void CombCanceller::judge(Model& model) {
     std::vector<double> total(points);
     std::vector<Cd> work(points);
     std::vector<double> left;
-    const Spectrum spectrum(frame_rate);
+    const Spectrum spectrum(frame_rate, kSegment);
     for (std::uint32_t i = 0; i < n; ++i) {
         if (!carries[i]) {
             continue;
@@ -1316,12 +1525,45 @@ void CombCanceller::judge(Model& model) {
         const double spacing = grid.spacing_hz + model.rate * frame_rate;
         const double hz = *center + grid.offset_hz + model.middle_hz;
         id.from_zero_hz = std::abs(std::remainder(hz, spacing));
-        id.from_clock_hz = std::abs(std::remainder(kConverterClockHz - hz, spacing));
     }
+    id.spacing_drift_hz_per_s =
+        grid.detected_every * model.bend * frame_rate * frame_rate;
 
-    model.accepted = id.comb();
     model.kept.clear();
     model.kept.shrink_to_fit();
+    model.identity = id;
+    model.judged = true;
+    decide(model);
+}
+
+// A receiver that lets a comb in twice shows its image with the same spacing,
+// in order, and off the multiples by whatever clock it was folded about. The
+// comb itself says which that is; nothing here needs to know the clock.
+void CombCanceller::decide(Model& model) {
+    Grid& grid = *model.grid;
+    CombIdentity& id = model.identity;
+    const auto spacing_of = [this](const Model& m) {
+        return m.grid->spacing_hz +
+               m.rate * static_cast<double>(rate_) / static_cast<double>(m.grid->hop);
+    };
+    bool others_open = false;
+    for (const auto& other : models_) {
+        if (other.get() == &model) {
+            continue;
+        }
+        others_open = others_open || !other->judged;
+        if (other->accepted && other->identity.harmonic()) {
+            for (const double ratio : {0.5, 1.0, 2.0}) {
+                id.image = id.image ||
+                           std::abs(spacing_of(model) - ratio * spacing_of(*other)) <
+                               kSameSpacingHz;
+            }
+        }
+    }
+    if (!id.comb() && id.ordered() && others_open && model.seconds < kWaitSeconds) {
+        return;
+    }
+    model.accepted = id.comb();
     {
         const std::scoped_lock held(lock_);
         last_identity_ = id;
@@ -1340,12 +1582,12 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
     const Grid& grid = *model.grid;
     const std::uint32_t n = grid.lines;
     const std::uint32_t frames = observation.plan.frames;
-    if (observation.powers.size() < n || frames < kSegment) {
+    if (observation.powers.size() < n || frames < kFewestFrames) {
         return;
     }
     const CombWeights& weights = *observation.plan.weights;
     const double frame_rate = static_cast<double>(rate_) / static_cast<double>(grid.hop);
-    const Spectrum spectrum(frame_rate);
+    const Spectrum spectrum(frame_rate, frames);
     std::vector<Complex32> y(observation.channels.size());
     CombFactorModel::predict(weights, observation.channels, frames, y);
 
@@ -1356,8 +1598,11 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
         for (std::uint32_t i = 0; i < n; ++i) {
             const Complex32 by = weights.values[static_cast<std::size_t>(r) * n + i];
             for (std::uint32_t j = 0; j < frames; ++j) {
+                const Complex32 v =
+                    observation.channels[static_cast<std::size_t>(i) * frames + j];
                 shared[static_cast<std::size_t>(r) * frames + j] +=
-                    by * observation.channels[static_cast<std::size_t>(i) * frames + j];
+                    Complex32(by.real() * v.real() - by.imag() * v.imag(),
+                              by.real() * v.imag() + by.imag() * v.real());
             }
         }
     }
@@ -1365,8 +1610,8 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
     for (std::uint32_t a = 0; a < w; ++a) {
         for (std::uint32_t b = 0; b < w; ++b) {
             for (std::uint32_t j = 0; j < frames; ++j) {
-                gram[a * w + b] += Cd(shared[static_cast<std::size_t>(a) * frames + j]) *
-                                   std::conj(Cd(shared[static_cast<std::size_t>(b) * frames + j]));
+                gram[a * w + b] += times_conj(shared[static_cast<std::size_t>(a) * frames + j],
+                                              shared[static_cast<std::size_t>(b) * frames + j]);
             }
         }
         gram[a * w + a] *= 1.0 + 1e-9;
@@ -1389,8 +1634,7 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
         std::array<Cd, kCombWaveforms> on{};
         for (std::uint32_t r = 0; r < w; ++r) {
             for (std::uint32_t j = 0; j < frames; ++j) {
-                on[r] += Cd(left[j]) *
-                         std::conj(Cd(shared[static_cast<std::size_t>(r) * frames + j]));
+                on[r] += times_conj(left[j], shared[static_cast<std::size_t>(r) * frames + j]);
             }
         }
         double like = 0.0;
@@ -1407,6 +1651,11 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
                                         power > 0.0 ? 1.0 - like / power : 1.0};
         model.slow.take(i, slowly, now);
         model.quick.take(i, quickly, now);
+        // The last word is the output's: a line that came out no weaker is let
+        // be, whatever the model says of it.
+        if (model.quick.after[i] > kNoWeaker * model.quick.before[i]) {
+            model.held[i] = kHoldSeconds;
+        }
     }
     if (model.quick.standing() < 0.25 * model.slow.standing()) {
         model.slow = model.quick;
@@ -1423,6 +1672,13 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
         // What is left and does not go with the comb is a signal on the line,
         // there before and rightly there after.
         if (stands > noise && model.slow.foreign[i] > 0.7) {
+            continue;
+        }
+        // Nor can a line be read whose noise is some station's beside it.
+        const std::uint32_t lo = i < 8 ? 0U : i - 8U;
+        const std::uint32_t hi = std::min(n, i + 9U);
+        if (noise > 2.0 * median_of({model.slow.noise.begin() + lo,
+                                     model.slow.noise.begin() + hi})) {
             continue;
         }
         before_sum += stood;
@@ -1443,13 +1699,33 @@ void CombCanceller::measure(Model& model, const CombGridObservation& observation
     // The noise is known to a twentieth, and so is what stands on it.
     told.left = std::max(left_sum, 0.0) + 0.05 * noise_sum;
     told.noise = noise_sum;
-    told.measured = model.measured_seconds > 0.5 && down > 0;
+    told.measured = model.measured_seconds > 0.5 && down > 0 && before_sum > 0.0;
     told.finished = lost;
 }
 
 void CombCanceller::publish(Model& model) {
-    auto weights = std::make_shared<const CombWeights>(model.factors.weights());
     Grid& grid = *model.grid;
+    CombWeights scaled = model.factors.weights();
+    for (std::uint32_t i = 0; i < grid.lines; ++i) {
+        // How much of its prediction a line was seen to hold, less twice what
+        // that is uncertain by. A line under a strong station has loads that
+        // are mostly the station's chance likeness to the waveforms, and would
+        // be given a comb it does not have.
+        double trust = 0.0;
+        if (model.foretold[i] > 0.0 && model.held[i] <= 0.0) {
+            // Neighbouring bins of a Hann spectrum are not independent.
+            const double error = std::sqrt(0.75 * model.per_bin[i] / model.foretold[i]);
+            trust = std::clamp(model.agreed[i] / model.foretold[i] - 2.0 * error, 0.0, 1.0);
+        }
+        trust = trust < 0.2 ? 0.0 : trust;
+        const std::size_t w = scaled.waveforms;
+        const std::size_t n = grid.lines;
+        for (std::size_t r = 0; r < w; ++r) {
+            scaled.values[w * n + i * w + r] *= static_cast<float>(trust);
+        }
+        scaled.values[2 * w * n + i] *= static_cast<float>(trust);
+    }
+    auto weights = std::make_shared<const CombWeights>(std::move(scaled));
     const double frame_rate = static_cast<double>(rate_) / static_cast<double>(grid.hop);
 
     // Between the detected lines there may be none.

@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <complex>
@@ -26,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -977,6 +979,87 @@ TEST_CASE("comb tracker: a single-line spur tracker removes the tone and spares 
     CHECK(suppression_db >= 30.0);
     // What the subtraction did to the CW is at least 30 dB under the CW.
     CHECK(cw_change_db >= 30.0);
+}
+
+// The fault that put 36 dB on a comb's lines was sideband slots whose ripple ran
+// to zero, so several slots held one tone and each took it off. A spur has one
+// slot and no sidebands whatever its detection claims, and the gate drops it in
+// any block it would not lower, so a spur's line never comes out stronger.
+TEST_CASE("comb tracker: a spur that stops, turns or doubles never comes out stronger",
+          "[comb][tracker][spur]")
+{
+    std::mt19937_64 rng(0x6A7EULL);
+    std::normal_distribution<double> gauss(0.0, std::sqrt(0.5));
+    constexpr double kSpurHz = 41'234.5;
+    constexpr double rate = static_cast<double>(kRate);
+    const double level = std::sqrt(10'000.0 / kBlock);
+
+    CombEstimate spur;
+    spur.offset_hz = kSpurHz + 4.0;
+    spur.k_lo = 0;
+    spur.k_hi = 0;
+    spur.lines_found = 1;
+    spur.spur = true;
+    spur.ripple_hz = 0.001;
+    spur.sideband_orders = 4;
+    CombTracker tracker(kRate, 1);
+    tracker.detected(spur);
+    REQUIRE(tracker.lines() == 1);
+
+    const std::vector<dsp::Complex32> table = dsp::comb_table();
+    std::vector<dsp::Complex32> raw(kBlock);
+    std::vector<dsp::Complex32> cleaned(kBlock);
+    std::vector<dsp::Complex32> removed(kBlock);
+    int cancelled = 0;
+    double worst = -100.0;
+    for (int blk = 0; blk < 400; ++blk) {
+        const dsp::SampleIndex start = static_cast<dsp::SampleIndex>(blk) * kBlock;
+        // Steady to block 150, then every ten blocks something else.
+        Cd amp{level, 0.0};
+        if (blk >= 150) {
+            const std::array<Cd, 5> does{Cd{0.0, 0.0}, Cd{level, 0.0}, Cd{-level, 0.0},
+                                         Cd{2.0 * level, 0.0}, Cd{0.0, 0.3 * level}};
+            amp = does[static_cast<std::size_t>((blk - 150) / 10) % does.size()];
+        }
+        for (std::uint32_t n = 0; n < kBlock; ++n) {
+            const double cycles = kSpurHz * static_cast<double>(start + n) / rate;
+            const Cd v = amp * std::polar(1.0, kTwoPi * (cycles - std::floor(cycles))) +
+                         Cd{gauss(rng), gauss(rng)};
+            raw[n] = dsp::Complex32{static_cast<float>(v.real()), static_cast<float>(v.imag())};
+        }
+        CombBlockPlan plan = tracker.plan(start, kBlock);
+        if (plan.lines.empty()) {
+            break;  // let go
+        }
+        REQUIRE(plan.lines.size() == 1);
+        dsp::CombParams params;
+        params.ring_mask = kBlock - 1;
+        params.count = kBlock;
+        params.lines = 1;
+        params.sub_blocks = plan.sub_blocks;
+        params.removed_mask = kBlock - 1;
+        std::vector<dsp::Complex32> proj(plan.sub_blocks);
+        REQUIRE(dsp::reference_comb_project(params, raw, plan.lines, table, proj));
+        tracker.observe(CombObservation{start, kBlock, plan.sub_blocks,
+                                        std::span<const dsp::Complex32>(proj)});
+        if (!plan.subtract) {
+            continue;
+        }
+        REQUIRE(dsp::reference_comb_gate(params, proj, plan.lines));
+        REQUIRE(dsp::reference_comb_subtract(params, raw, plan.lines, table, cleaned, removed));
+        const auto on_line = [&](const std::vector<dsp::Complex32>& x) {
+            std::vector<dsp::Complex32> one(plan.sub_blocks);
+            REQUIRE(dsp::reference_comb_project(params, x, plan.lines, table, one));
+            return std::norm(std::accumulate(one.begin(), one.end(), dsp::Complex32{}));
+        };
+        const double change =
+            10.0 * std::log10((on_line(cleaned) + 1e-9) / (on_line(raw) + 1e-9));
+        worst = std::max(worst, change);
+        cancelled += change < -10.0 ? 1 : 0;
+    }
+    INFO("worst block " << worst << " dB, " << cancelled << " blocks well down");
+    CHECK(worst < 0.01);
+    CHECK(cancelled > 50);
 }
 
 // A spur is held in the bank beside a comb, in one slot, and let go when a

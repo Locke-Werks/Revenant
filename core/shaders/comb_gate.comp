@@ -1,0 +1,77 @@
+// Tone cancellation, gate pass: drops any tone whose subtraction would not
+// lower the power on its own line in this block.
+//
+// core/dsp/comb_cancel.h states the contract. The tracker's amplitude is an
+// average over blocks past, and the tone may have stopped or turned since. The
+// project pass has just measured this block, so for each line l, with
+// P the sum of its projections over the block and a its amplitude,
+//
+//     |P - N a|^2 < |P|^2    exactly when    2 Re(P conj(a)) > N |a|^2
+//
+// and the amplitude is written as zero unless that holds. A NaN fails the
+// comparison and removes nothing.
+//
+// One invocation per line, between the project and subtract passes, writing
+// only its own line. The twin is reference_comb_gate, bit-identical.
+
+#version 450
+
+layout(local_size_x_id = 0) in;
+
+// dsp::CombLine.
+struct Line {
+    uint phase0;
+    uint step;
+    uint pad0;
+    uint pad1;
+    vec2 amplitude;
+};
+
+layout(std430, binding = 0) readonly buffer Projections {
+    vec2 values[];
+} projections;
+
+layout(std430, binding = 1) readonly buffer Lines {
+    Line values[];
+} lines;
+
+// The engine binds the lines here too: each invocation touches only its own.
+layout(std430, binding = 2) writeonly buffer Gated {
+    Line values[];
+} gated;
+
+// dsp::CombParams.
+layout(push_constant) uniform Params {
+    uint ring_mask;
+    uint first;
+    uint count;
+    uint lines;
+    uint sub_blocks;
+    uint removed_mask;
+    uint pad0;
+    uint pad1;
+} params;
+
+void main() {
+    const uint l = gl_GlobalInvocationID.x;
+    if (l >= params.lines) {
+        return;
+    }
+    precise float re = 0.0;
+    precise float im = 0.0;
+    for (uint s = 0u; s < params.sub_blocks; ++s) {
+        const vec2 p = projections.values[l * params.sub_blocks + s];
+        re = re + p.x;
+        im = im + p.y;
+    }
+    Line line = lines.values[l];
+    const vec2 a = line.amplitude;
+    precise float along = re * a.x + im * a.y;
+    precise float gained = 2.0 * along;
+    precise float power = a.x * a.x + a.y * a.y;
+    precise float spent = float(params.count) * power;
+    if (!(gained > spent)) {
+        line.amplitude = vec2(0.0);
+    }
+    gated.values[l] = line;
+}

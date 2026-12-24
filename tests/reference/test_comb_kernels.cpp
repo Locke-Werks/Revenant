@@ -8,11 +8,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <span>
@@ -205,6 +208,47 @@ TEST_CASE("the comb subtract kernel matches its twin bit for bit through a wrap"
                 INFO("removed\n" << d.report);
                 CHECK(d.identical);
             }
+        }
+    }
+}
+
+TEST_CASE("the comb gate kernel matches its twin bit for bit", "[gpu][reference][comb]") {
+    REVENANT_NEEDS_GPU();
+    INFO("running on " << test::shared_context_description());
+    constexpr std::uint64_t kSeed = 0x47415445ULL;
+    for (const std::uint32_t sub_blocks : {1U, 16U}) {
+        const dsp::CombParams params = wrapping_params(dsp::kCombMaxLines, sub_blocks);
+        const auto lines = make_comb(params.lines, kSeed);
+        // About half agree with their amplitudes: the noise is of their size.
+        auto projections =
+            noise(static_cast<std::size_t>(params.lines) * sub_blocks, kSeed + 1U,
+                  static_cast<float>(params.count) * std::abs(lines[0].amplitude));
+        projections[0] = dsp::Complex32{std::numeric_limits<float>::quiet_NaN(), 0.0F};
+        std::vector<dsp::CombLine> expect = lines;
+        REQUIRE(dsp::reference_comb_gate(params, projections, expect).has_value());
+        const auto dropped = std::ranges::count_if(
+            expect, [](const dsp::CombLine& l) { return l.amplitude == dsp::Complex32{}; });
+        CHECK(dropped > 0);
+        CHECK(dropped < static_cast<std::ptrdiff_t>(params.lines));
+        CHECK(expect[0].amplitude == dsp::Complex32{});
+        for (const std::uint32_t local : {1U, 64U, 256U}) {
+            if (local > test::shared_context().info().max_workgroup_size_x) {
+                continue;
+            }
+            INFO("sub_blocks " << sub_blocks << ", local_size_x " << local);
+            std::vector<dsp::CombLine> got(lines.size());
+            gpu::KernelInvocation invocation;
+            invocation.spirv = gpu::shaders::comb_gate();
+            invocation.inputs = {const_bytes_of(projections), const_bytes_of(lines)};
+            invocation.outputs = {bytes_of(got)};
+            invocation.push_constants =
+                std::as_bytes(std::span<const dsp::CombParams>(&params, 1));
+            invocation.invocations = params.lines;
+            invocation.local_size_x = local;
+            const auto ran = gpu::run_kernel(test::shared_context(), invocation);
+            INFO(test::message_of(ran));
+            REQUIRE(ran.has_value());
+            CHECK(std::memcmp(got.data(), expect.data(), got.size() * sizeof(dsp::CombLine)) == 0);
         }
     }
 }
