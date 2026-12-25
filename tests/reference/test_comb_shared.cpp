@@ -249,19 +249,37 @@ double band_power(const Samples& x, double hz, double from, double to, double ha
     const auto reach = static_cast<int>(half_hz / bin);
     const auto middle = static_cast<int>(std::lround(hz / bin));
     const auto end = std::min(x.size(), static_cast<std::size_t>(to * kFs));
+    // Written out in real numbers: the debug library's complex ones cost ten times
+    // as much, and this is most of what some cases below do.
+    static const std::vector<double> window = [] {
+        std::vector<double> w(kPoints);
+        for (std::size_t i = 0; i < kPoints; ++i) {
+            w[i] = 0.5 - 0.5 * std::cos(kTwoPi * (static_cast<double>(i) + 0.5) / kPoints);
+        }
+        return w;
+    }();
     double power = 0.0;
     std::size_t frames = 0;
     for (auto at = static_cast<std::size_t>(from * kFs); at + kPoints <= end; at += kPoints) {
+        const auto* const in = reinterpret_cast<const float*>(x.data() + at);
+        const double* const w = window.data();
         for (int b = middle - reach; b <= middle + reach; ++b) {
-            const std::complex<double> step = std::polar(1.0, -kTwoPi * b / kPoints);
-            std::complex<double> turn{1.0, 0.0};
-            std::complex<double> sum{};
+            const double step_re = std::cos(kTwoPi * b / kPoints);
+            const double step_im = -std::sin(kTwoPi * b / kPoints);
+            double turn_re = 1.0;
+            double turn_im = 0.0;
+            double sum_re = 0.0;
+            double sum_im = 0.0;
             for (std::size_t i = 0; i < kPoints; ++i) {
-                const double w = 0.5 - 0.5 * std::cos(kTwoPi * (static_cast<double>(i) + 0.5) / kPoints);
-                sum += std::complex<double>(x[at + i]) * w * turn;
-                turn *= step;
+                const double re = w[i] * in[2 * i];
+                const double im = w[i] * in[2 * i + 1];
+                sum_re += re * turn_re - im * turn_im;
+                sum_im += re * turn_im + im * turn_re;
+                const double next = turn_re * step_re - turn_im * step_im;
+                turn_im = turn_re * step_im + turn_im * step_re;
+                turn_re = next;
             }
-            power += std::norm(sum);
+            power += sum_re * sum_re + sum_im * sum_im;
         }
         ++frames;
     }
@@ -534,30 +552,15 @@ TEST_CASE("the comb stage leaves a regular pulse train that is no supply's harmo
     CHECK(untouched(got, x));
 }
 
-TEST_CASE("the comb stage leaves a broadcast band alone", "[reference][comb]") {
+void check_broadcast_band(double raster) {
     // Stations on every channel of a raster, which is exact multiples of it from
     // 0 Hz. Strengths over 50 dB, phases as they come. Some carriers are bare for
     // as long as anyone looks, some have programme at or under the noise, some
     // programme with pauses.
-    double raster = 0.0;
-    double error_hz = 0.0;
-    std::uint64_t seed = 0;
-    for (const double spacing : {10'000.0, 9'000.0}) {
-        // Locked to one time standard, off by millihertz, and by a few hertz.
-        for (const double error : {0.0, 0.01, 3.0}) {
-            for (const std::uint64_t draw : {1U, 2U}) {
-                DYNAMIC_SECTION(spacing << " Hz raster, carriers within " << error
-                                        << " Hz, draw " << draw) {
-                    raster = spacing;
-                    error_hz = error;
-                    seed = draw;
-                }
-            }
-        }
-    }
-    if (raster == 0.0) {
-        return;
-    }
+    // Locked to one time standard, off by millihertz, and by a few hertz.
+    const double error_hz = GENERATE(0.0, 0.01, 3.0);
+    const auto seed = static_cast<std::uint64_t>(GENERATE(1, 2));
+    INFO("carriers within " << error_hz << " Hz, draw " << seed);
     Scene scene;
     scene.center_hz = 1'003'000.0;
     scene.spacing_hz = raster;
@@ -593,6 +596,14 @@ TEST_CASE("the comb stage leaves a broadcast band alone", "[reference][comb]") {
     CHECK_FALSE(got.identity.comb());
     CHECK_FALSE(ever_locked(got));
     CHECK(untouched(got, x));
+}
+
+TEST_CASE("the comb stage leaves a 10 kHz broadcast band alone", "[reference][comb]") {
+    check_broadcast_band(10'000.0);
+}
+
+TEST_CASE("the comb stage leaves a 9 kHz broadcast band alone", "[reference][comb]") {
+    check_broadcast_band(9'000.0);
 }
 
 TEST_CASE("a folded copy of a comb is taken with the comb it copies", "[reference][comb]") {
@@ -777,26 +788,19 @@ TEST_CASE("a station on one line of a comb is not the comb", "[reference][comb]"
     }
 }
 
-TEST_CASE("an AM station within a hertz of a comb line keeps its carrier and its sidebands",
-          "[reference][comb]") {
+struct StationCase {
+    float level;
+    std::size_t behind;  // blocks the stage's answers are late
+};
+const std::vector<StationCase> kPromptStations{{0.02F, 1}, {0.06F, 1}, {0.3F, 1}};
+const std::vector<StationCase> kLateStations{{0.02F, 5}, {0.02F, 20}};
+
+void check_station_kept(double off_hz, const std::vector<StationCase>& cases) {
     // Within a hertz the carrier turns so slowly that over the model's memory it
     // looks like the steady part of the comb, which every line has. The station
     // is measured by its own waveform, so what is taken of the comb line under
     // it does not count.
-    struct Case {
-        double off_hz;
-        float level;
-        std::size_t behind;  // blocks the stage's answers are late
-    };
-    std::vector<Case> cases;
-    for (const double off_hz : {0.0, 0.2, 0.8}) {
-        for (const float level : {0.02F, 0.06F, 0.3F}) {
-            cases.push_back({off_hz, level, 1});
-        }
-        cases.push_back({off_hz, 0.02F, 5});
-        cases.push_back({off_hz, 0.02F, 20});
-    }
-    for (const auto& [off_hz, level, behind] : cases) {
+    for (const auto& [level, behind] : cases) {
         Scene scene;
         scene.seconds = 8.0;
         scene.level = 0.01F;
@@ -848,54 +852,110 @@ TEST_CASE("an AM station within a hertz of a comb line keeps its carrier and its
     }
 }
 
-TEST_CASE("no line comes out stronger while the stream changes under the comb stage",
+TEST_CASE("an AM station on a comb line keeps its carrier and its sidebands",
           "[reference][comb]") {
-    // Measurements a block late, 0.2 s late, and 0.8 s late: three of the engine's
-    // default blocks at 240 kS/s, the oldest a busy device can make them there.
-    const std::size_t behind = GENERATE(std::size_t{1}, std::size_t{5}, std::size_t{20});
-    Scene scene;
-    scene.seconds = behind == 20 ? 8.0 : 6.0;
-    Samples x = noise_of(scene);
-    add_comb(x, scene);
-    const auto at = static_cast<std::size_t>((scene.seconds - 2.5) * kFs);
-    INFO("answers " << behind << " blocks late");
-    SECTION("the gain drops by 20 dB") {
+    check_station_kept(0.0, kPromptStations);
+}
+
+TEST_CASE("an AM station on a comb line is kept when the measurements are late",
+          "[reference][comb]") {
+    check_station_kept(0.0, kLateStations);
+}
+
+TEST_CASE("an AM station a fifth of a hertz off a comb line keeps its carrier and its sidebands",
+          "[reference][comb]") {
+    check_station_kept(0.2, kPromptStations);
+}
+
+TEST_CASE("an AM station a fifth of a hertz off a comb line is kept when the measurements are late",
+          "[reference][comb]") {
+    check_station_kept(0.2, kLateStations);
+}
+
+TEST_CASE("an AM station most of a hertz off a comb line keeps its carrier and its sidebands",
+          "[reference][comb]") {
+    check_station_kept(0.8, kPromptStations);
+}
+
+TEST_CASE("an AM station most of a hertz off a comb line is kept when the measurements are late",
+          "[reference][comb]") {
+    check_station_kept(0.8, kLateStations);
+}
+
+// Runs a scene that `change` alters from sample `at` on and checks that no line
+// comes out stronger, with the measurements a block late, 0.2 s late and 0.8 s
+// late: three of the engine's default blocks at 240 kS/s, the oldest a busy device
+// can make them there. One test case to a change, so that each stays far inside the
+// time limit in a build without optimisation.
+void check_never_stronger(
+    const std::function<void(Samples& x, const Scene& scene, std::size_t at)>& change) {
+    for (const std::size_t behind : {std::size_t{1}, std::size_t{5}, std::size_t{20}}) {
+        Scene scene;
+        scene.seconds = behind == 20 ? 8.0 : 6.0;
+        Samples x = noise_of(scene);
+        add_comb(x, scene);
+        change(x, scene, static_cast<std::size_t>((scene.seconds - 2.5) * kFs));
+        INFO("answers " << behind << " blocks late");
+        const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz, {}, behind);
+        CHECK(ever_locked(got));
+        const double seconds = static_cast<double>(got.cleaned.size()) / kFs;
+        CHECK(most_added_db(x, got.cleaned, scene, 0.0, seconds) < 0.3);
+    }
+}
+
+TEST_CASE("no line comes out stronger when the gain drops under the comb stage",
+          "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene&, std::size_t at) {
         for (std::size_t i = at; i < x.size(); ++i) {
             x[i] *= 0.1F;
         }
-    }
-    SECTION("the gain rises by 20 dB") {
+    });
+}
+
+TEST_CASE("no line comes out stronger when the gain rises under the comb stage",
+          "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene&, std::size_t at) {
         for (std::size_t i = at; i < x.size(); ++i) {
             x[i] *= 10.0F;
         }
-    }
-    SECTION("samples are lost and nobody says so") {
+    });
+}
+
+TEST_CASE("no line comes out stronger when samples are lost and nobody says so",
+          "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene&, std::size_t at) {
         x.erase(x.begin() + static_cast<std::ptrdiff_t>(at),
                 x.begin() + static_cast<std::ptrdiff_t>(at + 12'345));
-    }
-    SECTION("the comb stops") {
+    });
+}
+
+TEST_CASE("no line comes out stronger when the comb stops", "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene& scene, std::size_t at) {
         const Samples quiet = noise_of(scene);
         std::copy(quiet.begin() + static_cast<std::ptrdiff_t>(at), quiet.end(),
                   x.begin() + static_cast<std::ptrdiff_t>(at));
-    }
-    SECTION("the comb moves by a third of its spacing") {
+    });
+}
+
+TEST_CASE("no line comes out stronger when the comb moves by a third of its spacing",
+          "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene& scene, std::size_t at) {
         Scene moved = scene;
         moved.shift_hz = scene.spacing_hz / 3.0;
         Samples other = noise_of(scene);
         add_comb(other, moved);
         std::copy(other.begin() + static_cast<std::ptrdiff_t>(at), other.end(),
                   x.begin() + static_cast<std::ptrdiff_t>(at));
-    }
-    SECTION("the comb drifts") {
+    });
+}
+
+TEST_CASE("no line comes out stronger while the comb drifts", "[reference][comb]") {
+    check_never_stronger([](Samples& x, const Scene& scene, std::size_t) {
         Scene drifting = scene;
         drifting.drift_hz_per_s = 0.05;
         x = noise_of(scene);
         add_comb(x, drifting);
-    }
-    const Outcome got = run_stage(x, {estimate_of(scene)}, scene.center_hz, {}, behind);
-    CHECK(ever_locked(got));
-    const double seconds = static_cast<double>(got.cleaned.size()) / kFs;
-    CHECK(most_added_db(x, got.cleaned, scene, 0.0, seconds) < 0.3);
+    });
 }
 
 TEST_CASE("a comb that stops is let go, and a retune forgets it at once", "[reference][comb]") {

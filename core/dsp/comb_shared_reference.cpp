@@ -56,6 +56,17 @@ Status validate(const CombGridParams& p) {
     return {};
 }
 
+namespace {
+
+// The real and imaginary parts in turn, as std::complex lays them out. The inner
+// loops below read them so: a build without inlining spends its time in the
+// accessors otherwise.
+const float* parts(ConstComplexSpan values) {
+    return reinterpret_cast<const float*>(values.data());
+}
+
+}  // namespace
+
 Status reference_comb_channels(const CombGridParams& params, ConstComplexSpan ring,
                                std::span<const CombTone> tones, ConstComplexSpan table,
                                ConstRealSpan analysis, ComplexSpan channels) {
@@ -69,7 +80,11 @@ Status reference_comb_channels(const CombGridParams& params, ConstComplexSpan ri
         return fail("reference_comb_channels: a buffer is shorter than its parameters");
     }
     const ScopedDenormalFlush flush_denormals;
+    const float* const samples = parts(ring);
+    const float* const turns = parts(table);
+    const float* const taps = analysis.data();
     for (std::uint32_t n = 0; n < params.lines; ++n) {
+        const std::uint32_t step = tones[n].step;
         for (std::uint32_t j = 0; j < params.frames; ++j) {
             const std::uint32_t begin = j << params.hop_log2;
             const std::uint32_t phase0 = tones[n].phase0 + begin * tones[n].step;
@@ -80,11 +95,17 @@ Status reference_comb_channels(const CombGridParams& params, ConstComplexSpan ri
                 float chunk_re = 0.0F;
                 float chunk_im = 0.0F;
                 for (std::uint32_t m = c; m < end; ++m) {
-                    const Complex32 x = ring[(params.first + begin + m) & params.ring_mask];
-                    const Complex32 t = table[(phase0 + m * tones[n].step) >> kTableShift];
-                    const float h = analysis[m];
-                    const float re = x.real() * t.real() + x.imag() * t.imag();
-                    const float im = x.imag() * t.real() - x.real() * t.imag();
+                    const std::size_t at =
+                        2 * static_cast<std::size_t>((params.first + begin + m) & params.ring_mask);
+                    const std::size_t turn =
+                        2 * static_cast<std::size_t>((phase0 + m * step) >> kTableShift);
+                    const float x_re = samples[at];
+                    const float x_im = samples[at + 1];
+                    const float t_re = turns[turn];
+                    const float t_im = turns[turn + 1];
+                    const float h = taps[m];
+                    const float re = x_re * t_re + x_im * t_im;
+                    const float im = x_im * t_re - x_re * t_im;
                     const float scaled_re = h * re;
                     const float scaled_im = h * im;
                     chunk_re = chunk_re + scaled_re;
@@ -199,6 +220,10 @@ Status reference_comb_resynth(const CombGridParams& params, ConstComplexSpan rin
         return fail("reference_comb_resynth: a buffer is shorter than its parameters");
     }
     const ScopedDenormalFlush flush_denormals;
+    const float* const held = parts(predicted);
+    const float* const turns = parts(table);
+    const float* const taps = synthesis.data();
+    const CombTone* const tone = tones.data();
     for (std::uint32_t i = 0; i < (params.frames << params.hop_log2); ++i) {
         const std::uint32_t j = i >> params.hop_log2;
         const std::uint32_t o = i - (j << params.hop_log2);
@@ -210,17 +235,20 @@ Status reference_comb_resynth(const CombGridParams& params, ConstComplexSpan rin
             float e_re = 0.0F;
             float e_im = 0.0F;
             for (std::uint32_t q = 0; q < reach; ++q) {
-                const float g = synthesis[(q << params.hop_log2) + o];
-                const Complex32 y =
-                    predicted[row + ((params.frame_first + j - q) & params.frame_mask)];
-                const float a = g * y.real();
-                const float b = g * y.imag();
+                const float g = taps[(q << params.hop_log2) + o];
+                const std::size_t at =
+                    2 * (row + ((params.frame_first + j - q) & params.frame_mask));
+                const float a = g * held[at];
+                const float b = g * held[at + 1];
                 e_re = e_re + a;
                 e_im = e_im + b;
             }
-            const Complex32 t = table[(tones[n].phase0 + i * tones[n].step) >> kTableShift];
-            const float re = e_re * t.real() - e_im * t.imag();
-            const float im = e_re * t.imag() + e_im * t.real();
+            const std::size_t turn =
+                2 * static_cast<std::size_t>((tone[n].phase0 + i * tone[n].step) >> kTableShift);
+            const float t_re = turns[turn];
+            const float t_im = turns[turn + 1];
+            const float re = e_re * t_re - e_im * t_im;
+            const float im = e_re * t_im + e_im * t_re;
             sum_re = sum_re + re;
             sum_im = sum_im + im;
         }
