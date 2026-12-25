@@ -226,3 +226,15 @@ file(WRITE "${capture_hook}"
     "endforeach()\n"
 )
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${capture_hook}")
+
+# One case runs every band of the measured comb and takes about 267 s on the CI
+# runner, too close to the 300 s the rest of the binary gets.
+set(comb_bands_hook "${CMAKE_CURRENT_BINARY_DIR}/revenant_engine_tests_comb_bands_timeout.cmake")
+file(WRITE "${comb_bands_hook}"
+    "foreach(name IN LISTS revenant_engine_tests_TESTS)\n"
+    "  if(name STREQUAL \"the comb measured on the air is gone from the display once locked\")\n"
+    "    set_tests_properties(\"\${name}\" PROPERTIES TIMEOUT 600)\n"
+    "  endif()\n"
+    "endforeach()\n"
+)
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${comb_bands_hook}")
