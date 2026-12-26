@@ -280,8 +280,9 @@ class Rig {
 public:
     // `own_engine` leaves the engine to the gateway, which starts it from beside
     // itself with nothing open.
-    explicit Rig(std::vector<std::string> options = {}, bool own_engine = false)
-        : options_(std::move(options))
+    explicit Rig(std::vector<std::string> options = {}, bool own_engine = false,
+                 std::string_view scene = kScene)
+        : options_(std::move(options)), scene_(scene)
     {
         std::filesystem::path program = REVENANT_GATEWAY_EXE;
         if (own_engine) {
@@ -324,7 +325,7 @@ public:
         while (true) {
             engine = std::make_unique<Child>(
                 REVENANT_ENGINE_EXE,
-                std::vector<std::string>{std::string(kScene), "--gpu", "-1", "--block-samples",
+                std::vector<std::string>{scene_, "--gpu", "-1", "--block-samples",
                                          "16384", "--pace", "1", "--quiet", "--port",
                                          std::to_string(engine_port), "--token-file",
                                          (dir_.path / "token").string()},
@@ -413,6 +414,7 @@ public:
 private:
     TempDir dir_;
     std::vector<std::string> options_;
+    std::string scene_;
     std::string pipe_ = R"(\\.\pipe\Revenant-gateway-test-)" + unique_name();
     Digest fingerprint_{};
     int engines_ = 0;
@@ -604,6 +606,69 @@ TEST_CASE("a client pairs, tunes, sees and hears", "[session]")
               .has_value());
     CHECK(phone->call("addVrx", R"({"hz":1,"mode":"am"})").code == "no_source");
 
+    CHECK(phone->faults().empty());
+}
+
+namespace {
+
+// A stereo station, 1000 Hz left and 1700 Hz right, and a mono one with 1000 Hz,
+// at fixed frequencies in a span that can be moved.
+constexpr std::string_view kStations =
+    "synthetic:wideband?rate=1200000&center=98000000&stations=wfm@98200000,am@97700000"
+    "&retune_loss_ms=330";
+
+[[nodiscard]] Pcm hear(const Phone& phone, std::size_t from, std::size_t packets = 75)
+{
+    REQUIRE(phone->wait_frames(FrameType::Sound, from + packets, kSoon));
+    const auto pcm = decode_opus(phone->sound_packets(from));
+    REQUIRE(pcm.has_value());
+    CHECK(pcm->lost == 0);
+    return *pcm;
+}
+
+}  // namespace
+
+TEST_CASE("a client that asks for stereo hears a station's left and right", "[session][stereo]")
+{
+    Rig rig({}, false, kStations);
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const Reply added = phone->call("addVrx", R"({"hz":98200000,"mode":"wfm"})");
+    INFO(added.code << " " << added.message);
+    REQUIRE(added.ok);
+    const std::string which =
+        R"("vrx":)" + std::to_string(added.result.get("vrx").integer().value_or(0));
+    const Reply on = phone->call("audio", "{\"on\":true,\"stereo\":true," + which + "}");
+    REQUIRE(on.ok);
+    CHECK(on.result.get("stereo").boolean());
+
+    const auto apart = [&](std::size_t from) {
+        const Pcm pcm = hear(phone, from);
+        REQUIRE(pcm.channels == 2);
+        const auto left = pcm.channel(0);
+        const auto right = pcm.channel(1);
+        INFO("left " << amplitude_at(left, 1000.0) << " and " << amplitude_at(left, 1700.0)
+                     << ", right " << amplitude_at(right, 1000.0) << " and "
+                     << amplitude_at(right, 1700.0));
+        CHECK(amplitude_at(left, 1000.0) > 0.05);
+        CHECK(amplitude_at(right, 1700.0) > 0.05);
+        CHECK(amplitude_at(left, 1700.0) < 0.1 * amplitude_at(right, 1700.0));
+        CHECK(amplitude_at(right, 1000.0) < 0.1 * amplitude_at(left, 1000.0));
+    };
+    apart(50);
+
+    // The radio's centre is moved and the station with it in the span, as on a
+    // radio that can do it.
+    CHECK(phone->wait_event("source")->json.get("canRetune").boolean());
+    const Reply moved = phone->call("setCenter", R"({"hz":98300000})");
+    INFO(moved.code << " " << moved.message);
+    REQUIRE(moved.ok);
+    apart(phone->frame_count(FrameType::Sound) + 75);
+    CHECK(phone->events("vrxRemoved").empty());
+
+    // A receiver outside the new span is gone.
+    REQUIRE(phone->call("setCenter", R"({"hz":105000000})").ok);
+    CHECK(phone->wait_event("vrxRemoved", {}, kSoon).has_value());
     CHECK(phone->faults().empty());
 }
 

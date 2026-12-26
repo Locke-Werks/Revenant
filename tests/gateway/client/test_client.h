@@ -313,5 +313,9 @@ struct Tone {
 // Of one channel. The frequency comes from the last 1.4 s at 48 kHz, or all of a
 // shorter piece, and is good to a small part of a hertz for a steady tone.
 [[nodiscard]] Tone measure_tone(std::span<const float> samples, double rate_hz = 48000.0);
+// The amplitude of one frequency among whatever else there is, which is how far
+// one channel is kept out of the other.
+[[nodiscard]] double amplitude_at(std::span<const float> samples, double hz,
+                                  double rate_hz = 48000.0);
 
 }  // namespace revenant::gateway::test

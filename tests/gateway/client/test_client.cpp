@@ -1425,6 +1425,22 @@ Expected<Pcm> decode_opus(std::span<const Timed<SoundPacket>> packets)
     return out;
 }
 
+double amplitude_at(std::span<const float> samples, double hz, double rate_hz)
+{
+    // Windowed, so a strong tone elsewhere does not leak into the answer.
+    std::complex<double> sum = 0.0;
+    double weight = 0.0;
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const double window =
+            0.5 * (1.0 - std::cos(2.0 * std::numbers::pi * (static_cast<double>(i) + 0.5) /
+                                  static_cast<double>(samples.size())));
+        sum += samples[i] * window *
+               std::polar(1.0, -2.0 * std::numbers::pi * hz * static_cast<double>(i) / rate_hz);
+        weight += window;
+    }
+    return weight > 0.0 ? 2.0 * std::abs(sum) / weight : 0.0;
+}
+
 Tone measure_tone(std::span<const float> samples, double rate_hz)
 {
     Tone out;

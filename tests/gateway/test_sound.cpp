@@ -28,17 +28,33 @@ struct Source {
     double hz = 1000.0;
     float amplitude = 0.25F;
     std::uint64_t index = 0;
+    // A broadcast station instead: its multiplex, `hz` on the left and
+    // `right_hz` on the right, or `hz` on both without a pilot.
+    bool station = false;
+    double right_hz = 1700.0;
+    bool pilot = true;
 
     void feed(std::int64_t now_ns)
     {
         rpc::AudioChunk chunk;
-        chunk.sample_rate = 48'000;
+        chunk.sample_rate = station ? kMultiplexAudioRate : kSoundRate;
         chunk.sample_index = index;
         chunk.squelch_open = true;
-        for (int i = 0; i < 1200; ++i) {
-            chunk.samples.push_back(
-                amplitude * static_cast<float>(std::sin(2.0 * std::numbers::pi * hz *
-                                                        static_cast<double>(index++) / 48'000.0)));
+        const auto rate = static_cast<double>(chunk.sample_rate);
+        const auto sine = [&](double at) {
+            return std::sin(2.0 * std::numbers::pi * at * static_cast<double>(index) / rate);
+        };
+        for (std::uint32_t i = 0; i < chunk.sample_rate / 40; ++i, ++index) {
+            double value = sine(hz);
+            if (station && pilot) {
+                const double right = sine(right_hz);
+                value = (value + right) / 2.0 + (value - right) / 2.0 * sine(38'000.0);
+            }
+            value *= amplitude;
+            if (station && pilot) {
+                value += 0.09 * sine(19'000.0);
+            }
+            chunk.samples.push_back(static_cast<float>(value));
         }
         ring->write(chunk, now_ns);
     }
@@ -139,6 +155,49 @@ TEST_CASE("a placed receiver is on its side", "[sound]")
     const auto pcm = listen(mix, {&source});
     CHECK(pcm.channels == 2);
     CHECK(test::measure_tone(pcm.channel(1)).rms > 1.2 * test::measure_tone(pcm.channel(0)).rms);
+}
+
+TEST_CASE("a stereo station keeps its left and right, and mono is in the middle", "[sound]")
+{
+    const SoundMix::Strip wfm{.mix = {}, .mode = rpc::Demod::Wfm, .hz = 0};
+    SECTION("the station")
+    {
+        SoundMix mix(2);
+        Source station{.ring = mix.add(1), .station = true};
+        mix.set_strips({{1, wfm}}, 1, 0.0, kLow, kHigh);
+        const auto pcm = listen(mix, {&station});
+        const auto left = pcm.channel(0);
+        const auto right = pcm.channel(1);
+        CHECK(test::measure_tone(left).hz == Approx(1000.0).margin(3.0));
+        CHECK(test::measure_tone(right).hz == Approx(1700.0).margin(3.0));
+        CHECK(test::amplitude_at(left, 1000.0) > 0.18);
+        CHECK(test::amplitude_at(right, 1700.0) > 0.14);
+        // 26 dB apart, which leaves room for what Opus adds at 64 kbit/s.
+        CHECK(test::amplitude_at(left, 1700.0) < 0.05 * test::amplitude_at(right, 1700.0));
+        CHECK(test::amplitude_at(right, 1000.0) < 0.05 * test::amplitude_at(left, 1000.0));
+    }
+    SECTION("the station without its pilot")
+    {
+        SoundMix mix(2);
+        Source station{.ring = mix.add(1), .station = true, .pilot = false};
+        mix.set_strips({{1, wfm}}, 1, 0.0, kLow, kHigh);
+        const auto pcm = listen(mix, {&station});
+        CHECK(test::amplitude_at(pcm.channel(0), 1000.0) ==
+              Approx(test::amplitude_at(pcm.channel(1), 1000.0)).epsilon(0.02));
+    }
+    SECTION("a mono receiver beside it")
+    {
+        SoundMix mix(2);
+        Source station{.ring = mix.add(1), .station = true};
+        Source voice{.ring = mix.add(2), .hz = 600.0};
+        mix.set_strips({{1, wfm}, {2, strip()}}, 1, 0.0, kLow, kHigh);
+        const auto pcm = listen(mix, {&station, &voice});
+        const double left = test::amplitude_at(pcm.channel(0), 600.0);
+        CHECK(left == Approx(0.25).epsilon(0.1));
+        CHECK(test::amplitude_at(pcm.channel(1), 600.0) == Approx(left).epsilon(0.03));
+        CHECK(test::amplitude_at(pcm.channel(0), 1700.0) <
+              0.05 * test::amplitude_at(pcm.channel(1), 1700.0));
+    }
 }
 
 TEST_CASE("the voice gain is for digital voice", "[sound]")
