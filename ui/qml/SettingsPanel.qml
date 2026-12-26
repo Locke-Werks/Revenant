@@ -14,6 +14,10 @@
 //
 // BAND PLAN is the bar over the span and which administrations' rows it and
 // the band menu list, both live through BandPlanSettings.
+//
+// PHONES AND TABLETS is PhonesPanel.qml, which is also a window of its own
+// under --pair. It needs no engine, and is last because its height is whatever
+// it has to show.
 
 import QtQuick
 import QtQuick.Controls
@@ -22,6 +26,9 @@ import Revenant
 
 ColumnLayout {
     id: panel
+
+    // Where the phones section starts, for the top bar to scroll to.
+    readonly property alias phonesTop: phonesTitle.y
 
     spacing: 10
 
@@ -969,4 +976,15 @@ ColumnLayout {
 
     RestartRow {}
 
+    Rule {}
+
+    SectionTitle {
+        id: phonesTitle
+        text: "phones and tablets"
+    }
+
+    PhonesPanel {
+        Layout.fillWidth: true
+        Layout.maximumWidth: 640
+    }
 }

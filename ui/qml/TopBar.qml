@@ -36,8 +36,14 @@ Rectangle {
     readonly property bool captureOffered: captureButton.visible
 
     // Opens one of the bar's panels by name, or closes it if it is open, the
-    // way its button does. The keys reach the panels through this.
+    // way its button does. The keys reach the panels through this. "phones" is
+    // the settings with that section brought to the top.
     function togglePanel(name) {
+        if (name === "phones") {
+            settingsPanel.toPhones = true
+            settingsPanel.open()
+            return
+        }
         const panel = name === "radio" ? radioPanel
                     : name === "memories" ? memoriesPanel
                     : name === "settings" ? settingsPanel
@@ -316,14 +322,44 @@ Rectangle {
                     parent: settingsButton
                     modal: true
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                    onOpened: settingsView.sync()
+
+                    property bool toPhones: false
+                    onOpened: {
+                        settingsView.sync()
+                        settingsFlick.onPhones = toPhones
+                        settingsFlick.keepPhones()
+                        toPhones = false
+                    }
 
                     // Scrolled, because the sections together are taller than
                     // an 800-pixel window and the last of them, the capture,
                     // would otherwise sit off the bottom where nothing reaches.
                     Flickable {
                         id: settingsFlick
-                        SmoothWheel { flick: settingsFlick }
+                        SmoothWheel {
+                            flick: settingsFlick
+                            onScrolled: settingsFlick.onPhones = false
+                        }
+
+                        // The phones section held at the top until somebody
+                        // scrolls. It is the last one and grows as the gateway
+                        // answers and a code is shown, which otherwise happens
+                        // below the edge.
+                        property bool onPhones: false
+                        readonly property bool codeShown: phones.pairing === "showing"
+                        function keepPhones() {
+                            if (onPhones)
+                                contentY = Math.max(0, Math.min(settingsView.phonesTop,
+                                                                contentHeight - height))
+                        }
+                        onCodeShownChanged: {
+                            if (codeShown)
+                                onPhones = true
+                            keepPhones()
+                        }
+                        onContentHeightChanged: keepPhones()
+                        onHeightChanged: keepPhones()
+                        onMovementStarted: onPhones = false
 
                         Layout.preferredWidth: settingsView.implicitWidth + 14
                         Layout.preferredHeight: Math.min(

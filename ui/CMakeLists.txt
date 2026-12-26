@@ -258,6 +258,12 @@ qt_add_executable(revenant_ui
     models/open_source_link.cpp
     models/front_end_link.cpp
     models/pace_link.cpp
+    # Phones and tablets: pairing with revenant-gateway over its local pipe.
+    models/phones_link.cpp
+    models/phones_link.h
+    models/phones_state.h
+    models/phones_windows.cpp
+    models/phones_windows.h
     models/radio_memory.h
     models/front_end.h
     models/radio_memory_link.cpp
@@ -303,6 +309,9 @@ qt_add_executable(revenant_ui
     render/history_shift.h
     render/passband_item.cpp
     render/passband_item.h
+    render/qr_code.h
+    render/qr_item.cpp
+    render/qr_item.h
     render/passband_marks.h
     render/passband_waterfall_item.cpp
     render/passband_waterfall_item.h
@@ -367,6 +376,8 @@ qt_add_qml_module(revenant_ui
         qml/RecordingStrip.qml
         qml/DetectionControls.qml
         qml/SettingsPanel.qml
+        qml/PhonesPanel.qml
+        qml/PairWindow.qml
         qml/ContrastCurve.qml
         qml/PivotStrip.qml
         qml/SpanView.qml
@@ -716,6 +727,13 @@ endif()
 # engine: the Job object and the process are models/engine_launcher.cpp and
 # are verified by running a staged payload, not here.
 #
+# It covers the Phones and tablets page's half of the gateway's pipe: lines out
+# of bytes, replies and events into what the page shows, which notice comes
+# first, and the wording (models/phones_state.h). And the QR code
+# (render/qr_code.h), against the numbers ISO/IEC 18004 prints and read back by
+# a decoder of the test's own. The pipe itself, the processes and the registry
+# are models/phones_windows.cpp and are not covered here.
+#
 # It covers NOTHING with a window or a sound card in it. AudioPlayer opens a
 # QAudioSink against WASAPI, and a test binary on a build agent has no output
 # device, so the device picker, the format refusal and the unplug path are
@@ -822,6 +840,8 @@ if(REVENANT_UI_TESTS)
             tests/test_receiver_palette.cpp
             tests/test_receiver_placement.cpp
             tests/test_pane_layout.cpp
+            tests/test_phones_state.cpp
+            tests/test_qr_code.cpp
             tests/test_radio_memory.cpp
             tests/test_receiver_rack.cpp
             tests/test_receiver_scroll.cpp

@@ -19,6 +19,16 @@
 //               [--on-top] [--memories FILE] [--panel NAME]
 //               [--preview-import FILE] [--open-recording PATH[:CENTER] ...]
 //               [--fake-transcripts]
+//   revenant-ui --pair
+//
+// --pair opens one small window with the settings' Phones and tablets page in
+// it and nothing else: qml/PairWindow.qml. It connects to no engine, starts
+// none, opens no radio and writes no settings, so it runs beside an ordinary
+// window or without one. With --smoke-seconds and --grab-main it is
+// photographed as the main window is, and --show-code, which needs
+// --smoke-seconds, asks for a pairing code as soon as the gateway answers.
+// REVENANT_GATEWAY_PIPE names a stand-in gateway's pipe for that; a smoke run
+// without it talks to no gateway. models/phones_link.h has both rules.
 //
 // --fake-transcripts IS FOR TESTING AND NOTHING ELSE. It feeds a made-up
 // transcript every few seconds through the path a real one takes, onto the
@@ -183,6 +193,7 @@
 #include "models/frequency_entry.h"
 #include "models/frequency_manager.h"
 #include "models/pane_layout_store.h"
+#include "models/phones_link.h"
 #include "models/ui_scale_settings.h"
 #include "models/receiver_placement_store.h"
 #include "models/recording_link.h"
@@ -242,7 +253,8 @@ constexpr const char* kUsage =
     "                   [--palette QUERY] [--keymap] [--frame-stats FILE] [--maximise]\n"
     "                   [--on-top] [--memories FILE] [--panel NAME]\n"
     "                   [--preview-import FILE] [--open-recording PATH[:CENTER] ...]\n"
-    "                   [--fake-transcripts]\n";
+    "                   [--fake-transcripts]\n"
+    "       revenant-ui --pair\n";
 
 // The port the engine and this window agree on without either naming one.
 // revenant-engine binds 17690 by default and says why in tools/engined/main.cpp,
@@ -438,6 +450,61 @@ void remember_window(QGuiApplication& app, QWindow* window, const QSettings& sto
     });
 }
 
+// --pair: the Phones and tablets page in a window of its own. Returns the exit
+// code. smoke_seconds is 0 for an ordinary run.
+int run_pair_window(QGuiApplication& app, std::uint32_t smoke_seconds, bool show_code,
+                    const QString& grab, const QSize& grab_size, bool icon_loaded)
+{
+    revenant::ui::PhonesLink phones(smoke_seconds == 0);
+    if (show_code) {
+        phones.pairWhenReady();
+    }
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("phones"), &phones);
+    int qml_warnings = 0;
+    if (smoke_seconds != 0) {
+        QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
+                         [&qml_warnings](const QList<QQmlError>& errors) {
+                             qml_warnings += static_cast<int>(errors.size());
+                             for (const QQmlError& error : errors) {
+                                 std::fprintf(stderr, "smoke: %s\n",
+                                              error.toString().toLocal8Bit().constData());
+                             }
+                         });
+    }
+    engine.loadFromModule("Revenant", "PairWindow");
+    if (engine.rootObjects().isEmpty()) {
+        return 1;
+    }
+    if (smoke_seconds == 0) {
+        return QGuiApplication::exec();
+    }
+
+    auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+    if (window != nullptr && grab_size.isValid()) {
+        window->resize(grab_size);
+    }
+    QTimer::singleShot(std::chrono::seconds(smoke_seconds), &app, [window, grab] {
+        const QImage shot = window != nullptr && !grab.isEmpty() ? window->grabWindow() : QImage();
+        if (!grab.isEmpty() && (shot.isNull() || !shot.save(grab))) {
+            std::fprintf(stderr, "--grab-main: could not write %s\n", qPrintable(grab));
+            QCoreApplication::exit(1);
+            return;
+        }
+        QCoreApplication::exit(0);
+    });
+    if (const int code = QGuiApplication::exec(); code != 0) {
+        return code;
+    }
+    if (qml_warnings > 0 || !icon_loaded) {
+        std::fprintf(stderr, "smoke: %d QML warning(s)%s\n", qml_warnings,
+                     icon_loaded ? "" : ", and the application icon did not load");
+        return 1;
+    }
+    std::fputs("smoke: loaded and ran without a QML warning\n", stderr);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -558,6 +625,8 @@ int main(int argc, char* argv[])
     QString frame_stats;
     bool maximise = false;
     bool on_top = false;
+    bool pair_window = false;
+    bool show_code = false;
     QString memories_file;
     QString open_panel;
     QString preview_import;
@@ -649,6 +718,14 @@ int main(int argc, char* argv[])
             maximise = true;
             continue;
         }
+        if (args[i] == QStringLiteral("--pair")) {
+            pair_window = true;
+            continue;
+        }
+        if (args[i] == QStringLiteral("--show-code")) {
+            show_code = true;
+            continue;
+        }
         if (args[i] == QStringLiteral("--on-top")) {
             on_top = true;
             continue;
@@ -709,6 +786,11 @@ int main(int argc, char* argv[])
         std::fputs("--grab-main needs --smoke-seconds, which is the run it ends\n", stderr);
         return 2;
     }
+    if (show_code && !smoke) {
+        std::fputs("--show-code needs --smoke-seconds; a pairing code is asked for by hand\n",
+                   stderr);
+        return 2;
+    }
     if (!memories_file.isEmpty() && !smoke) {
         std::fputs("--memories needs --smoke-seconds; a normal run keeps its own list\n", stderr);
         return 2;
@@ -716,6 +798,12 @@ int main(int argc, char* argv[])
     if (palette_wanted && keymap_wanted) {
         std::fputs("--palette and --keymap are two overlays in one place; ask for one\n", stderr);
         return 2;
+    }
+
+    // Before anything below writes a setting, probes a port or starts an
+    // engine: the pairing window does none of them.
+    if (pair_window) {
+        return run_pair_window(app, smoke_seconds, show_code, grab_main, grab_size, icon_loaded);
     }
 
     if (!positional.isEmpty()) {
@@ -992,6 +1080,14 @@ int main(int argc, char* argv[])
                          receiver_layout.commit();
                      });
 
+    // The settings' Phones and tablets page, which has no use for the engine
+    // link. In a smoke run it starts and writes nothing and talks to no gateway
+    // but a stand-in's.
+    revenant::ui::PhonesLink phones(!smoke);
+    if (show_code) {
+        phones.pairWhenReady();
+    }
+
     // Before the engine, so it outlives every binding that reads it.
     revenant::ui::HdrOutput hdr_output;
 
@@ -1008,6 +1104,7 @@ int main(int argc, char* argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("frequencyManager"), &memories);
     engine.rootContext()->setContextProperty(QStringLiteral("recordingLink"), &recordings);
     engine.rootContext()->setContextProperty(QStringLiteral("hdrOutput"), &hdr_output);
+    engine.rootContext()->setContextProperty(QStringLiteral("phones"), &phones);
 
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
