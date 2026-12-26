@@ -66,7 +66,9 @@ Everything after the handshake is a stream of frames:
 | 5 | bytes | the body |
 
 Integers and floats are little endian everywhere. JSON is UTF-8, one object per
-frame. A frame with an unknown type is skipped. Largest lengths:
+frame. After `auth` or `pair` a frame with an unknown type is skipped; before it,
+or with a binary type below from a client, the connection closes. Largest
+lengths:
 
 | direction | before `auth` or `pair` succeeds | after |
 | --- | --- | --- |
@@ -184,7 +186,8 @@ from then on and has to pair again.
 
 ### Limits while opening
 
-- 8 connections at once that have not authenticated, 4 for one address.
+- 8 connections at once that have not authenticated, 4 for one address, and 6
+  from addresses no client has authenticated from since the gateway started.
 - 60 new connections a minute for one address. 120 a minute in total from
   addresses that have not authenticated since the gateway started.
 - 5 wrong codes from one address cancel the code being shown.
@@ -295,7 +298,7 @@ unavailable?, saved?}`
 | op | served | args | result |
 | --- | --- | --- | --- |
 | `setView` | yes | `view` (`main`, `lens`), `centerHz`, `spanHz`, `widthPx`, `maxRate`?; or `view`, `on:false` | `{view, on:true, centerHz, spanHz, widthPx, maxRate}`, the view in force; or `{view, on:false}` |
-| `history` | yes | `view`, `rows` | `{rows}`, how many follow: the last rows again at this view's place and width, newest first, as spectrum frames with flag 4; 0 when the view is off |
+| `history` | yes | `view`, `rows` | `{rows}`, how many follow: the last rows again at this view's place and width, newest first, as spectrum frames with flag 4; 0 when the view is off. `busy` while rows of the last one are still being sent |
 
 Two views may be open. `lens` is the enlarged one used for fine tuning. `widthPx`
 is 64 to 8192, `rows` 1 to 1024, `maxRate` 1 to 240 rows a second, of which the

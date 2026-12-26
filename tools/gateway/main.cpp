@@ -9,6 +9,7 @@
 
 #include <kj/async-io.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -255,6 +256,13 @@ public:
         const std::lock_guard lock(mutex_);
         launcher_.stop();
     }
+    // Ends it behind the link's back. A stopped launcher says it has no exit to
+    // report, which the link reads as an engine still running, so this says it.
+    void end_for_restart()
+    {
+        stop();
+        ended_ = true;
+    }
 
     class Process final : public webgate::EngineProcess {
     public:
@@ -264,11 +272,15 @@ public:
                           const revenant::launch::CaptureChoice& capture) override
         {
             const std::lock_guard lock(handle_->mutex_);
+            handle_->ended_ = false;
             return handle_->launcher_.start(exe, port, token_file, capture);
         }
         void stop() override { handle_->stop(); }
         std::optional<revenant::launch::EngineLauncher::Exit> exited() const override
         {
+            if (handle_->ended_) {
+                return revenant::launch::EngineLauncher::Exit{};
+            }
             return handle_->launcher_.exited();
         }
 
@@ -279,6 +291,7 @@ public:
 private:
     std::mutex mutex_;
     revenant::launch::EngineLauncher launcher_;
+    std::atomic<bool> ended_ = false;
 };
 
 [[nodiscard]] kj::Promise<void> keep_time(kj::Timer& timer, Hub& hub, Phones& phones,
@@ -353,7 +366,7 @@ private:
         return link->new_session(revenant::rpc::LoginMode::Observe, "revenant-gateway");
     };
     radio.owns_engine = [&link] { return link->owns_engine(); };
-    radio.restart_engine = [engine] { engine->stop(); };
+    radio.restart_engine = [engine] { engine->end_for_restart(); };
     DesktopReaders desktop;
     if (options.desktop) {
         desktop.display = webgate::registry_display_reader();
@@ -384,6 +397,7 @@ private:
     // Adapters and firewall are read through COM, which takes its time.
     machine = std::make_unique<Worker>();
     const std::string program = utf8(this_program().wstring());
+    bool stopping = false;
     const auto read_machine = [&, program] {
         if (options.loopback) {
             loop.post([&] { phones->set_firewall({.state = {.lan = true}, .error = {}}); });
@@ -406,7 +420,7 @@ private:
             }
             loop.post([&, read = adapters.has_value(), addresses = eligible_addresses(known),
                        answer] {
-                if (read) {
+                if (read && !stopping) {
                     server->listen(addresses);
                 }
                 phones->set_firewall(answer);
@@ -476,6 +490,8 @@ private:
     }
     // Every client hears that this is the end before it is.
     watch.reset();
+    stopping = true;
+    server->listen({});
     hub->stop();
     loop.run()
         .exclusiveJoin(server->drained())
@@ -488,6 +504,7 @@ private:
     phones.reset();
     server.reset();
     link->cancel_waits();
+    hub->join();
     hub.reset();
     link.reset();
     (*devices)->flush();

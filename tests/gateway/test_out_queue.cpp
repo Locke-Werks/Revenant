@@ -90,8 +90,10 @@ TEST_CASE("History waits and is never replaced", "[gateway][queue]")
     queue.row(row(0, 200));
     CHECK(read_row(queue.next()).sequence == 200);
     for (std::uint32_t i = 0; i < 100; ++i) {
+        CHECK(queue.sending_history());
         CHECK(read_row(queue.next()).sequence == i);
     }
+    CHECK_FALSE(queue.sending_history());
     CHECK(queue.empty());
 }
 

@@ -149,7 +149,7 @@ TEST_CASE("A code lasts ten minutes and a new one replaces it", "[gateway][openi
 TEST_CASE("The limits on connections that have not authenticated", "[gateway][opening]")
 {
     const SteadyTime now{};
-    SECTION("four at once for an address, eight in all")
+    SECTION("four at once for an address, six for strangers, eight in all")
     {
         OpeningLimits limits;
         std::uint64_t id = 0;
@@ -157,10 +157,18 @@ TEST_CASE("The limits on connections that have not authenticated", "[gateway][op
             CHECK(limits.admit(++id, "a", now));
         }
         CHECK_FALSE(limits.admit(++id, "a", now));
-        for (int i = 0; i < 4; ++i) {
+        REQUIRE(limits.admit(100, "known", now) == true);
+        limits.opened(100);
+        for (int i = 0; i < 2; ++i) {
             CHECK(limits.admit(++id, "b", now));
         }
+        CHECK_FALSE(limits.admit(++id, "b", now));
         CHECK_FALSE(limits.admit(++id, "c", now));
+        CHECK(limits.admit(101, "known", now));
+        CHECK(limits.admit(102, "known", now));
+        CHECK_FALSE(limits.admit(103, "known", now));
+        limits.closed(101);
+        limits.closed(102);
         limits.closed(1);
         CHECK(limits.admit(++id, "c", now));
     }

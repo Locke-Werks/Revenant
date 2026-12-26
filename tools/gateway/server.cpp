@@ -27,6 +27,7 @@ namespace {
 // How long a goodbye may take to go out and be read. Less for a client that was
 // not let in, which holds one of the few places for opening connections, and
 // for one that stopped reading.
+constexpr int kMostAcceptFailures = 100;
 constexpr kj::Duration kGoodbye = 5 * kj::SECONDS;
 constexpr kj::Duration kShortGoodbye = 1 * kj::SECONDS;
 
@@ -148,9 +149,13 @@ private:
             if (!*frame) {
                 return true;
             }
-            // A client sends nothing but JSON.
+            // A client sends nothing but JSON. A type from a later version is
+            // skipped, once it is known who sent it.
             if ((*frame)->type != static_cast<std::uint8_t>(FrameType::Json)) {
-                return false;
+                if (line_ == 0 || (*frame)->type <= static_cast<std::uint8_t>(FrameType::Image)) {
+                    return false;
+                }
+                continue;
             }
             const Bytes& body = (*frame)->body;
             const std::string_view text(reinterpret_cast<const char*>(body.data()), body.size());
@@ -278,6 +283,7 @@ struct Server::Listener {
     ListenAddress address;
     kj::Own<kj::ConnectionReceiver> receiver;
     kj::Promise<void> accepting = nullptr;
+    int failures = 0;  // in a row
 };
 
 Server::Server(kj::AsyncIoContext& io, ServerConfig config, const TlsServerContext& tls,
@@ -351,6 +357,7 @@ void Server::accept(Listener& listener)
     listener.accepting =
         listener.receiver->accept()
             .then([this, &listener](kj::Own<kj::AsyncIoStream> socket) {
+                listener.failures = 0;
                 admit(listener.address, kj::mv(socket));
                 loop_.post([this, address = listener.address.address] {
                     if (const auto it = listeners_.find(address); it != listeners_.end()) {
@@ -359,11 +366,23 @@ void Server::accept(Listener& listener)
                 });
             })
             .eagerlyEvaluate([this, address = listener.address.address](kj::Exception&& why) {
-                // Its address went away under it, most likely. retry() makes a
-                // new one if it is still wanted.
-                std::fprintf(stderr, "revenant-gateway: stopped listening on %s: %s\n",
-                             ipv4_text(address).c_str(), why.getDescription().cStr());
-                loop_.post([this, address] { listeners_.erase(address); });
+                // Either the caller hung up before it was let in, which is no
+                // reason to stop listening for the others, or the address went
+                // away and every try from here on fails. retry() makes a new
+                // one if it is still wanted.
+                loop_.post([this, address, text = std::string(why.getDescription().cStr())] {
+                    const auto it = listeners_.find(address);
+                    if (it == listeners_.end()) {
+                        return;
+                    }
+                    if (++it->second->failures < kMostAcceptFailures) {
+                        accept(*it->second);
+                        return;
+                    }
+                    std::fprintf(stderr, "revenant-gateway: stopped listening on %s: %s\n",
+                                 ipv4_text(address).c_str(), text.c_str());
+                    listeners_.erase(it);
+                });
             });
 }
 

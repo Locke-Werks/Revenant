@@ -15,6 +15,9 @@ constexpr std::size_t kCodeBytes = 16;
 constexpr std::size_t kPastCodes = 16;
 
 constexpr std::size_t kMaxOpening = 8;
+// The rest of them are for addresses a client has authenticated from, so that a
+// computer with an address on both networks cannot fill them all.
+constexpr std::size_t kMaxOpeningStrangers = 6;
 constexpr std::size_t kMaxOpeningPerAddress = 4;
 constexpr std::size_t kMaxPerAddressMinute = 60;
 constexpr std::size_t kMaxStrangersMinute = 120;
@@ -141,6 +144,11 @@ bool OpeningLimits::admit(std::uint64_t connection, const std::string& address, 
         return false;
     }
     const bool known = known_.contains(address);
+    const auto strangers = std::ranges::count_if(
+        opening_, [this](const auto& e) { return !known_.contains(e.second); });
+    if (!known && static_cast<std::size_t>(strangers) >= kMaxOpeningStrangers) {
+        return false;
+    }
     const auto recent = recent_.find(address);
     if ((recent != recent_.end() && recent->second.size() >= kMaxPerAddressMinute) ||
         (!known && strangers_.size() >= kMaxStrangersMinute)) {

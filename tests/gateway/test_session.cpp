@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <kj/async-io.h>
 
 #include "core/rpc/client.h"
 #include "core/rpc/token.h"
@@ -277,16 +278,29 @@ struct Phone {
 
 class Rig {
 public:
-    explicit Rig(std::vector<std::string> options = {}) : options_(std::move(options))
+    // `own_engine` leaves the engine to the gateway, which starts it from beside
+    // itself with nothing open.
+    explicit Rig(std::vector<std::string> options = {}, bool own_engine = false)
+        : options_(std::move(options))
     {
-        start_engine();
+        std::filesystem::path program = REVENANT_GATEWAY_EXE;
+        if (own_engine) {
+            const auto beside = dir_.path / "bin";
+            std::filesystem::create_directories(beside);
+            std::filesystem::copy_file(REVENANT_ENGINE_EXE, beside / "revenant-engine.exe");
+            std::filesystem::copy_file(program, beside / "revenant-gateway.exe");
+            program = beside / "revenant-gateway.exe";
+            engine_port = free_port();
+        } else {
+            start_engine();
+        }
         std::vector<std::string> args = {"--port", "0", "--listen-loopback", "--no-desktop",
                                          "--engine", "127.0.0.1:" + std::to_string(engine_port),
                                          "--token-file", (dir_.path / "token").string(),
                                          "--state-dir", (dir_.path / "state").string(),
                                          "--admin-pipe", pipe_};
         args.insert(args.end(), options_.begin(), options_.end());
-        gateway = std::make_unique<Child>(REVENANT_GATEWAY_EXE, args, dir_.path / "gateway.out");
+        gateway = std::make_unique<Child>(program, args, dir_.path / "gateway.out");
         const auto port = gateway->port(std::regex(R"(listening on 127\.0\.0\.1 port (\d+))"));
         INFO(gateway->output());
         REQUIRE(port.has_value());
@@ -323,6 +337,16 @@ public:
             REQUIRE((engine_port != 0 && Clock::now() < deadline));
             Sleep(250);
         }
+    }
+
+    // Free a moment ago, which is as sure as anybody can be.
+    [[nodiscard]] static std::uint16_t free_port()
+    {
+        auto io = kj::setupAsyncIo();
+        auto address = io.provider->getNetwork()
+                                 .parseAddress("127.0.0.1", 0)
+                                 .wait(io.waitScope);
+        return static_cast<std::uint16_t>(address->listen()->getPort());
     }
 
     [[nodiscard]] Phone pair(const std::string& name)
@@ -514,13 +538,41 @@ TEST_CASE("a client pairs, tunes, sees and hears", "[session]")
     // What is not there.
     CHECK(phone->call("setCenter", R"({"hz":1000000})").code == "refused");
     CHECK(phone->call("openSource", R"({"uri":"file:///C:/x.wav"})").code == "refused");
+    for (const char* uri :
+         {"synthetic:wideband?emitters=1000000000", "synthetic:wideband?emitters=2&bursts=99999",
+          "synthetic:wideband?%65mitters=1000000000", "synthetic:wideband?emitters=-1"}) {
+        CHECK(phone->call("openSource", R"({"uri":")" + std::string(uri) + "\"}").code ==
+              "refused");
+    }
+    for (int i = 0; i < 64; ++i) {
+        REQUIRE(phone->call("labelSource", R"({"label":"x","serial":")" + std::to_string(i) + "\"}")
+                    .ok);
+    }
+    CHECK(phone->call("labelSource", R"({"label":"x","serial":"64"})").code == "refused");
+    CHECK(phone->call("labelSource", R"({"label":"y","serial":"63"})").ok);
     CHECK(phone->call("captureStart").code == "unknown_op");
     CHECK(phone->call("removeVrx", R"({"vrx":999})").code == "gone");
+
+    // One tuned and taken away before the engine has said that it was tuned
+    // does not come back as another.
+    const std::size_t before = phone->event_mark();
+    const std::string brief = std::to_string(add_cw(phone));
+    phone->send_command("tune", R"({"hz":100020,"vrx":)" + brief + "}");
+    phone->send_command("setMode", R"({"mode":"usb","vrx":)" + brief + "}");
+    phone->send_command("removeVrx", R"({"vrx":)" + brief + "}");
+    REQUIRE(phone->wait_event("vrxRemoved", {}, kSoon, before));
+    Sleep(500);
+    for (const Event& e : phone->events("vrx", before)) {
+        const auto id_seen = e.json.get("vrx").integer();
+        CHECK((id_seen == vrx || std::to_string(id_seen.value_or(0)) == brief));
+    }
+    CHECK(phone->events("vrxRemoved", before).size() == 1);
 
     // Gone, after the reply that says so.
     const std::uint64_t id = phone->send_command("removeVrx", "{" + which + "}");
     REQUIRE(phone->wait_reply(id).value_or(Reply{}).ok);
-    const auto removed = phone->wait_event("vrxRemoved");
+    const auto removed = phone->wait_event(
+        "vrxRemoved", [&](const Json& j) { return j.get("vrx").integer() == vrx; });
     REQUIRE(removed.has_value());
     CHECK(removed->json.get("cause").string() == "client");
 
@@ -717,6 +769,34 @@ TEST_CASE("the receivers come back with an engine that was restarted", "[session
     CHECK(phone->call("restartEngine").code == "refused");
 }
 
+TEST_CASE("an engine the gateway started is restarted for the client", "[session]")
+{
+    Rig rig({}, true);
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(phone->wait_event(
+                     "lease", [](const Json& j) { return j.get("state").string() == "held"; },
+                     Millis(60'000))
+                .has_value());
+    const auto source = phone->wait_event("source");
+    REQUIRE(source.has_value());
+    CHECK_FALSE(source->json.get("open").boolean(true));
+    const Reply opened = phone->call(
+        "openSource", R"({"uri":")" + std::string(kScene) + "\"}", Millis(60'000));
+    INFO(opened.code << " " << opened.message);
+    REQUIRE(opened.ok);
+    const std::int64_t vrx = add_cw(phone);
+
+    const std::size_t mark = phone->event_mark();
+    const Reply restarted = phone->call("restartEngine", "{}", Millis(60'000));
+    INFO(restarted.code << " " << restarted.message);
+    REQUIRE(restarted.ok);
+    const auto back = phone->wait_event("vrx", {}, kSoon, mark);
+    REQUIRE(back.has_value());
+    CHECK(back->json.get("vrx").integer() == vrx);
+    CHECK(phone->events("vrxRemoved", mark).empty());
+    CHECK(phone->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").ok);
+}
+
 TEST_CASE("a gateway told to stop says goodbye", "[session]")
 {
     Rig rig;
@@ -734,6 +814,9 @@ TEST_CASE("a client that breaks the protocol is cut off", "[session]")
     Rig rig;
     Phone phone = rig.pair("Test phone");
     REQUIRE(lease(phone, "held"));
+    // A type from a later version is skipped, a gateway's own is not.
+    phone->send_frame(9, Bytes(10));
+    CHECK(phone->call("foreground", R"({"on":true})").ok);
     phone->send_frame(static_cast<std::uint8_t>(FrameType::Sound), Bytes(10));
     CHECK(phone->wait_closed(kSoon));
 

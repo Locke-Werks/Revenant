@@ -104,6 +104,8 @@ public:
     // `post` drops what is still waiting.
     Radio(RadioConfig config, Post post, RadioEvents& events);
     ~Radio();
+    // Ends the threads. Nothing given to them afterwards is done.
+    void join();
     Radio(const Radio&) = delete;
     Radio& operator=(const Radio&) = delete;
 
@@ -117,7 +119,8 @@ public:
     // One of the radio and receiver commands, already checked by check_args().
     // Replies once, on the loop. A tune that is still waiting when the next one
     // for its receiver comes takes the newer frequency and both are answered
-    // with it; setCenter the same.
+    // with it; setCenter the same. One not begun when the claim it was given
+    // under ends is refused, and so is one past kMostWaiting.
     void command(webgate::Command command, Reply reply);
     void list_sources(
         std::function<void(Answer<std::vector<rpc::SourceDescriptor>>)> reply);

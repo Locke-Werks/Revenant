@@ -50,12 +50,13 @@ void OutQueue::passband(const PassbandRow& row)
 void OutQueue::history(SpectrumRow row)
 {
     row.flags |= kRowHistory;
-    pictures_.push_back(encode_frame(FrameType::Spectrum, encode_spectrum(row)));
+    pictures_.push_back({encode_frame(FrameType::Spectrum, encode_spectrum(row)), true});
+    ++history_waiting_;
 }
 
 void OutQueue::image(const ImageRows& rows)
 {
-    pictures_.push_back(encode_frame(FrameType::Image, encode_image(rows)));
+    pictures_.push_back({encode_frame(FrameType::Image, encode_image(rows)), false});
 }
 
 void OutQueue::forget_view(std::uint8_t view) { rows_.erase(view); }
@@ -67,6 +68,7 @@ void OutQueue::forget_pictures()
     rows_.clear();
     passbands_.clear();
     pictures_.clear();
+    history_waiting_ = 0;
 }
 
 bool OutQueue::empty() const
@@ -118,7 +120,10 @@ std::optional<Bytes> OutQueue::next()
         return frame;
     }
     if (!pictures_.empty()) {
-        return pop(pictures_);
+        Picture picture = std::move(pictures_.front());
+        pictures_.pop_front();
+        history_waiting_ -= picture.history ? 1U : 0U;
+        return std::move(picture.frame);
     }
     return std::nullopt;
 }

@@ -42,6 +42,9 @@ public:
     void passband(const PassbandRow& row);
     void history(SpectrumRow row);
     void image(const ImageRows& rows);
+    // Rows from history() that have not gone yet. They are never dropped and
+    // there can be megabytes, so nobody asks for more until this is false.
+    [[nodiscard]] bool sending_history() const { return history_waiting_ != 0; }
 
     // Rows waiting for a view or a passband that was turned off.
     void forget_view(std::uint8_t view);
@@ -69,7 +72,12 @@ private:
     bool overflowed_ = false;
     std::map<std::uint8_t, SpectrumRow> rows_;
     std::map<std::uint32_t, Bytes> passbands_;
-    std::deque<Bytes> pictures_;
+    struct Picture {
+        Bytes frame;
+        bool history = false;
+    };
+    std::deque<Picture> pictures_;
+    std::size_t history_waiting_ = 0;
     // The view served last, so two views share the line turn by turn.
     std::uint8_t last_view_ = 1;
     bool passband_turn_ = false;

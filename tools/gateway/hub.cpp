@@ -23,6 +23,10 @@ constexpr std::chrono::milliseconds kReclaim{1'000};
 constexpr std::string_view kSavedPrefix = "radio:";
 constexpr std::string_view kLabelPrefix = "label:";
 
+// A serial need not be of a radio that is plugged in, so nothing else bounds
+// what a client can have kept.
+constexpr std::ptrdiff_t kMostLabels = 64;
+
 constexpr std::string_view kVoiceGain = "voiceGainDb";
 
 [[nodiscard]] std::int64_t unix_ns()
@@ -140,6 +144,10 @@ void Hub::notify()
 
 LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
 {
+    if (stopping_) {
+        line.finish("stopping");
+        return 0;
+    }
     auto& slot = seats_[opened.device.id];
     if (!slot) {
         slot = std::make_unique<Seat>();
@@ -195,7 +203,7 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
         claim(seat, rpc::LoginMode::Claim, false);
     } else {
         announce();
-        send(seat, engine_event("up"));
+        send(seat, engine_event(engine_state_, engine_detail_));
     }
     sync();
     notify();
@@ -296,6 +304,9 @@ void Hub::claim(Seat& seat, rpc::LoginMode mode, bool keep)
 {
     if (!keep) {
         mixes_.clear();
+    }
+    if (kept_for_ != seat.device) {
+        source_saved_.clear();  // that was another client's
     }
     holder_ = seat.device;
     held_ = false;
@@ -856,6 +867,10 @@ void Hub::run(Seat& seat, const Command& command)
         at_once(set_view(seat, command));
     } else if (op == "history") {
         const std::uint8_t view = *view_from(*command.get_string("view"));
+        if (seat.line->queue.sending_history()) {
+            at_once(refuse(code::kBusy, "The last history is still being sent."));
+            return;
+        }
         const std::uint32_t rows = seat.views.history(
             view, static_cast<std::uint32_t>(*command.get_i64("rows")), seat.line->queue);
         at_once(JsonObject().add_u64("rows", rows).str());
@@ -1110,6 +1125,15 @@ Answer<std::string> Hub::label_source(const Seat& seat, const Command& command)
     const std::string serial = *command.get_string("serial");
     const std::string label = clean_device_name(*command.get_string("label"));
     const bool empty = command.get_string("label")->empty();
+    if (const auto known = devices_.find(seat.device); known && !empty) {
+        const auto labels = std::ranges::count_if(known->settings, [](const auto& setting) {
+            return setting.first.starts_with(kLabelPrefix);
+        });
+        if (labels >= kMostLabels &&
+            !known->settings.contains(std::string(kLabelPrefix) + serial)) {
+            return refuse(code::kRefused, "There are too many labels already.");
+        }
+    }
     const auto kept = devices_.set_setting(
         seat.device, std::string(kLabelPrefix) + serial,
         empty ? std::nullopt : std::optional(json_string(label)));
@@ -1390,6 +1414,7 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
     // Connections that went quiet, and sessions nobody came back to.
     std::vector<std::string> gone;
     bool someone = false;
+    bool closed = false;
     for (auto& [device, seat] : seats_) {
         if (seat->line == nullptr) {
             const auto wait = seat->sound.on ? timing_.linger_with_sound : timing_.linger;
@@ -1401,6 +1426,7 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
         someone = true;
         if (now - seat->heard >= timing_.silent) {
             close(*seat, "silent");
+            closed = true;
             if (holder_ != device) {
                 gone.push_back(device);
             }
@@ -1414,6 +1440,10 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
     }
     for (const std::string& device : gone) {
         forget(device);
+    }
+    if (closed) {
+        sync();
+        notify();
     }
 
     if (Seat* seat = holder(); seat != nullptr && reclaim_at_ && now >= *reclaim_at_) {

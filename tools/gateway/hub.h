@@ -98,8 +98,11 @@ public:
     void revoked(const std::string& device);
     // One the desktop gave another name.
     void renamed(const std::string& device, const std::string& name);
-    // Says goodbye to everybody.
+    // Says goodbye to everybody, and to whoever still comes.
     void stop();
+    // Ends the radio's threads. They may be inside the engine link and call
+    // reopen() from there, so this comes before the hub is destroyed.
+    void join() { radio_.join(); }
 
     [[nodiscard]] bool connected(const std::string& device) const;
     [[nodiscard]] bool controlling(const std::string& device) const;
