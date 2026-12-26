@@ -437,6 +437,16 @@ struct PoolRun {
         REQUIRE(submitted.has_value());
     }
 
+    // The recording repeats until every probe has answered. The pool works on
+    // the wall clock and under a processor budget while the recording plays on,
+    // so on a busy machine a single pass was over before the last probes had
+    // been placed.
+    const auto looped = eng.set_source_loop(true);
+    INFO(test::message_of(looped));
+    REQUIRE(looped.has_value());
+    constexpr auto kLongest = std::chrono::seconds(60);
+    bool last_pass = false;
+
     PoolRun out;
     std::atomic<bool> finished{false};
     Status ran;
@@ -466,6 +476,15 @@ struct PoolRun {
         out.most_receivers = std::max(out.most_receivers, now.receivers);
         out.most_busy = std::max(out.most_busy, now.busy);
         take();
+        if (!last_pass && (out.outcomes.size() >= requests.size() ||
+                           std::chrono::steady_clock::now() - began > kLongest)) {
+            // What is left of this pass has nothing to wait for, so it is not
+            // paced. Ended this way and not by stop(), which run() reports as
+            // an error.
+            last_pass = true;
+            CHECK(eng.set_source_loop(false).has_value());
+            CHECK(eng.set_source_pace(0.0).has_value());
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     runner.join();
