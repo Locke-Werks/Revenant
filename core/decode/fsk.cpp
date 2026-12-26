@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 namespace revenant::decode {
 
@@ -136,6 +137,8 @@ Expected<LevelDiscriminator> LevelDiscriminator::create(const LevelDiscriminator
 void LevelDiscriminator::reset() {
     ring_.assign(window_, 0.0);
     sum_ = 0.0;
+    heard_ring_.assign(window_, 0.0);
+    heard_sum_ = 0.0;
     ring_pos_ = 0;
     count_ = 0;
     mean_ = 0.0;
@@ -149,7 +152,8 @@ void LevelDiscriminator::process(ConstRealSpan in, std::vector<float>& soft) {
     const double scale = 1.0 / static_cast<double>(window_);
 
     for (const float sample : in) {
-        double x = static_cast<double>(sample);
+        const double heard = static_cast<double>(sample);
+        double x = heard;
         // Only once the trackers have had their own time constant to settle:
         // the level starts from the first sample's share of an empty boxcar,
         // and a limit drawn from it would hold the level down while it grew.
@@ -159,26 +163,29 @@ void LevelDiscriminator::process(ConstRealSpan in, std::vector<float>& soft) {
         }
         sum_ += x - ring_[ring_pos_];
         ring_[ring_pos_] = x;
+        heard_sum_ += heard - heard_ring_[ring_pos_];
+        heard_ring_[ring_pos_] = heard;
         ring_pos_ = (ring_pos_ + 1 == window_) ? 0 : ring_pos_ + 1;
         ++count_;
         if (count_ % resum_period == 0) {
-            sum_ = 0.0;
-            for (const double v : ring_) {
-                sum_ += v;
-            }
+            sum_ = std::accumulate(ring_.begin(), ring_.end(), 0.0);
+            heard_sum_ = std::accumulate(heard_ring_.begin(), heard_ring_.end(), 0.0);
         }
 
-        const double y = sum_ * scale;
+        // The trackers follow the input as it came. Fed from the limited sum
+        // they would shrink on noise, whose average over a bit is far below
+        // two levels, and the limit with them, until nothing passed.
+        const double tracked = heard_sum_ * scale;
         if (!primed_) {
             // Start the level tracker from the first magnitude rather than
             // from zero, so the first bits out are scaled rather than
             // divided by nothing.
-            level_ = std::abs(y);
+            level_ = std::abs(tracked);
             primed_ = true;
         }
-        mean_ += alpha_ * (y - mean_);
-        const double centred = y - mean_;
-        level_ += alpha_ * (std::abs(centred) - level_);
+        mean_ += alpha_ * (tracked - mean_);
+        level_ += alpha_ * (std::abs(tracked - mean_) - level_);
+        const double centred = sum_ * scale - mean_;
         soft.push_back(level_ > 0.0 ? static_cast<float>(centred / level_) : 0.0F);
     }
 }

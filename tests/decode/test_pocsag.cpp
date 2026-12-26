@@ -400,3 +400,49 @@ TEST_CASE("POCSAG through an FM receiver against noise, measured", "[decode][poc
                            << codeword_loss << ", page loss " << loss);
     }
 }
+
+TEST_CASE("a POCSAG page comes through after seconds without one", "[decode][pocsag]") {
+    // One page a transmission, five seconds apart, the squelch open: noise
+    // between them, or the bare carrier of a transmitter that stays up. Until
+    // 2026-12-26 the level discriminator's limit shrank to nothing in such a
+    // gap, and most of the pages after it were lost.
+    constexpr dsp::SampleRate kRate = 48'000;
+    constexpr std::size_t kTransmissions = 6;
+    const std::vector<Sent> page = {{1234567, decode::kPocsagFunctionAlphanumeric, "TEST PAGE"}};
+    const auto bits = siggen::pocsag_bits(specs_for(page));
+    const auto taps = decode::design_from_response(kRate, 127, channel_response, nullptr);
+    REQUIRE(taps.has_value());
+
+    for (const bool carrier_between : {false, true}) {
+        for (const double bit_rate : {512.0, 1200.0, 2400.0}) {
+            siggen::PocsagModConfig mod;
+            mod.rate = kRate;
+            mod.bit_rate = bit_rate;
+            const auto one = siggen::pocsag_render_baseband(mod, bits);
+            REQUIRE(one.has_value());
+            std::vector<dsp::Complex32> rf;
+            for (std::size_t i = 0; i < kTransmissions; ++i) {
+                rf.insert(rf.end(), 5 * kRate + 137,
+                          dsp::Complex32{carrier_between ? 1.0F : 0.0F, 0.0F});
+                rf.insert(rf.end(), one->begin(), one->end());
+            }
+            // 39 dB in 2500 Hz under the carrier of one.
+            const double noise = std::pow(10.0, -3.9) * static_cast<double>(kRate) / 2500.0;
+            REQUIRE(siggen::add_awgn_at_power(rf, noise, 0x5CA7ULL).has_value());
+            std::vector<dsp::Complex32> filtered(rf.size());
+            REQUIRE(decode::filter_complex(rf, *taps, filtered).has_value());
+            std::vector<float> audio(rf.size());
+            REQUIRE(decode::fm_discriminate(filtered, audio, kRate).has_value());
+
+            decode::PocsagConfig config;
+            config.rate = kRate;
+            config.bit_rate = bit_rate;
+            std::size_t whole = 0;
+            for (const auto& got : decode_audio(config, audio)) {
+                whole += got.identity == page[0].identity && got.text == page[0].text ? 1U : 0U;
+            }
+            INFO(bit_rate << " bit/s, " << (carrier_between ? "carrier" : "noise") << " between");
+            CHECK(whole == kTransmissions);
+        }
+    }
+}

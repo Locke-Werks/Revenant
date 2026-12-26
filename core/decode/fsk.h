@@ -188,6 +188,14 @@ struct LevelDiscriminatorConfig {
 // boxcar sees it. Of the 7 pages in 8192 the bench lost at 10 and 11 dB at
 // 1200 bit/s, 5 were a message code word with three or more bits wrong and 2
 // an address with two; limited, none are lost.
+//
+// The mean and the level are tracked on the input before the limit. Tracked
+// after it, as they were until 0.12.0, they had a second state to settle in:
+// between transmissions the discriminator gives noise, whose average over a bit
+// is a small part of two levels, so the level drew the limit in and the limit
+// the level, by a factor of e in a few tracking times, to 1e-14 Hz within five
+// seconds. The next page then came through a limit narrower than the rounding
+// error of the sum, and was lost.
 class LevelDiscriminator {
 public:
     LevelDiscriminator() = default;
@@ -207,6 +215,9 @@ private:
     std::size_t window_ = 0;
     std::vector<double> ring_;
     double sum_ = 0.0;
+    // The same boxcar over the input as it came, for the trackers.
+    std::vector<double> heard_ring_;
+    double heard_sum_ = 0.0;
     std::size_t ring_pos_ = 0;
     std::uint64_t count_ = 0;
 
