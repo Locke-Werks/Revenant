@@ -12,10 +12,9 @@ One client controls the radio at a time. The gateway owns the engine's token
 and talks to the engine on loopback. A client never sees the token and never
 talks to the engine.
 
-**Status.** The page describes all of version 1, and the gateway serves part of
-it. In the tables, "yes" under "served" is what it answers or sends now.
-"planned" is not there yet: a planned op answers `unknown_op` and a planned
-event is never sent. What is planned may still change before it is served.
+**Status.** The page describes all of version 1, and the gateway serves all of
+it: "yes" under "served" is what it answers or sends. The ops are listed in
+`tools/gateway/commands.cpp` and in the parts under `tools/gateway/parts`.
 
 - [Transport](#transport)
 - [Opening](#opening): `hello`, `pair`, `auth`
@@ -392,9 +391,9 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | op | served | args | result |
 | --- | --- | --- | --- |
 | `setSetting` | yes | `name`, `value`, or null to follow the desktop | `{name, value, source, needsRestart}` |
-| `listVocoders` | planned | none | S. `{directory, status, files: [{file, loaded, refusal, offers}]}` |
-| `listPlugins` | planned | none | S. `{directory, disabled, status, files: [{file, name, version, loaded, running, refusal}]}` |
-| `setPluginReceivers` | planned | `allowed` | S. `{allowed}` |
+| `listVocoders` | yes | none | S. `{directory, status, files: [{file, loaded, refusal, detail, offers: [{name, kind, bitCount, pcmFrames, sampleRate, modes}]}]}` |
+| `listPlugins` | yes | none | S. `{directory, disabled, status, files: [{file, name, version, loaded, running, refusal, detail}]}` |
+| `setPluginReceivers` | yes | `allowed` | S. `{allowed}` |
 
 Settings start as the desktop's own. `setSetting` keeps this client's value in
 the gateway, beside its key, and never writes to the desktop's. `source` says
@@ -463,8 +462,8 @@ decision in the middle. 1024 numbers at most in `points` and `ideal` and 4096 in
 After opening, the gateway sends `lease`, `engine` and, once the lease is held,
 `source`, `settings`, `vrx` for each receiver, `mix`, and what there is of
 `calibration`, `aft`, `transcriptionStatus`, `wideband`, `rds`, `bursts`, `dv`,
-`trunk`, `calls`, `talkgroups`, `timeShift` and `memories`. The planned ones join when
-they are served. A resumed session gets the same list, so a client never has to guess what it missed.
+`trunk`, `calls`, `talkgroups`, `timeShift` and `memories`. A resumed
+session gets the same list, so a client never has to guess what it missed.
 
 While the gateway is still starting an engine, a client sees `engine` with
 `starting` first, and `lease` when it is known.
@@ -914,6 +913,14 @@ says why there is nothing to read. The state of a receiver that goes or leaves
 `setRdsRegion` clears what was read when it changes the region. The last choice
 is kept for the client and is what new receivers start with; without one it is
 `rbds`.
+
+**Plugins.** `directory` is the full path on the computer; `status` and `detail`
+name only the folder. `refusal` is a short name such as `load-failed`, null for a
+file that loaded, and `detail` is the sentence. 64 files and 32 offers each at
+most. `setPluginReceivers` is kept for the client and applied again after an
+engine restart. A client that never used it leaves the engine as it is, and one
+that refused plugins allows them again when it gives the radio up. While Auto DV
+is on, plugins stay off, and `allowed` true takes effect when it ends.
 
 ## Versions
 
