@@ -21,6 +21,7 @@
 
 #include "models/engine_link.h"
 #include "models/frequency_entry.h"
+#include "models/recording_folder.h"
 #include "models/settings.h"
 
 namespace revenant::ui {
@@ -28,24 +29,6 @@ namespace revenant::ui {
 namespace {
 
 [[nodiscard]] QString qs(const std::string& text) { return QString::fromStdString(text); }
-
-// A box's text as a RecordingChoice field: what it parses to, and whether
-// anything was typed at all. The centre takes the tuning box's rule, where a
-// bare number under a million is megahertz; the rate takes the rate box's,
-// where a bare number is always hertz. See frequency_entry.h's BareNumber.
-void read_box(const QString& text, BareNumber bare, std::optional<std::int64_t>& value,
-              bool& typed)
-{
-    const QString trimmed = text.trimmed();
-    typed = !trimmed.isEmpty();
-    value.reset();
-    if (!typed) {
-        return;
-    }
-    if (const auto parsed = parse_frequency(trimmed.toStdString(), bare)) {
-        value = parsed->hertz;
-    }
-}
 
 // Every key the preview carries, empty. Held before anything is chosen so a
 // binding never reads undefined out of it, which QML reports as a warning and
@@ -92,13 +75,9 @@ QStringList RecordingLink::fileFilters() const
 
 QUrl RecordingLink::folder() const
 {
-    for (const RecentRecording& entry : recent_) {
-        const QFileInfo info(qs(entry.path));
-        if (info.dir().exists()) {
-            return QUrl::fromLocalFile(info.absolutePath());
-        }
-    }
-    return {};
+    const auto found = recording_folder(
+        recent_, [](const std::string& folder) { return QDir(qs(folder)).exists(); });
+    return found ? QUrl::fromLocalFile(qs(*found)) : QUrl();
 }
 
 QVariantList RecordingLink::recent() const
@@ -262,10 +241,9 @@ void RecordingLink::useGuess()
 
 void RecordingLink::replan()
 {
-    RecordingChoice choice;
-    read_box(center_text_, BareNumber::Megahertz, choice.center_hz, choice.center_typed);
-    read_box(rate_text_, BareNumber::Hertz, choice.rate, choice.rate_typed);
-    choice.format = recording_format_from_name(format_text_.trimmed().toStdString());
+    const RecordingChoice choice = recording_choice_from(center_text_.trimmed().toStdString(),
+                                                         rate_text_.trimmed().toStdString(),
+                                                         format_text_.trimmed().toStdString());
 
     plan_ = chosen_ ? plan_recording_open(header_, choice) : RecordingPlan{};
     if (!chosen_) {
@@ -421,10 +399,10 @@ void RecordingLink::load_recent()
     for (const QJsonValue& value : document.array()) {
         const QJsonObject entry = value.toObject();
         RecentRecording row;
-        row.path = entry.value(QStringLiteral("path")).toString().toStdString();
-        row.center_text = entry.value(QStringLiteral("center")).toString().toStdString();
-        row.rate_text = entry.value(QStringLiteral("rate")).toString().toStdString();
-        row.format_text = entry.value(QStringLiteral("format")).toString().toStdString();
+        row.path = entry.value(QLatin1String(kRecentPathKey)).toString().toStdString();
+        row.center_text = entry.value(QLatin1String(kRecentCenterKey)).toString().toStdString();
+        row.rate_text = entry.value(QLatin1String(kRecentRateKey)).toString().toStdString();
+        row.format_text = entry.value(QLatin1String(kRecentFormatKey)).toString().toStdString();
         if (!row.path.empty() && recent_.size() < kRecentRecordingsKept) {
             recent_.push_back(std::move(row));
         }
@@ -439,10 +417,10 @@ void RecordingLink::store_recent()
     QJsonArray array;
     for (const RecentRecording& entry : recent_) {
         array.append(QJsonObject{
-            {QStringLiteral("path"), qs(entry.path)},
-            {QStringLiteral("center"), qs(entry.center_text)},
-            {QStringLiteral("rate"), qs(entry.rate_text)},
-            {QStringLiteral("format"), qs(entry.format_text)},
+            {QLatin1String(kRecentPathKey), qs(entry.path)},
+            {QLatin1String(kRecentCenterKey), qs(entry.center_text)},
+            {QLatin1String(kRecentRateKey), qs(entry.rate_text)},
+            {QLatin1String(kRecentFormatKey), qs(entry.format_text)},
         });
     }
     QSettings store;

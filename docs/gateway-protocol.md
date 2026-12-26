@@ -373,11 +373,11 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
 | op | served | args | result |
 | --- | --- | --- | --- |
-| `listRecordings` | planned | `filter`? | S. `{folder, items: [{uri, name, bytes, centerHz, sampleRate, format, durationNs, notes, refusal?, lastOpened?}], recent}` |
-| `captureCatalog` | planned | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], capturedNs, bytes, rootBytes, inProgress, problems}` |
-| `captureSearch` | planned | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded, replayUri}], matched, skipped}` |
-| `captureOccupancy` | planned | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
-| `captureSettings` | planned | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | the values, `problems` for each field, `needsRestart` |
+| `listRecordings` | yes | `filter`? | S. `{folder?, items: [{uri?, name, bytes, centerHz?, sampleRate?, format?, durationNs?, notes, refusal?}], recent, truncated}`; `recent` has items of the same shape, last opened first |
+| `captureCatalog` | yes | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], truncated, capturedNs, bytes, rootBytes, inProgress, problems}` |
+| `captureSearch` | yes | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`, 16 at most), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded: [{key, value}], replayUri}], matched, skipped}` |
+| `captureOccupancy` | yes | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
+| `captureSettings` | yes | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | `{on, folder, retainBytes?, maxAgeSeconds?, problems: {folder?, retainBytes?, maxAgeSeconds?}, needsRestart}` |
 | `setTimeShift` | planned | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
 | `startReplay` | planned | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
 | `stopReplay` | planned | none | as `timeShift` |
@@ -634,8 +634,9 @@ holds the lease and stops it 10 s after the lease is free. It never stops an
 engine it did not start.
 
 **Sources.** `openSource` accepts the uris `listSources` names, and the synthetic
-scenes with at most 1000 `emitters` and `bursts` and no percent escapes. Every file or capture address is refused for now, whatever folder it
-names. Labels from `labelSource` and what `saved` reports are kept for each
+scenes with at most 1000 `emitters` and `bursts` and no percent escapes. A file address is accepted only as `listRecordings` gives it, and a
+capture address only as `captureSearch` gives it, with `from`, `to` and `pace=1`,
+for a folder the desktop captures to. Labels from `labelSource` and what `saved` reports are kept for each
 client in the gateway and never written to the desktop's settings. A radio this
 client has not named shows the desktop's label.
 
@@ -800,19 +801,38 @@ centre empties the buffer. During a replay the client's own receivers move to
 the replay and return to live afterwards, under the same ids; receivers of
 others stay live.
 
-**Recordings.** A client can search and replay what the engine captured. No
-command starts or stops a recording by hand. `captureSettings` changes the
-engine's rolling capture, takes effect after `restartEngine`, and is the only
-settings change that also applies to the desktop. Opening a `replayUri` closes
-the radio.
+**Recordings.** `listRecordings` lists the folder of the last recording the
+desktop opened, without its subfolders, and the recordings the desktop opened
+last. `filter` keeps the names with every word in it, in any case. It gives 500
+at most, looks at 20000 names at most and for 30 s at most, and `truncated` says
+that there are more. An item with a `refusal` cannot be opened and has no `uri`.
+One whose file does not state its centre, rate or format has a refusal until the
+desktop has opened it once. Links are neither listed nor opened.
+
+A client can search and replay what the engine captured. `captureCatalog` gives
+the newest 2000 segments and gaps, and `captureSearch` the newest hits first. The
+engine looks at the oldest 10000 matches of a search, so a search with more needs
+a shorter time. `captureOccupancy` gives 2000 buckets at most. `problems` and
+`skipped` hold 50 at most. `minDurationNs`, `bucketNs` and `retainBytes` are
+decimal strings. No command starts or stops a recording by hand.
+
+`captureSettings` changes the engine's rolling capture and is the only settings
+change that also applies to the desktop. It takes effect after `restartEngine`,
+which `needsRestart` says. `retainBytes` is 0 for no limit or from 256 MiB, and
+`maxAgeSeconds` 0 for no limit or from 60; one the desktop stored and nobody can
+read is left out and named in `problems`. The capture deletes what is over its
+limits. An engine the gateway starts captures when the desktop's settings say so.
+Opening a `replayUri` closes the radio.
 
 **Memories.** The file belongs to the desktop and the gateway together.
 `revision` must be the current one or the command is refused, so two writers
 cannot overwrite each other. The gateway writes a new file and renames it.
 
-**Files.** `listRecordings`, `captureSettings` and, once it opens files,
-`openSource` accept only folders the desktop has allowed. A client cannot name
-any other path.
+**Files.** `openSource` takes only the addresses under Sources. `captureSettings`
+takes only the desktop's capture folder, its default one, the one it had before
+the client changed it, or a folder inside one of them. The recordings folder is
+not among them, because the capture deletes files where it writes. A client
+cannot name any other path.
 
 **Pictures.** `image` is the gateway's own number. It is never used for another
 picture while the gateway runs, and stays the same through an engine restart. The

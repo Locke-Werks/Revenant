@@ -269,6 +269,7 @@ qt_add_executable(revenant_ui
     models/front_end.h
     models/radio_memory_link.cpp
     models/recent_recordings.h
+    models/recording_folder.h
     models/recording_header.h
     models/recording_link.cpp
     models/recording_link.h
@@ -278,6 +279,7 @@ qt_add_executable(revenant_ui
     models/capture_browser.h
     models/capture_link.cpp
     models/capture_choice.h
+    models/capture_saved.h
     models/capture_settings.cpp
     models/capture_settings.h
     models/source_link.cpp

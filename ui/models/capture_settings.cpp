@@ -1,9 +1,12 @@
 #include "models/capture_settings.h"
 
+#include <utility>
+
 #include <QDir>
 #include <QSettings>
 #include <QStandardPaths>
 
+#include "models/capture_saved.h"
 #include "models/settings.h"
 
 namespace revenant::ui {
@@ -34,19 +37,17 @@ QString CaptureSettings::defaultFolderPath()
 CaptureChoice CaptureSettings::saved()
 {
     const QSettings store;
-    CaptureChoice choice;
-    choice.enabled = store.value(settings::kCaptureEnabled, kCaptureEnabledDefault).toBool();
-    QString folder = store.value(settings::kCaptureFolder).toString().trimmed();
-    if (folder.isEmpty()) {
-        folder = defaultFolderPath();
+    SavedCapture stored;
+    if (store.contains(settings::kCaptureEnabled)) {
+        stored.enabled = store.value(settings::kCaptureEnabled).toBool();
     }
-    choice.folder = folder.toStdWString();
-    // contains() and not an empty value, because empty is a real choice here:
-    // no limit. Only a key never written takes the default.
-    choice.retain = store.contains(settings::kCaptureRetain)
-                        ? trimmed(store.value(settings::kCaptureRetain).toString())
-                        : std::string(kCaptureRetainDefault);
-    choice.max_age = trimmed(store.value(settings::kCaptureMaxAge).toString());
+    stored.folder = store.value(settings::kCaptureFolder).toString().trimmed().toStdWString();
+    if (store.contains(settings::kCaptureRetain)) {
+        stored.retain = trimmed(store.value(settings::kCaptureRetain).toString());
+    }
+    stored.max_age = trimmed(store.value(settings::kCaptureMaxAge).toString());
+    CaptureChoice choice =
+        capture_choice_from(std::move(stored), defaultFolderPath().toStdWString());
     choice.audio_rate =
         store.value(settings::kHighRateAudio, false).toBool() ? kHighAudioRate : 0U;
     return choice;
