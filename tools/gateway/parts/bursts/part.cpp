@@ -10,7 +10,7 @@
 
 #include "models/burst_feed.h"
 #include "tools/gateway/commands.h"
-#include "tools/gateway/parts/rds/plain_text.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
@@ -73,7 +73,7 @@ constexpr std::size_t kMostBytes = 1024 * 1024;
             continue;
         }
         heard.push_back(JsonObject()
-                            .add_string("key", id.substr(0, at))
+                            .add_string("key", plain_text(std::string_view(id).substr(0, at), kMostMode))
                             .add_string("value", plain_text(std::string_view(id).substr(at + 1),
                                                             kMostHeardValue))
                             .str());

@@ -8,6 +8,12 @@
 
 namespace revenant::gateway {
 
+// What a file, an engine or a transmission may put into one field: a name, a
+// sentence about a fault, and what somebody said.
+inline constexpr std::size_t kMostPlainName = 128;
+inline constexpr std::size_t kMostPlainSentence = 500;
+inline constexpr std::size_t kMostPlainSpeech = 8 * 1024;
+
 // Control characters, C1 ones included, become spaces, and the text is cut to
 // `most` bytes without cutting a character. Bytes that are no UTF-8 are left to
 // json_string, which replaces them.

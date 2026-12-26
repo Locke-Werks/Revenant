@@ -93,6 +93,9 @@ bool OutQueue::empty() const
 
 std::optional<Bytes> OutQueue::next()
 {
+    if (!empty()) {
+        ++taken_;
+    }
     const auto pop = [](std::deque<Bytes>& queue) {
         Bytes frame = std::move(queue.front());
         queue.pop_front();

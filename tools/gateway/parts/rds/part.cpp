@@ -13,7 +13,7 @@
 #include "models/rds_services.h"
 #include "models/rds_text.h"
 #include "models/rds_view.h"
-#include "tools/gateway/parts/rds/plain_text.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 

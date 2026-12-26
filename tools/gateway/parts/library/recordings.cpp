@@ -12,12 +12,15 @@
 #include "tools/gateway/arguments.h"
 #include "tools/gateway/events.h"
 #include "tools/gateway/parts/library/folders.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr std::size_t kMostNotes = 8;
 
 constexpr std::string_view kMetaEnd = ".sigmf-meta";
 constexpr std::string_view kDataEnd = ".sigmf-data";
@@ -186,9 +189,13 @@ struct Found {
     if (item.duration_ns) {
         out.add_raw("durationNs", decimal(*item.duration_ns));
     }
-    out.add_raw("notes", strings(item.notes));
+    std::vector<std::string> notes;
+    for (std::size_t i = 0; i < std::min(item.notes.size(), kMostNotes); ++i) {
+        notes.push_back(plain_text(item.notes[i], kMostPlainSentence));
+    }
+    out.add_raw("notes", strings(notes));
     if (!item.refusal.empty()) {
-        out.add_string("refusal", item.refusal);
+        out.add_string("refusal", plain_text(item.refusal, kMostPlainSentence));
     }
     return out.str();
 }

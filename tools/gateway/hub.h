@@ -43,6 +43,9 @@ struct HubTiming {
     // After `foreground` turns on, when nothing has been heard since.
     std::chrono::milliseconds early_ping{5'000};
     std::chrono::milliseconds silent{45'000};
+    // Something waits for the client and it has taken nothing. Long enough for
+    // the largest message on a poor connection.
+    std::chrono::milliseconds stalled{120'000};
     std::chrono::milliseconds fast_reply{2'500};
     std::chrono::milliseconds slow_reply{60'000};
 };
@@ -139,6 +142,8 @@ private:
         Radio::PassbandWishes passbands;
         std::optional<Clock::time_point> gone_since;
         Clock::time_point heard{};
+        std::uint64_t taken = 0;  // of the line's queue, and since when
+        Clock::time_point taken_at{};
         Clock::time_point pinged{};
         std::optional<Clock::time_point> ping_at;
         // What this connection has been told, so that only changes are sent.

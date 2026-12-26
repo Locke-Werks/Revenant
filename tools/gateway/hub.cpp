@@ -177,7 +177,8 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
     seat.foreground = true;
     seat.rate = {};
     seat.gone_since.reset();
-    seat.heard = seat.pinged = now;
+    seat.heard = seat.pinged = seat.taken_at = now;
+    seat.taken = line.queue.taken();
     seat.ping_at.reset();
     seat.sent_lease.clear();
     seat.sent_source.clear();
@@ -1485,8 +1486,14 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
             continue;
         }
         someone = true;
-        if (now - seat->heard >= timing_.silent) {
-            close(*seat, "silent");
+        const OutQueue& queue = seat->line->queue;
+        if (queue.empty() || queue.taken() != seat->taken) {
+            seat->taken = queue.taken();
+            seat->taken_at = now;
+        }
+        const bool silent = now - seat->heard >= timing_.silent;
+        if (silent || now - seat->taken_at >= timing_.stalled) {
+            close(*seat, silent ? "silent" : "stalled");
             closed = true;
             if (holder_ != device) {
                 gone.push_back(device);

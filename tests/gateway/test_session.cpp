@@ -298,6 +298,7 @@ public:
                                          "--engine", "127.0.0.1:" + std::to_string(engine_port),
                                          "--token-file", (dir_.path / "token").string(),
                                          "--state-dir", (dir_.path / "state").string(),
+                                         "--memories", (dir_.path / "memories.json").string(),
                                          "--admin-pipe", pipe_};
         args.insert(args.end(), options_.begin(), options_.end());
         gateway = std::make_unique<Child>(program, args, dir_.path / "gateway.out");
@@ -663,6 +664,115 @@ TEST_CASE("a dropped client comes back to what it had", "[session]")
     REQUIRE(rig.come_back(phone).ok);
     CHECK(first->wait_closed(kSoon));
     CHECK(first->bye_reason() == "replaced");
+}
+
+// Every group of commands once, through a gateway and an engine that are both
+// real. What each does in detail is tested with its part.
+TEST_CASE("the features answer on a real engine", "[session]")
+{
+    Rig rig;
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const std::int64_t vrx = add_cw(phone);
+    const std::string which = R"("vrx":)" + std::to_string(vrx);
+    const auto ok = [&](const std::string& op, const std::string& args = "{}") {
+        const Reply reply = phone->call(op, args, Millis(60'000));
+        INFO(op << " " << args << ": " << reply.code << " " << reply.message);
+        CHECK(reply.ok);
+        return reply.result;
+    };
+    const auto refused = [&](const std::string& op, const std::string& args, std::string_view code) {
+        const Reply reply = phone->call(op, args, Millis(60'000));
+        INFO(op << " " << args << ": " << reply.code << " " << reply.message);
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == code);
+    };
+
+    for (const char* event : {"calibration", "transcriptionStatus", "bursts", "dv", "calls",
+                              "talkgroups", "timeShift", "memories"}) {
+        INFO(event);
+        CHECK(phone->wait_event(event, {}, kSoon).has_value());
+    }
+
+    // Noise, detection, calibration.
+    CHECK(ok("getCalibration").get("open").boolean());
+    ok("setCalibration", R"({"correctionPpb":100})");
+    ok("setRadioNoise", R"({"comb":true})");
+    ok("setDetection", R"({"minConfidence":0.5})");
+    CHECK(ok("setNoise", "{" + which + R"(,"blanker":true,"blankerDb":15})").get("vrx").integer() ==
+          vrx);
+
+    // Tuning and decoders.
+    CHECK(ok("setAft", "{" + which + R"(,"on":true})").get("aft").boolean());
+    ok("setAft", "{" + which + R"(,"on":false})");
+    ok("setAutoFilter", "{" + which + R"(,"on":true})");
+    CHECK(ok("listDecoders").get("decoders.0.name").exists());
+    CHECK(ok("setMode", "{" + which + R"(,"mode":"nfm"})").get("mode").string() == "nfm");
+    ok("setDecoders", "{" + which + R"(,"names":["pocsag"]})");
+    ok("setDecoders", "{" + which + R"(,"names":[]})");
+    refused("setRdsRegion", "{" + which + R"(,"region":"rds"})", "refused");
+    CHECK(ok("setMode", "{" + which + R"(,"mode":"wfm"})").get("mode").string() == "wfm");
+    ok("setRdsRegion", "{" + which + R"(,"region":"rds"})");
+    CHECK(phone->wait_event("rds", [&](const Json& j) { return j.get("vrx").integer() == vrx; },
+                            kSoon)
+              .has_value());
+
+    // Speech is left off: on, it would fetch a model.
+    ok("setTranscription", R"({"on":false})");
+    ok("setVrxTranscribe", "{" + which + R"(,"choice":"off"})");
+
+    // Pictures and bursts.
+    CHECK_FALSE(ok("listImages").get("items.0").exists());
+    refused("getImage", R"({"image":1})", "gone");
+    ok("clearImages");
+    ok("clearBursts");
+
+    // Voice and calls.
+    CHECK(ok("autoDv", R"({"on":true})").get("on").boolean());
+    ok("autoDv", R"({"on":false})");
+    ok("setTrunkRules", R"({"allow":"100, 200"})");
+    ok("setTrunkAliases", R"({"items":[{"system":"","talkgroup":200,"alias":"Public works"}]})");
+    ok("clearCalls");
+
+    // The library. This gateway has no desktop, so no folder is allowed.
+    ok("listRecordings");
+    ok("captureSettings");
+    ok("listVocoders");
+    ok("listPlugins");
+
+    // Memories, in this test's own file.
+    const Json list = ok("listMemories");
+    CHECK(list.get("writable").boolean());
+    const Json saved =
+        ok("saveMemory", R"({"item":{"name":"Beacon","hz":100000,"mode":"cw"},"revision":")" +
+                             list.get("revision").string() + "\"}");
+    CHECK(saved.get("item.name").string() == "Beacon");
+    refused("saveMemory",
+            R"({"item":{"name":"Late","hz":100001,"mode":"cw"},"revision":")" +
+                list.get("revision").string() + "\"}",
+            "refused");
+    CHECK(ok("exportMemories", R"({"format":"json"})").get("data").exists());
+
+    // Time shift: the rows of the past are marked as such.
+    ok("setTimeShift", R"({"seconds":30,"budgetBytes":"2147483648"})");
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":200})")
+                .ok);
+    const auto filled = phone->wait_event(
+        "timeShift",
+        [](const Json& j) {
+            const std::string from = j.get("oldestNs").string();
+            const std::string to = j.get("newestNs").string();
+            return !from.empty() && !to.empty() && std::stoll(to) - std::stoll(from) > 3'000'000'000;
+        },
+        Millis(30'000));
+    REQUIRE(filled.has_value());
+    const std::string at =
+        std::to_string(std::stoll(filled->json.get("newestNs").string()) - 2'500'000'000);
+    ok("startReplay", R"({"atNs":")" + at + R"("})");
+    ok("stopReplay");
+
+    CHECK(phone->faults().empty());
 }
 
 TEST_CASE("one client at a time has the radio", "[session]")

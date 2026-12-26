@@ -13,6 +13,7 @@
 #include "tools/gateway/arguments.h"
 #include "tools/gateway/events.h"
 #include "tools/gateway/parts/library/folders.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
@@ -20,8 +21,11 @@ namespace {
 
 [[nodiscard]] std::string first_of(const std::vector<std::string>& texts)
 {
-    const auto count = std::min(texts.size(), kMostProblems);
-    return strings({texts.begin(), texts.begin() + static_cast<std::ptrdiff_t>(count)});
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < std::min(texts.size(), kMostProblems); ++i) {
+        out.push_back(plain_text(texts[i], kMostPlainSentence));
+    }
+    return strings(out);
 }
 
 // The last `most` of a list as JSON.
@@ -39,7 +43,13 @@ template <class T, class Json>
 {
     std::vector<std::string> terms;
     for (const auto& [key, value] : hit.decoded) {
-        terms.push_back(JsonObject().add_string("key", key).add_string("value", value).str());
+        if (terms.size() == kMostHitTerms) {
+            break;
+        }
+        terms.push_back(JsonObject()
+                            .add_string("key", plain_text(key, kMostPlainName))
+                            .add_string("value", plain_text(value, kMostPlainName))
+                            .str());
     }
     return JsonObject()
         .add_raw("startNs", decimal(hit.start_ns))
@@ -48,8 +58,8 @@ template <class T, class Json>
         .add_i64("highHz", hit.freq_upper_hz)
         .add_raw("confidence", level(hit.confidence))
         .add_raw("snrDb", level(hit.snr_db))
-        .add_string("family", hit.family)
-        .add_string("decoder", hit.decoder)
+        .add_string("family", plain_text(hit.family, kMostPlainName))
+        .add_string("decoder", plain_text(hit.decoder, kMostPlainName))
         .add_raw("decoded", json_list(terms))
         .add_string("replayUri", hit.replay_uri)
         .str();

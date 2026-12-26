@@ -62,6 +62,8 @@ public:
     [[nodiscard]] std::optional<Bytes> next();
     [[nodiscard]] bool empty() const;
     [[nodiscard]] bool overflowed() const { return overflowed_; }
+    // Frames next() has given so far.
+    [[nodiscard]] std::uint64_t taken() const { return taken_; }
 
     struct Counters {
         std::uint64_t rows_sent = 0;
@@ -76,6 +78,7 @@ private:
     std::deque<Bytes> json_;
     std::size_t json_bytes_ = 0;
     bool overflowed_ = false;
+    std::uint64_t taken_ = 0;
     std::map<std::uint8_t, SpectrumRow> rows_;
     std::map<std::uint32_t, Bytes> passbands_;
     struct Picture {

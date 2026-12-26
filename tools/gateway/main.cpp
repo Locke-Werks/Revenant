@@ -59,6 +59,7 @@ struct Options {
     std::wstring pipe;
     bool loopback = false;
     bool desktop = true;
+    std::filesystem::path memories;
     HubTiming timing;
 };
 
@@ -83,6 +84,7 @@ void usage()
         "                      firewall and the adapters unread\n"
         "  --admin-pipe NAME   the local pipe's name\n"
         "  --no-desktop        do not read the desktop's settings or its last radio\n"
+        "  --memories PATH     this memories file and not the desktop's\n"
         "  --linger-ms N       how long a dropped client keeps the radio");
 }
 
@@ -205,6 +207,8 @@ void usage()
             options.state_dir = wide(value);
         } else if (arg == "--token-file") {
             options.token_file = wide(value);
+        } else if (arg == "--memories") {
+            options.memories = wide(value);
         } else if (arg == "--admin-pipe") {
             options.pipe = wide(value);
         } else if (arg == "--linger-ms") {
@@ -360,7 +364,9 @@ private:
         return link->owns_engine() ? capture->running() : std::nullopt;
     };
     MemoriesConfig memories;
-    if (options.desktop) {
+    if (!options.memories.empty()) {
+        memories.path = options.memories;
+    } else if (options.desktop) {
         memories.path = revenant::ui::default_memory_path();
     }
     const auto engine = std::make_shared<EngineHandle>(capture);

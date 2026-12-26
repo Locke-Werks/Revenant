@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include "tools/gateway/parts/rds/plain_text.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 

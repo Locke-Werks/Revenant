@@ -1,4 +1,5 @@
 #include "tools/gateway/parts/decoders/part.h"
+#include "tools/gateway/plain_text.h"
 
 #include <algorithm>
 #include <array>
@@ -501,7 +502,7 @@ std::string decoders_json(const std::vector<rpc::DecoderInfo>& decoders,
         const bool whole = reads_whole_band(d);
         items.push_back(JsonObject()
                             .add_string("name", d.name)
-                            .add_string("description", d.description)
+                            .add_string("description", plain_text(d.description, kMostPlainSentence))
                             .add_string("input", d.input == rpc::DecoderInput::ComplexBaseband
                                                      ? "complexBaseband"
                                                      : "realAudio")
@@ -638,7 +639,7 @@ std::string wideband_ended_event(const Tap& tap, std::string_view reason)
     return event("widebandEnded", JsonObject()
                                       .add_string("decoder", tap.decoder)
                                       .add_u64("tap", tap.tap)
-                                      .add_string("reason", reason));
+                                      .add_string("reason", plain_text(reason, kMostPlainSentence)));
 }
 
 std::span<const Operation> decoders_operations() { return kOperations; }

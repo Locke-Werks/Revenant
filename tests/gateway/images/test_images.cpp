@@ -13,6 +13,7 @@
 #include "models/decoded_images.h"
 #include "tests/gateway/support/cases.h"
 #include "tests/gateway/support/fake_bench.h"
+#include "tests/gateway/support/hostile.h"
 #include "tools/gateway/out_queue.h"
 #include "tools/gateway/parts/images/part.h"
 
@@ -743,4 +744,18 @@ TEST_CASE("The oldest pictures make room", "[gateway][images]")
         CHECK(rig.items().size() == 2);
         rig.check_closed(1, false);
     }
+}
+
+TEST_CASE("The names a picture comes with are cut and made text", "[gateway][images]")
+{
+    Rig rig;
+    rpc::DecodedImageEvent e;
+    e.kind = EventKind::Open;
+    e.decoder = e.mode = test::hostile();
+    e.image_id = 1;
+    e.width = 4;
+    rig.give(e, rig.vrx);
+    REQUIRE_FALSE(rig.bench.said.empty());
+    test::check_sound(rig.bench.said.back(), 4 * 1024);
+    test::check_sound(rig.list(), 4 * 1024);
 }

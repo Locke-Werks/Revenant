@@ -409,7 +409,7 @@ none.
 | event | served | fields | sent |
 | --- | --- | --- | --- |
 | `hello` | yes | `v`, `min`, `nonce` | first on every connection |
-| `bye` | yes | `reason` (`revoked`, `replaced`, `stopping`, `silent`, `flood`) | before the gateway closes |
+| `bye` | yes | `reason` (`revoked`, `replaced`, `stopping`, `silent`, `stalled`, `flood`) | before the gateway closes |
 | `ping` | yes | none | every 15 s, or 5 s after silence when `foreground` turns on |
 | `lease` | yes | `state` (`held`, `inUse`, `lost`), `holder`?, `since`? | after opening, and on every change |
 | `engine` | yes | `state` (`starting`, `up`, `down`), `detail`?, `exitReason`? | when it changes |
@@ -584,6 +584,13 @@ meanwhile are not sent and no flag tells of them. The client forgets any
 does not have whole, and asks for them one after another. For a picture that
 closed meanwhile, `height` and `complete` are in `listImages`.
 
+**Texts from outside.** What a file, a transmission or a plugin supplies is cut to
+a length: a name or a decoded term to 128 bytes, a sentence to 500, a transcript
+to 8 KiB, a decoded message to 32 KiB, and less where this page says so. All of
+it is valid UTF-8: a byte that is none becomes U+FFFD. Control characters are
+spaces, except in what `decoded` has, where they are escaped. A client shows such
+a text as it is and never as markup.
+
 ## Queues and priority
 
 One connection carries everything, so what waits in the gateway decides what is
@@ -598,14 +605,20 @@ empty:
    `history` is never dropped. With 48 MiB of image rows waiting new ones are
    dropped, and the picture's next frame says so.
 
+So a client that is slow with a picture gets its sound, replies and events as
+before, and no other client waits for it.
+
 About 64 KiB at most sits in the socket at once: the gateway stops writing while
 more than that is unacknowledged by the peer's TCP. A picture row can therefore
 delay sound by the time 64 KiB takes, 26 ms at 20 Mbit/s. When rows are replaced
 throughout a second the gateway halves its row rate, 60 to 30 to 15, and raises
 it a step after 5 s without a loss. A client may ask for less with `maxRate`.
 
-A gateway that has heard nothing for 45 s closes with `silent`. A client that
-has heard nothing for 30 s reconnects.
+A gateway that has heard nothing for 45 s closes with `silent`. One whose client
+takes nothing for 2 minutes while something waits for it closes with `stalled`,
+also when that client still sends. What waited is given up then. A client that
+has heard nothing for 30 s reconnects. A reason a client does not know means the
+same as `stopping`.
 
 ## Limits and rules
 

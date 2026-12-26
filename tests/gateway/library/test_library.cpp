@@ -17,6 +17,7 @@
 
 #include "tests/gateway/support/cases.h"
 #include "tests/gateway/support/fake_bench.h"
+#include "tests/gateway/support/hostile.h"
 #include "tests/support/temp_path.h"
 #include "tools/gateway/parts/library/capture.h"
 #include "tools/gateway/parts/library/folders.h"
@@ -758,4 +759,23 @@ TEST_CASE("The capture folder stays inside the desktop's", "[gateway][library]")
     // The desktop's own choice can be taken up again.
     CHECK(text(parsed(bench.send("captureSettings", folder_args(capture))), "folder") == capture);
     CHECK_FALSE(bench.send("captureSettings", folder_args(desk.outside.string())).has_value());
+}
+
+TEST_CASE("What a capture and a file's own words hold is cut and made text", "[gateway][library]")
+{
+    // Short and few enough that 600 of them fit in memory, and past every bound.
+    const std::string bad = gateway::test::hostile(1'000);
+    rpc::CaptureHit hit;
+    hit.family = hit.decoder = bad;
+    hit.decoded.assign(20, {bad, bad});
+    rpc::CaptureSearchResult result;
+    result.hits.assign(600, hit);
+    // What waits for a client may be 4 MiB in all, and as_args reads only what a
+    // client may send.
+    CHECK(search_json(result, kMostHits).size() < 3 * 1024 * 1024);
+    gateway::test::check_sound(search_json(result, 50), 512 * 1024);
+
+    rpc::CaptureCatalog catalog;
+    catalog.problems.assign(5'000, bad);
+    gateway::test::check_sound(catalog_json(catalog), 128 * 1024);
 }

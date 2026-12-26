@@ -8,7 +8,9 @@
 
 #include "tests/gateway/support/cases.h"
 #include "tests/gateway/support/fake_bench.h"
+#include "tests/gateway/support/hostile.h"
 #include "tools/gateway/parts/voice/aliases.h"
+#include "tools/gateway/parts/voice/call_rows.h"
 #include "tools/gateway/parts/voice/part.h"
 #include "tools/gateway/parts/voice/rules.h"
 
@@ -656,4 +658,19 @@ TEST_CASE("Auto DV leaves the client's own word on plugins alone", "[gateway][vo
     s.send("autoDv", R"({"on":true})");
     s.send("autoDv", R"({"on":false})");
     CHECK_FALSE(s.bench.engine.called("set_plugin_receivers true"));
+}
+
+TEST_CASE("Names of calls and trunks are cut and made text", "[gateway][voice]")
+{
+    const std::string bad = test::hostile();
+    ui::CallRow row;
+    row.protocol = row.system = row.target = row.source = row.owner = bad;
+    test::check_sound(call_row_json(row, {}), 8 * 1024);
+
+    TrunkState trunk;
+    trunk.note = trunk.fault = trunk.system = bad;
+    rpc::TrunkCallInfo call;
+    call.skip = call.end_reason = bad;
+    trunk.calls.assign(5'000, call);
+    test::check_sound(trunk_event(trunk, {}, nullptr), 256 * 1024);
 }

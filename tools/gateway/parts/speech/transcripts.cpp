@@ -9,6 +9,7 @@
 #include "models/transcription.h"
 #include "tools/gateway/events.h"
 #include "tools/gateway/parts/decoders/part.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
@@ -68,7 +69,7 @@ JsonObject transcription_fields(const rpc::TranscriptionStatus& status, const st
     JsonObject o;
     o.add_bool("enabled", status.enabled)
         .add_string("state", state_name(status.model_state))
-        .add_string("model", status.model_name);
+        .add_string("model", plain_text(status.model_name, kMostPlainName));
     if (status.model_state == rpc::TranscriptionModelState::Downloading &&
         status.bytes_total != 0) {
         // Whole hundredths: a step finer than that is an event for nothing.
@@ -79,7 +80,7 @@ JsonObject transcription_fields(const rpc::TranscriptionStatus& status, const st
         .add_u64("rejected", status.rejected)
         .add_double("lastLatencyMs", std::round(status.last_latency_ms));
     if (const std::string& why = fault.empty() ? status.detail : fault; !why.empty()) {
-        o.add_string("fault", why);
+        o.add_string("fault", plain_text(why, kMostPlainSentence));
     }
     return o;
 }
@@ -145,11 +146,11 @@ std::string transcript_event(std::uint32_t vrx, const rpc::Transcript& t, const 
         o.add_u64("vrx", vrx);
     }
     o.add_u64("sequence", t.sequence)
-        .add_string("text", t.text)
+        .add_string("text", plain_text(t.text, kMostPlainSpeech))
         .add_i64("centerHz", t.center_hz)
         .add_i64("lowHz", t.low_hz)
         .add_i64("highHz", t.high_hz)
-        .add_string("mode", t.mode)
+        .add_string("mode", plain_text(t.mode, kMostPlainName))
         .add_raw("confidence", level(t.confidence))
         .add_raw("noSpeechProb", level(t.no_speech_prob));
     if (const auto talkgroup = talkgroup_of(t)) {

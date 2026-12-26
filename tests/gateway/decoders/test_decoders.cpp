@@ -9,6 +9,7 @@
 #include "core/rpc/decoders.h"
 #include "tests/gateway/support/cases.h"
 #include "tests/gateway/support/fake_bench.h"
+#include "tests/gateway/support/hostile.h"
 #include "tools/gateway/parts/decoders/part.h"
 
 using namespace revenant;
@@ -592,4 +593,19 @@ TEST_CASE("A decoder on the whole band stays at its frequency", "[gateway][decod
         CHECK(last_said(f.bench).get_string("reason") == "no");
         CHECK(running(f.bench) == 0);
     }
+}
+
+TEST_CASE("What a decoder says is cut and made text", "[gateway][decoders]")
+{
+    const std::string bad = test::hostile();
+    rpc::DecodedMessage m;
+    m.decoder = m.kind = m.text = bad;
+    m.fields.assign(5'000, {bad, bad});
+    test::check_sound(decoded_event(1, 0, m, 0, 0), 256 * 1024);
+
+    rpc::DecoderInfo d;
+    d.name = "own";
+    d.description = bad;
+    test::check_sound(decoders_json({d}, {}), 4 * 1024);
+    test::check_sound(wideband_ended_event({}, bad), 4 * 1024);
 }

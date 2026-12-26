@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "models/decoded_images.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
@@ -16,8 +17,6 @@ namespace {
 using ui::DecodedImage;
 using ui::DecodedImageState;
 using EventKind = rpc::DecodedImageEvent::Kind;
-
-constexpr std::size_t kMostNameBytes = 64;
 
 constexpr Argument kGetImage[] = {{"image", Kind::Whole, true, 1.0, kId}};
 constexpr Operation kOperations[] = {
@@ -256,8 +255,8 @@ private:
         rpc::DecodedImageEvent own = event;
         own.vrx = from.vrx;
         own.image_id = number;
-        own.decoder.resize(std::min(own.decoder.size(), kMostNameBytes));
-        own.mode.resize(std::min(own.mode.size(), kMostNameBytes));
+        own.decoder = plain_text(own.decoder, kMostPlainName);
+        own.mode = plain_text(own.mode, kMostPlainName);
         static_cast<void>(store_.apply(own, unix_ms()));
         live_[from] = Live{number, engine};
         bench.say(image_event(item_of(*find(number))));

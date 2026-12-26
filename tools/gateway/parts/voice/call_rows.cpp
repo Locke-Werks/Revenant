@@ -5,6 +5,7 @@
 
 #include "models/trunk_aliases.h"
 #include "tools/gateway/events.h"
+#include "tools/gateway/plain_text.h"
 
 namespace revenant::gateway {
 
@@ -35,20 +36,20 @@ std::string call_row_json(const ui::CallRow& row, const AliasTable& aliases)
 {
     JsonObject o;
     o.add_u64("id", row.serial)
-        .add_string("protocol", row.protocol)
-        .add_string("system", row.system)
-        .add_string("target", row.target);
+        .add_string("protocol", plain_text(row.protocol, kMostPlainName))
+        .add_string("system", plain_text(row.system, kMostPlainName))
+        .add_string("target", plain_text(row.target, kMostPlainName));
     if (const std::string* alias = alias_for(row, aliases)) {
         o.add_string("alias", *alias);
     }
-    return o.add_string("source", row.source)
+    return o.add_string("source", plain_text(row.source, kMostPlainName))
         .add_bool("group", row.group)
         .add_bool("encrypted", row.encrypted)
         .add_bool("emergency", row.emergency)
         .add_i64("frequencyHz", row.frequency_hz)
         .add_u64("vrx", row.vrx)
         .add_i64("slot", row.slot)
-        .add_string("owner", row.owner)
+        .add_string("owner", plain_text(row.owner, kMostPlainName))
         .add_i64("firstMs", row.first_ms)
         .add_i64("lastMs", row.last_ms)
         .add_string("state", row.granted ? "granted" : row.active ? "live" : "ended")
@@ -150,10 +151,10 @@ std::string trunk_event(const TrunkState& trunk, const AliasTable& aliases, cons
             o.add_i64("endMs", call.end_ns / 1'000'000);
         }
         if (!call.skip.empty()) {
-            o.add_string("skip", call.skip);
+            o.add_string("skip", plain_text(call.skip, kMostPlainName));
         }
         if (!call.end_reason.empty()) {
-            o.add_string("endReason", call.end_reason);
+            o.add_string("endReason", plain_text(call.end_reason, kMostPlainName));
         }
         calls.push_back(o.str());
     }
@@ -164,10 +165,10 @@ std::string trunk_event(const TrunkState& trunk, const AliasTable& aliases, cons
         .add_u64("tsbks", trunk.tsbks)
         .add_u64("grants", trunk.grants);
     if (!trunk.note.empty()) {
-        out.add_string("note", trunk.note);
+        out.add_string("note", plain_text(trunk.note, kMostPlainSentence));
     }
     if (!trunk.fault.empty()) {
-        out.add_string("fault", trunk.fault);
+        out.add_string("fault", plain_text(trunk.fault, kMostPlainSentence));
     }
     out.add_raw("calls", json_list(calls));
     if (rules != nullptr) {

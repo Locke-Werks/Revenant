@@ -19,6 +19,8 @@ namespace revenant::gateway {
 inline constexpr std::uint32_t kMostHits = 500;
 inline constexpr std::size_t kMostSegments = 2000;
 inline constexpr std::int64_t kMostBuckets = 2000;
+// Of what was decoded, in one hit. With 500 hits a reply stays under 4 MiB.
+inline constexpr std::size_t kMostHitTerms = 16;
 // Sentences about files that would not read.
 inline constexpr std::size_t kMostProblems = 50;
 

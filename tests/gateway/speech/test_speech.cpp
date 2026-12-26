@@ -7,6 +7,7 @@
 
 #include "tests/gateway/support/cases.h"
 #include "tests/gateway/support/fake_bench.h"
+#include "tests/gateway/support/hostile.h"
 #include "tools/gateway/parts/speech/part.h"
 #include "tools/gateway/parts/speech/transcripts.h"
 
@@ -458,4 +459,24 @@ TEST_CASE("The talkgroup and system of a transcript", "[gateway][speech]")
     CHECK(system_of(t) == "NAC 293");
     t.fields = {{"talkgroup", std::int64_t{-1}}};
     CHECK_FALSE(talkgroup_of(t).has_value());
+}
+
+TEST_CASE("A transcript is cut and made text", "[gateway][speech]")
+{
+    const std::string bad = test::hostile();
+    rpc::Transcript t;
+    t.text = t.mode = bad;
+    // A key that comes twice stays twice, in its order.
+    t.fields = {{"nac", std::int64_t{1}}, {"nac", std::int64_t{2}}, {bad, bad}};
+    const std::string json = transcript_event(1, t, {}, std::string("Fire"));
+    test::check_sound(json, 80 * 1024);
+    CHECK(json.find(R"({"key":"nac","value":1},{"key":"nac","value":2})") != std::string::npos);
+
+    t.fields.assign(5'000, {bad, bad});
+    test::check_sound(transcript_event(1, t, {}, {}), 80 * 1024);
+
+    rpc::TranscriptionStatus status;
+    status.model_name = status.detail = bad;
+    test::check_sound(transcription_status_event(status, {}), 4 * 1024);
+    test::check_sound(transcription_status_event(status, bad), 4 * 1024);
 }

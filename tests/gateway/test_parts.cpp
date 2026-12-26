@@ -4,12 +4,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -18,6 +21,7 @@
 #include "tests/gateway/support/fake_client.h"
 #include "tests/support/temp_path.h"
 #include "tools/gateway/hub.h"
+#include "tools/gateway/parts/bursts/part.h"
 
 using namespace revenant;
 using namespace revenant::gateway;
@@ -65,7 +69,12 @@ public:
         bench.tell("greeting", R"({"event":"greeting"})");
     }
     void stopped() override { log.push_back("stopped"); }
-    void reset() override { log.push_back("reset"); }
+    void reset() override
+    {
+        log.push_back("reset");
+        ++resets;
+    }
+    std::atomic<int> resets = 0;
     void leaving(Bench&) override { log.push_back("leaving"); }
     void receivers_changed(Bench&) override { log.push_back("receivers"); }
     void source_changed(Bench&) override { log.push_back("source"); }
@@ -136,7 +145,7 @@ struct Rig {
     std::vector<Device> paired;
     std::uint64_t next_id = 100;
 
-    Rig()
+    explicit Rig(HubTiming timing = {})
     {
         std::filesystem::create_directories(folder);
         devices = std::move(*DeviceStore::open(folder));
@@ -162,8 +171,9 @@ struct Rig {
         probe = part.get();
         Parts parts;
         parts.push_back(std::move(part));
+        parts.push_back(make_bursts());
         hub = std::make_unique<Hub>(
-            std::move(config), HubTiming{}, *devices, DesktopReaders{nothing, nothing, {}},
+            std::move(config), timing, *devices, DesktopReaders{nothing, nothing, {}},
             [this](std::function<void()> task) {
                 {
                     const std::lock_guard lock(mutex);
@@ -192,8 +202,9 @@ struct Rig {
         return hub->attach(opened, {}, line);
     }
 
-    // The loop's own work until something is so, or not within 5 s.
-    [[nodiscard]] bool until(PhoneLine& line, const std::function<bool()>& so)
+    // The loop's own work until something is so, or not within 5 s. The client
+    // takes what waits for it, unless it is one that does not read.
+    [[nodiscard]] bool until(PhoneLine& line, const std::function<bool()>& so, bool reads = true)
     {
         const auto end = std::chrono::steady_clock::now() + 5s;
         while (std::chrono::steady_clock::now() < end) {
@@ -207,7 +218,7 @@ struct Rig {
                 task();
             }
             hub->tick(Hub::Clock::now());
-            while (auto frame = line.queue.next()) {
+            while (auto frame = reads ? line.queue.next() : std::nullopt) {
                 if ((*frame)[4] == 0) {
                     received.emplace_back(frame->begin() + 5, frame->end());
                 }
@@ -255,6 +266,17 @@ struct Rig {
             const std::unique_lock lock(probe->mutex, std::try_to_lock);
             return lock && !probe->todo;
         }));
+    }
+    // For a test that cannot let the client read. False while the lane is busy.
+    [[nodiscard]] bool heard_on_lane(const std::string& text)
+    {
+        auto there = std::make_shared<std::atomic<int>>(0);
+        std::unique_lock lock(probe->mutex);
+        probe->todo = [this, there, text](Bench&) {
+            *there = std::ranges::find(probe->log, text) != probe->log.end() ? 1 : 2;
+        };
+        probe->finished.wait_for(lock, 200ms, [&] { return *there != 0; });
+        return *there == 1;
     }
     [[nodiscard]] bool heard(PhoneLine& line, const std::string& text)
     {
@@ -414,5 +436,123 @@ TEST_CASE("Receivers a part opens, and addresses it knows", "[gateway][parts]")
         CHECK(bench.keep("probe:x", {}));
         CHECK_FALSE(bench.kept("probe:x").has_value());
     });
+    rig.hub->detach(id);
+}
+
+namespace {
+
+constexpr std::size_t kRowsBytes = 32 * 1024;
+
+void picture(Bench& bench, std::size_t frames)
+{
+    for (std::size_t i = 0; i < frames; ++i) {
+        ImageRows rows;
+        rows.image = 1;
+        rows.first_row = static_cast<std::uint32_t>(i);
+        rows.rows = 1;
+        rows.width = kRowsBytes;
+        rows.px.assign(kRowsBytes, 7);
+        bench.image(std::move(rows));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("Pictures nobody takes hold up nothing else", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+    PhoneLine other;
+    const LineId second = rig.attach(1, other);
+    REQUIRE(rig.until(other, [] { return true; }));
+
+    {
+        const std::lock_guard lock(rig.probe->mutex);
+        rig.probe->todo = [](Bench& bench) { picture(bench, 200); };
+    }
+    REQUIRE(rig.until(line, [&] { return line.queue.image_bytes() >= 200 * kRowsBytes; }, false));
+
+    // Its own command is run, and the reply is the next thing it is sent.
+    REQUIRE(rig.hub->message(id, R"({"id":7,"op":"echo","args":{"text":"now"}})"));
+    REQUIRE(rig.until(line, [&] { return rig.heard_on_lane("commanded echo"); }, false));
+    SoundPacket packet;
+    packet.opus.assign(100, 1);
+    line.queue.sound(packet);
+    CHECK((*line.queue.next())[4] == static_cast<std::uint8_t>(FrameType::Sound));
+    const std::size_t waiting = line.queue.image_bytes();
+    bool replied = false;
+    while (!replied) {
+        const auto frame = line.queue.next();
+        REQUIRE(frame.has_value());
+        REQUIRE((*frame)[4] == static_cast<std::uint8_t>(FrameType::Json));
+        replied = std::string(frame->begin() + 5, frame->end()).starts_with(R"({"id":7,"ok":true)");
+    }
+    CHECK(line.queue.image_bytes() == waiting);
+
+    // And another client is served meanwhile.
+    CHECK(rig.ask(second, other, "rename", R"({"name":"Kitchen"})").find("Kitchen") !=
+          std::string::npos);
+    CHECK(line.queue.image_bytes() == waiting);
+    CHECK(line.ended.empty());
+    rig.hub->detach(second);
+    rig.hub->detach(id);
+}
+
+TEST_CASE("A client that sends and never reads is closed as stalled", "[gateway][parts]")
+{
+    HubTiming timing;
+    timing.stalled = 400ms;
+    timing.linger = 200ms;
+    Rig rig(timing);
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+
+    // One that has nothing to take is not stalled, however long that lasts.
+    const auto quiet = std::chrono::steady_clock::now() + 600ms;
+    REQUIRE(rig.until(line, [&] { return std::chrono::steady_clock::now() > quiet; }));
+    CHECK(line.ended.empty());
+
+    {
+        const std::lock_guard lock(rig.probe->mutex);
+        rig.probe->todo = [](Bench& bench) { picture(bench, 200); };
+    }
+    REQUIRE(rig.until(line, [&] {
+        rig.hub->heard(id);
+        return !line.ended.empty();
+    }, false));
+    CHECK(line.ended == "stalled");
+
+    // Nobody comes back, so the radio and what the parts hold are given up,
+    // without waiting for the next client.
+    const int before = rig.probe->resets;
+    PhoneLine nobody;
+    CHECK(rig.until(nobody, [&] { return rig.probe->resets > before; }));
+    PhoneLine again;
+    static_cast<void>(rig.attach(0, again));
+    CHECK(rig.gets(again, R"("event":"greeting")"));
+    CHECK(again.queue.image_bytes() == 0);
+}
+
+TEST_CASE("Only the client with the radio clears the bursts", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"bursts")"));
+    PhoneLine other;
+    const LineId second = rig.attach(1, other);
+
+    CHECK(rig.ask(second, other, "clearBursts").find("no_lease") != std::string::npos);
+    CHECK(rig.ask(id, line, "clearBursts").find(R"("ok":true)") != std::string::npos);
+
+    // Whoever has the radio next is told the list as it is then.
+    rig.received.clear();
+    static_cast<void>(rig.ask(second, other, "takeOver"));
+    CHECK(rig.gets(other, R"("event":"bursts","whole":true)"));
+    CHECK(rig.ask(id, line, "clearBursts").find("no_lease") != std::string::npos);
+    rig.hub->detach(second);
     rig.hub->detach(id);
 }
