@@ -1,10 +1,7 @@
 #include "models/burst_timeline_model.h"
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include <QDateTime>
@@ -13,7 +10,6 @@
 #include <QVariantMap>
 
 #include "models/capture_browser.h"
-#include "models/decoded_log.h"
 #include "models/engine_link.h"
 
 namespace revenant::ui {
@@ -22,33 +18,9 @@ namespace {
 
 constexpr std::int64_t kMsNs = 1'000'000;
 
-// Adopted receivers share the observation key space with detector tracks, so
-// they are kept in the top half where no detector id will reach.
-constexpr std::uint64_t kReceiverSource = 1ULL << 63;
-
-// The decoded fields a burst is labelled with: who and on what, never the
-// payload. Every key here is one a decoder in core/rpc/decoders.h publishes.
-constexpr std::array<std::string_view, 15> kIdKeys{
-    "talkgroup", "source",   "source_address", "destination", "destination_address",
-    "callsign",  "my",       "ur",             "rpt1",        "rpt2",
-    "mmsi",      "address",  "nac",            "pi",          "unit",
-};
-
 [[nodiscard]] std::int64_t wall_now_ns()
 {
     return QDateTime::currentMSecsSinceEpoch() * kMsNs;
-}
-
-[[nodiscard]] std::vector<std::string> ids_of(const std::vector<rpc::DecodedField>& fields)
-{
-    std::vector<std::string> out;
-    for (const rpc::DecodedField& field : fields) {
-        if (std::find(kIdKeys.begin(), kIdKeys.end(), field.key) == kIdKeys.end()) {
-            continue;
-        }
-        out.push_back(field.key + "=" + field_value_text(field.key, field.value));
-    }
-    return out;
 }
 
 [[nodiscard]] QString mhz_text(std::int64_t hz)
@@ -82,16 +54,14 @@ void BurstTimelineModel::setLink(QObject* link)
         disconnect(link_, nullptr, this, nullptr);
     }
     link_ = engine;
-    track_seen_.clear();
+    feed_.forget_tracks();
     if (link_ != nullptr) {
         connect(link_, &EngineLink::detectionsChanged, this, &BurstTimelineModel::on_detections);
         connect(link_, &EngineLink::transcriptsArrived, this, &BurstTimelineModel::on_transcripts);
         connect(link_, &EngineLink::burstDecodedArrived, this, &BurstTimelineModel::on_decoded);
         connect(link_, &EngineLink::captureHitsChanged, this,
                 &BurstTimelineModel::on_capture_hits);
-        // A new engine starts its sample count again, so the per-track marks
-        // from the last one would hold every track back.
-        connect(link_, &EngineLink::connectionChanged, this, [this] { track_seen_.clear(); });
+        connect(link_, &EngineLink::connectionChanged, this, [this] { feed_.forget_tracks(); });
         // What arrived before the timeline was opened is skipped rather than
         // replayed: its detections are already gone, so it would attach to
         // nothing.
@@ -113,7 +83,7 @@ double BurstTimelineModel::nowMs() const
 QVariantList BurstTimelineModel::lanes() const
 {
     QVariantList out;
-    for (const std::int64_t hz : timeline_.lanes()) {
+    for (const std::int64_t hz : timeline().lanes()) {
         out.append(QVariantMap{{QStringLiteral("hz"), static_cast<double>(hz)},
                                {QStringLiteral("label"), mhz_text(hz)}});
     }
@@ -122,10 +92,10 @@ QVariantList BurstTimelineModel::lanes() const
 
 double BurstTimelineModel::oldestMs() const
 {
-    if (timeline_.bursts().empty()) {
+    if (timeline().bursts().empty()) {
         return nowMs();
     }
-    return static_cast<double>(timeline_.bursts().front().start_ns / kMsNs);
+    return static_cast<double>(timeline().bursts().front().start_ns / kMsNs);
 }
 
 bool BurstTimelineModel::captureAvailable() const
@@ -138,7 +108,7 @@ QVariantList BurstTimelineModel::bursts(double fromMs, double toMs) const
     QVariantList out;
     const auto from = static_cast<std::int64_t>(fromMs) * kMsNs;
     const auto to = static_cast<std::int64_t>(toMs) * kMsNs;
-    for (const Burst* b : timeline_.visible(from, to)) {
+    for (const Burst* b : timeline().visible(from, to)) {
         QStringList ids;
         for (const std::string& id : b->ids()) {
             ids.append(QString::fromStdString(id));
@@ -166,7 +136,7 @@ bool BurstTimelineModel::exportCsv(double fromMs, double toMs, const QUrl& file)
 {
     const auto from = static_cast<std::int64_t>(fromMs) * kMsNs;
     const auto to = static_cast<std::int64_t>(toMs) * kMsNs;
-    const std::vector<const Burst*> shown = timeline_.visible(from, to);
+    const std::vector<const Burst*> shown = timeline().visible(from, to);
     const QString path = file.isLocalFile() ? file.toLocalFile() : file.toString();
     QFile out(path);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -182,7 +152,7 @@ bool BurstTimelineModel::exportCsv(double fromMs, double toMs, const QUrl& file)
 
 void BurstTimelineModel::tune(qulonglong id)
 {
-    const Burst* b = timeline_.find(id);
+    const Burst* b = timeline().find(id);
     if (b == nullptr || link_ == nullptr) {
         return;
     }
@@ -195,7 +165,7 @@ void BurstTimelineModel::tune(qulonglong id)
 
 void BurstTimelineModel::openCapture(qulonglong id)
 {
-    const Burst* b = timeline_.find(id);
+    const Burst* b = timeline().find(id);
     if (b == nullptr || link_ == nullptr) {
         return;
     }
@@ -224,7 +194,7 @@ void BurstTimelineModel::openCapture(qulonglong id)
 
 void BurstTimelineModel::clear()
 {
-    timeline_.clear();
+    feed_.clear();
     emit changed();
 }
 
@@ -241,7 +211,7 @@ void BurstTimelineModel::on_capture_hits()
         return;
     }
     const std::uint64_t id = std::exchange(capture_pending_, 0);
-    const Burst* b = timeline_.find(id);
+    const Burst* b = timeline().find(id);
     if (b == nullptr) {
         return;
     }
@@ -264,51 +234,14 @@ void BurstTimelineModel::on_capture_hits()
     set_note(QStringLiteral("replaying %1 from the capture").arg(mhz_text(b->center_hz)));
 }
 
-std::int64_t BurstTimelineModel::sample_to_ns(std::uint64_t sample) const
-{
-    if (rate_ <= 0.0) {
-        return anchor_ns_;
-    }
-    const double back = (static_cast<double>(anchor_sample_) - static_cast<double>(sample)) / rate_;
-    return anchor_ns_ - static_cast<std::int64_t>(back * 1e9);
-}
-
 void BurstTimelineModel::on_detections()
 {
     if (link_ == nullptr) {
         return;
     }
-    rate_ = static_cast<double>(link_->sourceRate());
-    anchor_sample_ = static_cast<std::uint64_t>(link_->lastDecisionSample());
-    anchor_ns_ = wall_now_ns();
-    if (rate_ <= 0.0) {
-        return;
-    }
-    for (const rpc::Detection& d : link_->detections()) {
-        if (d.last_detected == 0) {
-            continue;
-        }
-        auto [it, fresh] = track_seen_.try_emplace(d.id, d.first_seen);
-        if (!fresh && it->second >= d.last_detected) {
-            continue;
-        }
-        BurstObservation obs;
-        obs.source = d.id;
-        obs.center_hz = d.center_hz;
-        obs.bandwidth_hz = d.bandwidth_hz;
-        obs.start_ns = sample_to_ns(std::max(d.first_seen, it->second));
-        obs.end_ns = sample_to_ns(d.last_detected);
-        obs.snr_db = d.snr_2500_db;
-        if (d.label.kind != rpc::LabelKind::Unknown) {
-            obs.mode = d.label.name;
-        }
-        it->second = d.last_detected;
-        timeline_.observe(obs);
-    }
-    // Ids are never reused, so a long session would otherwise keep every one.
-    if (track_seen_.size() > 8192) {
-        track_seen_.clear();
-    }
+    feed_.anchor(static_cast<std::uint64_t>(link_->lastDecisionSample()),
+                 static_cast<double>(link_->sourceRate()), wall_now_ns());
+    feed_.detections(link_->detections());
 }
 
 void BurstTimelineModel::on_transcripts()
@@ -322,22 +255,7 @@ void BurstTimelineModel::on_transcripts()
             continue;
         }
         caption_serial_ = entry.serial;
-        const rpc::Transcript& t = entry.transcript;
-        vrx_hz_[t.vrx] = t.center_hz;
-        BurstAttachment att;
-        att.kind = BurstAttachmentKind::Transcript;
-        att.hz = t.center_hz;
-        if (rate_ > 0.0 && t.source_end > 0) {
-            att.start_ns = sample_to_ns(t.source_start);
-            att.end_ns = sample_to_ns(t.source_end);
-        } else {
-            att.start_ns = now - static_cast<std::int64_t>(t.latency_ms * 1e6);
-            att.end_ns = att.start_ns;
-        }
-        att.origin = t.mode;
-        att.text = t.text;
-        att.ids = ids_of(t.fields);
-        timeline_.attach(std::move(att), now);
+        feed_.transcript(entry.transcript, now);
     }
     emit changed();
 }
@@ -353,29 +271,9 @@ void BurstTimelineModel::on_decoded()
             continue;
         }
         decoded_serial_ = entry.serial;
-        const rpc::DecodedMessage& m = entry.message;
-        auto hz = static_cast<std::int64_t>(link_->burstReceiverHz(m.vrx));
-        if (hz == 0) {
-            const auto known = vrx_hz_.find(m.vrx);
-            if (known == vrx_hz_.end()) {
-                continue;
-            }
-            hz = known->second;
-        }
-        BurstAttachment att;
-        att.kind = BurstAttachmentKind::Decoded;
-        att.hz = hz;
-        // Stamped when it completed; its own span says how long it took.
-        att.end_ns = entry.arrived_ms * kMsNs;
-        att.start_ns = att.end_ns;
-        if (m.sample_rate > 0 && m.end_sample > m.start_sample) {
-            att.start_ns -= static_cast<std::int64_t>(static_cast<double>(m.end_sample - m.start_sample) /
-                                                      static_cast<double>(m.sample_rate) * 1e9);
-        }
-        att.origin = m.decoder;
-        att.text = m.text.empty() ? m.decoder + " " + m.kind : m.decoder + ": " + m.text;
-        att.ids = ids_of(m.fields);
-        timeline_.attach(std::move(att), now);
+        feed_.decoded(entry.message,
+                      static_cast<std::int64_t>(link_->burstReceiverHz(entry.message.vrx)),
+                      entry.arrived_ms * kMsNs, now);
     }
     emit changed();
 }
@@ -394,19 +292,16 @@ void BurstTimelineModel::on_tick()
             if (hz <= 0.0) {
                 continue;
             }
-            BurstObservation obs;
-            obs.source = kReceiverSource | e.value(QStringLiteral("key")).toULongLong();
-            obs.center_hz = static_cast<std::int64_t>(hz);
-            obs.bandwidth_hz = static_cast<std::int64_t>(e.value(QStringLiteral("highHz")).toDouble() -
-                                                         e.value(QStringLiteral("lowHz")).toDouble());
-            obs.start_ns = now - tick_.interval() * kMsNs;
-            obs.end_ns = now;
-            obs.mode = e.value(QStringLiteral("mode")).toString().toStdString();
-            obs.snr_db = 0.0;
-            timeline_.observe(obs);
+            BurstReceiver r;
+            r.key = e.value(QStringLiteral("key")).toULongLong();
+            r.hz = static_cast<std::int64_t>(hz);
+            r.bandwidth_hz = static_cast<std::int64_t>(e.value(QStringLiteral("highHz")).toDouble() -
+                                                       e.value(QStringLiteral("lowHz")).toDouble());
+            r.mode = e.value(QStringLiteral("mode")).toString().toStdString();
+            feed_.receiver(r, now - tick_.interval() * kMsNs, now);
         }
     }
-    timeline_.tick(now);
+    feed_.tick(now);
     emit changed();
 }
 

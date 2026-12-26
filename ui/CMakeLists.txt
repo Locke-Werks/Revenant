@@ -287,6 +287,7 @@ qt_add_executable(revenant_ui
     models/transcription.h
     models/window_raise.h
     # Burst timeline (feature #4).
+    models/burst_feed.h
     models/burst_link.cpp
     models/burst_timeline.h
     models/burst_timeline_model.cpp
@@ -869,6 +870,7 @@ if(REVENANT_UI_TESTS)
             tests/test_transcription.cpp
             tests/test_window_raise.cpp
             # Burst timeline (feature #4).
+            tests/test_burst_feed.cpp
             tests/test_burst_timeline.cpp
             # The span's persistence and 3D views.
             tests/test_persistence_grid.cpp

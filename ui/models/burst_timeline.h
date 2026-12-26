@@ -2,9 +2,9 @@
 // frequency, with what was said and decoded during each pinned to it.
 //
 // Qt-free and wire-free, so ui/tests can link it, on the argument
-// models/capture_note.h makes. models/burst_timeline_model.cpp feeds it from
-// EngineLink's detection list, transcripts, decoded messages and adopted
-// receivers, and hands its rows to ui/qml/BurstWindow.qml.
+// models/capture_note.h makes. models/burst_feed.h fills it from detections,
+// transcripts, decoded messages and receivers; models/burst_timeline_model.cpp
+// hands its rows to ui/qml/BurstWindow.qml.
 //
 // ONE CLOCK: UTC NANOSECONDS. Detections count in source samples, decoded
 // messages in a receiver's own stream, captures in wall clock. The model turns
@@ -260,6 +260,18 @@ public:
                (bursts_.size() > config_.max_bursts ||
                 (!bursts_.front().open && bursts_.front().end_ns < oldest))) {
             forget_front();
+        }
+    }
+
+    // Closes every open burst where it was last seen.
+    void close_open()
+    {
+        for (auto it = bursts_.rbegin(); it != bursts_.rend() && open_count_ > 0; ++it) {
+            if (it->open) {
+                it->open = false;
+                --open_count_;
+                remember_end(*it);
+            }
         }
     }
 

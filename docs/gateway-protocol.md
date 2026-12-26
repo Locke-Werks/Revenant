@@ -352,6 +352,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `listDecoders` | yes | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}`; `input` is `realAudio` or `complexBaseband`, `voiceModes` is null when the engine does not say |
 | `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
 | `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
+| `clearBursts` | yes | none | `{}`, after a `bursts` event with an empty list |
 | `setRdsRegion` | yes | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}`; `wfm` receivers only |
 | `listImages` | yes | none | `{items: [{image, vrx?, decoder, mode, width, height, colour, atMs, complete?}]}`, oldest first |
 | `getImage` | yes | `image` | `{image}`, then its rows as image frames |
@@ -426,7 +427,7 @@ none.
 | `calibration` | yes | as `getCalibration` | after opening and when it changes, every 2 s at most for measured values |
 | `aft` | yes | `vrx`, `state` (`noRule`, `yielding`, `noSignal`, `acquiring`, `keyUp`, `averaging`, `jumped`, `locked`, `correcting`), `errorHz` or null | while it is on: after opening and when it changes, 4 a second at most |
 | `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
-| `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
+| `bursts` | yes | `whole`, `items: [{id, hz, bandwidthHz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `removed`?, `total` | after opening whole; then changed rows, at once when a burst starts or ends, otherwise each second at most |
 | `rds` | yes | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty: {code, name}`, `ptyn: {text, corrected}`?, `tp`, `ta`, `music`, `region`, `health: {state, lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, each `{received, total}`, `af: {hz, announced}`, `clock: {year, month, day, hour, minute, offsetMinutes}`?, `eon: [{pi, ps, tp, ta, ptyCode, af}]`?, `oda: [{group, aid, message}]`?, `tmc: {announced, groups, confirmed, heardOnce, payloads}`?, `ews: {groups, text}`?, `refusal`? | for each `wfm` receiver, when it changes, each second at most |
 | `decoded` | yes | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields: [{key, value}]`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate`, `truncated`? | per message |
 | `wideband` | yes | `items: [{decoder, tap, hz, rateHz}]` | after opening whole, and when it changes |
@@ -734,6 +735,23 @@ number that is not finite, a decimal string for a whole number past 2^53, or
 JSON escaping and 128 fields; `truncated` is true when something was cut. More
 than 100 messages a second from one decoder are left out and counted in
 `droppedBefore`.
+
+**Bursts.** A burst is one stretch of activity on one frequency anywhere in the
+band. It ends when nothing has been detected there for 2 s. The gateway keeps the
+list while the client's screen is off. With `whole` true, `items` is the whole
+list and replaces what the client has. With `whole` false, put each of `items` in
+place of the row with the same `id`, or add it, and delete the rows whose ids are
+in `removed`. `total` is the number of rows the client then has. Items are newest
+first by `startNs`. The list holds at most 500 rows and 1 MiB: those on the air
+first, then the newest. `endNs` is left out while `onAir` is true. `hz`,
+`bandwidthHz` and `snrDb` move while a burst is on the air and do not cause an
+event by themselves; `snrDb` is the peak, and 0 for a burst known only from a
+receiver that a plugin or another session opened. `mode` is empty until the
+signal is labelled. `text` is what decoders read and `transcript` what was said,
+1000 bytes each at most. `heard` is who and on what, `[{key, value}]`, 16 at
+most, with keys such as `talkgroup`, `source`, `callsign` and `nac`. Another
+source or centre ends the bursts on the air and keeps the list. After
+`clearBursts`, a signal still on the air comes back as a new burst.
 
 **Auto DV and following** exclude each other: the reply of each says what became
 of the other. Auto DV opens a receiver for each digital voice signal that no

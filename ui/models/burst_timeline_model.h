@@ -1,5 +1,5 @@
-// The burst timeline as QML reads it: models/burst_timeline.h fed from the
-// engine link's existing streams, with no call of its own to the engine.
+// The burst timeline as QML reads it: models/burst_feed.h fed from the engine
+// link's existing streams, with no call of its own to the engine.
 //
 // SOURCES. Transmissions come from the detection list, each detector track's
 // newly detected stretch an observation, and from the receivers a plugin
@@ -15,7 +15,6 @@
 #pragma once
 
 #include <cstdint>
-#include <unordered_map>
 
 #include <QObject>
 #include <QPointer>
@@ -26,6 +25,7 @@
 #include <QVariantMap>
 #include <QtQmlIntegration>
 
+#include "models/burst_feed.h"
 #include "models/burst_timeline.h"
 
 namespace revenant::ui {
@@ -60,7 +60,7 @@ public:
 
     [[nodiscard]] double nowMs() const;
     [[nodiscard]] QVariantList lanes() const;
-    [[nodiscard]] int count() const { return static_cast<int>(timeline_.bursts().size()); }
+    [[nodiscard]] int count() const { return static_cast<int>(timeline().bursts().size()); }
     [[nodiscard]] double oldestMs() const;
     [[nodiscard]] bool captureAvailable() const;
     [[nodiscard]] QString note() const { return note_; }
@@ -95,28 +95,15 @@ private:
     void on_tick();
     void set_note(const QString& note);
 
-    // Source sample to wall clock, against the detector's last decision.
-    [[nodiscard]] std::int64_t sample_to_ns(std::uint64_t sample) const;
+    [[nodiscard]] const BurstTimeline& timeline() const { return feed_.timeline(); }
 
     QPointer<EngineLink> link_;
-    BurstTimeline timeline_;
+    BurstFeed feed_;
     QTimer tick_;
     QString note_;
 
-    // The anchor sample_to_ns works from.
-    std::uint64_t anchor_sample_ = 0;
-    std::int64_t anchor_ns_ = 0;
-    double rate_ = 0.0;
-
-    // Per detector track, the last_detected sample already folded in.
-    std::unordered_map<std::uint64_t, std::uint64_t> track_seen_;
-
     std::uint64_t caption_serial_ = 0;
     std::uint64_t decoded_serial_ = 0;
-
-    // Receiver ids to where they were last heard, from transcripts, for a
-    // decoded message whose receiver has left the rack.
-    std::unordered_map<std::uint64_t, std::int64_t> vrx_hz_;
 
     std::uint64_t capture_pending_ = 0;
     bool capture_search_seen_busy_ = false;
