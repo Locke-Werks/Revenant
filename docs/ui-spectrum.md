@@ -704,8 +704,10 @@ The schema, version 1:
 
 `hz`, `low`, `high` and `step` are integers and are read from their literal,
 never through a double. `id` is stable for a memory's life, which is what scan
-lists name; after the newest memory is deleted the next one may get its id. `created` and `used` are UTC to the second, and
-absent when unknown. An entry with no frequency or no mode is skipped and
+lists name; only a desktop up to v0.11.0 gives a deleted memory's id out again.
+New ids count on from the microseconds since 1970, or from the highest one in
+the file if that is more. `created` and `used` are UTC to the second, and absent
+when unknown. An entry with no frequency or no mode is skipped and
 counted in the status line; a repeated id is given a new one rather than lost.
 
 **The old bookmark list comes across once.** On the first run with no

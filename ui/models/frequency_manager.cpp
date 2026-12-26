@@ -5,6 +5,7 @@
 #include "models/frequency_manager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <unordered_set>
 #include <utility>
@@ -268,6 +269,7 @@ void FrequencyManager::load()
         return;
     }
     book_ = std::move(loaded->book);
+    never_reuse_ids(book_, std::chrono::system_clock::now());
     base_ = book_;
     file_revision_ = loaded->revision;
     note_skipped(loaded->skipped);
@@ -404,6 +406,7 @@ FrequencyManager::Renumbered FrequencyManager::merge(MemoryFile theirs)
         file_revision_ = std::string(kNoMemoryFile);
         return {};
     }
+    never_reuse_ids(book_, std::chrono::system_clock::now());
     MergedBook merged = merge_books(base_, book_, theirs.book);
     for (DeletedMemory& gone : undo_) {
         follow_scan_lists(gone, book_, merged.book);

@@ -49,8 +49,13 @@ struct MemoryItem {
     bool has_notch = false;
     std::optional<std::int64_t> created;
     std::optional<std::int64_t> used;
+    // It has scanLists, as only an item of deleteMemory's reply does.
+    bool removed = false;
     std::vector<ListPlace> lists;
 
+    // Whether this is a change of `held`, which has its id, rather than a
+    // memory from before that id was given out again.
+    [[nodiscard]] bool changes(const ui::Memory& held) const;
     void apply_to(ui::Memory& stored) const;
 };
 [[nodiscard]] Answer<MemoryItem> read_memory_item(const Command& item);
@@ -61,8 +66,9 @@ struct MemoryItem {
 // item, which such a file has not been held to.
 [[nodiscard]] std::string beyond_bounds(const ui::Memory& memory);
 
+// `lists` for a removed one, which has them even when they are none.
 [[nodiscard]] std::string memory_json(const ui::Memory& memory,
-                                      const std::vector<ListPlace>& lists = {});
+                                      const std::vector<ListPlace>* lists = nullptr);
 
 struct MemoryList {
     std::string revision;

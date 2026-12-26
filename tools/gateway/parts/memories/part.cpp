@@ -130,6 +130,7 @@ template <class Change>
         if (expected && *expected != file->revision) {
             break;
         }
+        ui::never_reuse_ids(file->book, std::chrono::system_clock::now());
         auto reply = change(file->book);
         if (!reply) {
             return std::unexpected(reply.error());
@@ -165,7 +166,8 @@ template <class Change>
     return edited(store, revision, false, true, [&](ui::MemoryBook& book) {
         std::uint64_t id = item.id;
         using Reply = std::function<std::string(std::string_view)>;
-        if (ui::Memory* held = item.id != 0 ? ui::find_memory(book, item.id) : nullptr) {
+        if (ui::Memory* held = item.id != 0 ? ui::find_memory(book, item.id) : nullptr;
+            held != nullptr && item.changes(*held)) {
             item.apply_to(*held);
         } else {
             ui::Memory fresh = item.memory;

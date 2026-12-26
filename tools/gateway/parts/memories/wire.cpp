@@ -272,6 +272,7 @@ Answer<MemoryItem> read_memory_item(const Command& item)
         if (!places) {
             return std::unexpected(bad("scanLists must be a list of objects."));
         }
+        out.removed = true;
         for (const Command& place : *places) {
             if (auto wrong = check_all(place, kPlace)) {
                 return std::unexpected(std::move(*wrong));
@@ -281,6 +282,11 @@ Answer<MemoryItem> read_memory_item(const Command& item)
         }
     }
     return out;
+}
+
+bool MemoryItem::changes(const ui::Memory& held) const
+{
+    return !removed && (!created || *created == held.created);
 }
 
 std::optional<std::vector<std::uint64_t>> memory_ids(const Command& command)
@@ -325,7 +331,7 @@ std::string beyond_bounds(const ui::Memory& memory)
     return {};
 }
 
-std::string memory_json(const ui::Memory& memory, const std::vector<ListPlace>& lists)
+std::string memory_json(const ui::Memory& memory, const std::vector<ListPlace>* lists)
 {
     JsonObject out;
     if (memory.id != 0) {
@@ -344,8 +350,8 @@ std::string memory_json(const ui::Memory& memory, const std::vector<ListPlace>& 
     }
     add_time(out, "createdNs", memory.created);
     add_time(out, "usedNs", memory.used);
-    if (!lists.empty()) {
-        out.add_raw("scanLists", places_json(lists));
+    if (lists != nullptr) {
+        out.add_raw("scanLists", places_json(*lists));
     }
     return out.str();
 }
@@ -404,7 +410,7 @@ std::string memories_deleted_json(std::string_view revision,
 {
     std::vector<std::string> items;
     for (const RemovedMemory& one : removed) {
-        items.push_back(memory_json(one.memory, one.lists));
+        items.push_back(memory_json(one.memory, &one.lists));
     }
     return JsonObject().add_string("revision", revision).add_raw("items", json_list(items)).str();
 }

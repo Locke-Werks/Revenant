@@ -382,7 +382,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `stopReplay` | yes | none | as `timeShift` |
 | `listMemories` | yes | none | `{revision, items, scanLists, presets, path, writable, fault?, unreadable?, overwritten?}` |
 | `saveMemory` | yes | `item`, `revision`; an `id` in it replaces that one | S. `{revision, item}` |
-| `deleteMemory` | yes | `ids` (1 to 1000), `revision` | S. `{revision, items}`, the ones removed, each with `scanLists`? |
+| `deleteMemory` | yes | `ids` (1 to 1000), `revision` | S. `{revision, items}`, the ones removed, each with `scanLists` |
 | `importMemories` | yes | `name`, `data` (base64), `commit` | S. `{revision, format, added, skipped, problems: [{line?, what, reason}], preview}`; nothing is written while `commit` is false |
 | `exportMemories` | yes | `format` (`json`, `chirp`), `ids`? (1 to 20000) | `{name, data, skipped, problems}`; `data` is base64 |
 
@@ -868,6 +868,17 @@ A memory deleted on one side and changed on the other is kept: a delete with an
 old `revision` is `refused`, and a changed item whose memory is gone is saved as
 a new one with a new `id` when it is sent whole with the current `revision`.
 
+The gateway never gives the `id` of a deleted memory to another one. A desktop up
+to v0.11.0 can, so `saveMemory` does not go by the `id` alone. It changes the
+memory that has the `id`, unless the item shows that it is another one: its
+`createdNs` is of another second than that memory's, or it has `scanLists`, which
+only the items of a `deleteMemory` reply have. Such an item is saved as a new
+memory beside it. The reply's `item` always has the `id` the memory is saved
+under, which for one that was put back is a new one. A client therefore sends
+both fields as it got them, and need not send either to change a memory. Without
+both, a memory put back under an `id` that such a desktop has given out again
+cannot be told from a change; one sent without its `id` is always added.
+
 Before its first write to a file a desktop has written, the gateway keeps it as
 `memories.before-gateway.json`, and before each import as
 `memories.before-import.json`. A write whose copy cannot be made is `refused`.
@@ -889,7 +900,7 @@ notches: [{offsetHz, widthHz, depthDb, on}]}`. Times are kept to the second.
 
 In `saveMemory` only `hz` and `mode` are required. A field left out keeps its
 value; `notch` null removes it. A new mode without edges gets that mode's own.
-`createdNs` counts for a new memory only. An `id` that is not in the file gets a
+`createdNs` is taken for a new memory only. An `id` that is not in the file gets a
 new one, which the reply has. A new memory with the name and frequency of another
 is `refused`. `name` and `group` hold 500 bytes, `notes` 8192, and there may be
 64 `tags` of 200 bytes. To undo a delete, send the removed items back one at a
@@ -897,7 +908,8 @@ time, the last one first, each with the latest `revision`.
 
 `scanLists` are `{name, kind: "memories", ids}` or `{name, kind: "range", lowHz,
 highHz, stepHz, mode?}`. `presets` are `{key, lowHz, highHz, notch, updatedNs?}`.
-Both are for reading only. In a removed item `scanLists` is `[{name, position}]`.
+Both are for reading only. In a removed item `scanLists` is `[{name, position}]`,
+empty if it was in none.
 
 `importMemories` reads the desktop's own file, CHIRP CSV and the other lists the
 desktop reads. `name` only helps to tell the format. `data` is at most 2000000

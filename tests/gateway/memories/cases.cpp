@@ -106,6 +106,15 @@ void add_memories(Cases& cases)
                 R"("notches":[{"offsetHz":1000,"widthHz":100,"depthDb":30,"on":true}]}},)"
                 R"("revision":"9ae16a3b2f90404f"})",
                 memory_saved_json(kAfter, airfield()));
+    // Put back after a delete: saved under a new id.
+    ui::Memory again = airfield();
+    again.id = 1'767'268'800'000'000;
+    cases.valid("saveMemory",
+                R"({"item":{"id":"8","name":"Airfield","hz":118300000,"mode":"am","notch":)"
+                R"({"autoNotch":true,"notches":[{"offsetHz":1000,"widthHz":100,"depthDb":30,)"
+                R"("on":true}]},"createdNs":"1767268800000000000","scanLists":[]},)"
+                R"("revision":"9ae16a3b2f90404f"})",
+                memory_saved_json(kAfter, again));
     cases.invalid("saveMemory-no-revision", "saveMemory",
                   R"({"item":{"hz":118300000,"mode":"am"}})");
     cases.invalid("saveMemory-hz", "saveMemory",
@@ -119,6 +128,8 @@ void add_memories(Cases& cases)
 
     cases.valid("deleteMemory", R"({"ids":["7"],"revision":"9ae16a3b2f90404f"})",
                 memories_deleted_json(kAfter, {{harbour(), {{"Watch", 0}}}}));
+    cases.valid("deleteMemory", R"({"ids":["8"],"revision":"9ae16a3b2f90404f"})",
+                memories_deleted_json(kAfter, {{airfield(), {}}}));
     cases.invalid("deleteMemory-none", "deleteMemory", R"({"ids":[],"revision":"0"})");
     cases.invalid("deleteMemory-id", "deleteMemory", R"({"ids":["seven"],"revision":"0"})");
 

@@ -14,10 +14,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "models/memories.h"
@@ -25,6 +27,7 @@
 using revenant::ui::add_memory;
 using revenant::ui::delete_memory;
 using revenant::ui::duplicate_of;
+using revenant::ui::find_memory;
 using revenant::ui::format_mhz;
 using revenant::ui::format_utc;
 using revenant::ui::join_tags;
@@ -39,6 +42,7 @@ using revenant::ui::memory_near;
 using revenant::ui::MemoryBook;
 using revenant::ui::MemorySort;
 using revenant::ui::migrate_bookmarks;
+using revenant::ui::never_reuse_ids;
 using revenant::ui::normalise_tags;
 using revenant::ui::parse_utc;
 using revenant::ui::restore_memory;
@@ -146,6 +150,37 @@ TEST_CASE("ids are handed out once and creation time is stamped", "[memories]")
     CHECK(book.memories[0].created == kNow);
     REQUIRE(delete_memory(book, b).has_value());
     CHECK(add_memory(book, make("C", 3'000'000, "am"), kNow) == 3);
+}
+
+// Rejects a reader of the file that hands out the id of a memory deleted
+// before, which an undo or a client may still put back under it.
+TEST_CASE("a book read again does not give out the id of a deleted memory", "[memories]")
+{
+    using std::chrono::microseconds;
+    using std::chrono::system_clock;
+    MemoryBook book;
+    add_memory(book, make("A", 1'000'000, "am"), kNow);
+    const system_clock::time_point start{microseconds(1'767'268'800'000'000)};
+    never_reuse_ids(book, start);
+    const auto b = add_memory(book, make("B", 2'000'000, "am"), kNow);
+    auto gone = delete_memory(book, b);
+    REQUIRE(gone.has_value());
+
+    auto loaded = memory_book_from_json(memory_book_to_json(book));
+    REQUIRE(loaded.has_value());
+    MemoryBook& again = loaded->book;
+    never_reuse_ids(again, start + microseconds(1));
+    const auto c = add_memory(again, make("C", 3'000'000, "am"), kNow);
+    CHECK(c != b);
+    restore_memory(again, std::move(*gone));
+    CHECK(again.memories.size() == 3);
+
+    // Never back, and the file holds it exactly.
+    never_reuse_ids(again, start);
+    CHECK(add_memory(again, make("D", 4'000'000, "am"), kNow) > c);
+    const auto reread = memory_book_from_json(memory_book_to_json(again));
+    REQUIRE(reread.has_value());
+    CHECK(find_memory(reread->book, c) != nullptr);
 }
 
 // Rejects an undo that restores the memory and not its place: at the end of

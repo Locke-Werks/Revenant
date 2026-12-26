@@ -399,6 +399,21 @@ namespace memory_detail {
     return {};
 }
 
+// Moves the ids still to be given out past every one given out before, those of
+// deleted memories too. The file keeps no count of ids, so a reader only knows
+// the highest one left, and the next memory would get the number of one that
+// went and may be put back. The clock counts on without the file: microseconds
+// since 1970, which a number in JSON holds exactly until the year 2255. Whoever
+// is about to add to a book it read from the file calls this first.
+inline void never_reuse_ids(MemoryBook& book, std::chrono::system_clock::time_point now)
+{
+    const auto count =
+        std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+    if (count > 0) {
+        book.next_id = std::max(book.next_id, static_cast<std::uint64_t>(count));
+    }
+}
+
 // Adds a memory, handing it an id and, if it has none, a creation time.
 // Answers the id.
 inline std::uint64_t add_memory(MemoryBook& book, Memory memory, std::int64_t now)

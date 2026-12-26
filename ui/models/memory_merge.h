@@ -1,10 +1,10 @@
 // Two changes to one memory file, put together: what the desktop has changed
 // since it last read the file, and what another writer has made of it since.
 //
-// By item. A memory is the same one when its id and its creation time are: ids
-// count on from the highest in the file, so after a delete the next memory may
-// get the number of the one that went. Within a memory each field is whoever
-// changed it, and the desktop's own where both did.
+// By item. A memory is the same one when its id and its creation time are: a
+// desktop up to v0.11.0 counts on from the highest id in the file, so after a
+// delete its next memory may get the number of the one that went. Within a
+// memory each field is whoever changed it, and the desktop's own where both did.
 //
 // WHERE THE TWO DISAGREE THE ONE THAT KEEPS MORE WINS. A memory that one side
 // deleted and the other edited stays. A recall alone is no edit.
