@@ -72,6 +72,10 @@ struct MemoryList {
     std::string fault;
     // Entries in the file that do not read.
     std::size_t unreadable = 0;
+    // When an older desktop last wrote over the list, in unix seconds, and the
+    // name of the file that has the list from before, empty if it was not kept.
+    std::optional<std::int64_t> overwritten;
+    std::string copy;
 };
 [[nodiscard]] std::string memory_list_json(const MemoryList& list);
 [[nodiscard]] std::string memory_saved_json(std::string_view revision, const ui::Memory& memory);

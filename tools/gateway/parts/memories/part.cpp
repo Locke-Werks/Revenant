@@ -4,9 +4,9 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -15,7 +15,6 @@
 
 #include "models/memory_import.h"
 #include "tools/gateway/crypto.h"
-#include "tools/gateway/parts/memories/changes.h"
 #include "tools/gateway/parts/memories/wire.h"
 
 namespace revenant::gateway {
@@ -28,7 +27,6 @@ using namespace std::chrono_literals;
 constexpr std::size_t kMostFile = 16 * 1024 * 1024;
 constexpr auto kLookEvery = 1s;
 constexpr auto kLookAgain = 5s;
-constexpr std::size_t kMostLaid = 5;
 // An id has to fit in a JSON number of any client that reads the file.
 constexpr std::uint64_t kLastId = 9'007'199'254'740'992;
 
@@ -113,19 +111,7 @@ constexpr Operation kOperations[] = {
 struct Store {
     std::filesystem::path path;
     ui::MemoryWriteHook step;
-    std::shared_ptr<ChangesFile> changes;
 };
-
-// Brings the changes and the file together, whoever wrote it. Whether the book
-// is another one than the file's now.
-bool put_back(ClientChanges& changes, ui::MemoryFile& file)
-{
-    if (file.exists && file.older_writer) {
-        return lay_changes(changes, file.book);
-    }
-    follow_changes(changes, file.book);
-    return false;
-}
 
 // Reads the file, lets `change` at the book and writes it. `change` answers what
 // makes the reply out of the new revision. With `expected` the file must be at
@@ -136,7 +122,6 @@ template <class Change>
                                          const std::optional<std::string>& expected, bool import,
                                          bool grows, const Change& change)
 {
-    const std::scoped_lock held(store.changes->mutex);
     for (int attempt = 0; attempt < 5; ++attempt) {
         auto file = ui::read_memory_file(store.path, kMostFile);
         if (!file) {
@@ -145,16 +130,10 @@ template <class Change>
         if (expected && *expected != file->revision) {
             break;
         }
-        // This write hides that an older desktop made the last one, so what that
-        // took away goes back in now.
-        ClientChanges changes = store.changes->changes();
-        put_back(changes, *file);
-        const ui::MemoryBook before = file->book;
         auto reply = change(file->book);
         if (!reply) {
             return std::unexpected(reply.error());
         }
-        note_changes(changes, before, file->book, now_seconds());
         if (grows && (file->book.next_id > kLastId ||
                       memory_list_json({.book = file->book}).size() > kMostMemoryReply - 4096)) {
             return refuse(code::kRefused, "The list of memories would be too long.");
@@ -167,7 +146,6 @@ template <class Change>
              .importing = import,
              .step = store.step});
         if (written) {
-            store.changes->keep(std::move(changes), now_seconds());
             return (*reply)(*written);
         }
         if (!written.error().conflict) {
@@ -331,7 +309,8 @@ class Memories final : public Part {
 public:
     explicit Memories(MemoriesConfig config)
         : path_(config.path),
-          store_{config.path, std::move(config.step), std::make_shared<ChangesFile>(config.path)}
+          store_{config.path, std::move(config.step)},
+          log_(std::move(config.log))
     {
     }
 
@@ -350,9 +329,6 @@ public:
             return;
         }
         look(false);
-        if (unsettled_ && !path_.empty()) {
-            settle(now);
-        }
         next_look_ = now + (open_fault_.empty() ? Clock::duration(kLookEvery) : kLookAgain);
         tell(bench);
     }
@@ -373,7 +349,9 @@ public:
                                                  .path = utf8(path_),
                                                  .writable = fault.empty(),
                                                  .fault = fault,
-                                                 .unreadable = file.skipped.size()});
+                                                 .unreadable = file.skipped.size(),
+                                                 .overwritten = overwritten_,
+                                                 .copy = copy_});
             if (json.size() > kMostMemoryReply) {
                 return refuse(code::kRefused, "The list of memories is too long to send.");
             }
@@ -390,6 +368,9 @@ public:
         if (path_.empty()) {
             return refuse(code::kRefused, std::string(kNotShared));
         }
+        // An import writes to whatever is there, and its write would hide that an
+        // older desktop made the last one.
+        look(false);
         Job job;
         if (command.op == "saveMemory") {
             auto item = read_memory_item(*object_arg(command, "item"));
@@ -455,49 +436,56 @@ private:
         if (text->revision != text_.revision || text->exists != text_.exists) {
             text_ = std::move(*text);
             parsed_.reset();
-            unsettled_ = true;
+            watch_older();
         }
     }
 
-    // After somebody else's write: puts back what an older desktop has written
-    // over, or learns what a newer one made of it. Here on the lane it neither
-    // waits for a job nor for another writer, but tries again at the next look.
-    void settle(Clock::time_point now)
+    // A desktop up to v0.11.0 reads the file once and rewrites it whole from what
+    // it read, so what everybody else did since is gone. When it read the file is
+    // not known, and so neither is what its user has seen: a memory missing from
+    // its file may be one they deleted. Its file therefore stays as it is, and
+    // the list from before is kept beside it.
+    void watch_older()
     {
-        const std::unique_lock held(store_.changes->mutex, std::try_to_lock);
-        if (!held) {
+        const auto file = ui::parse_memory_file(text_);
+        if (!file || !file->exists) {
             return;
         }
-        ClientChanges changes = store_.changes->changes();
-        if (changes.empty()) {
-            unsettled_ = false;
+        if (!file->older_writer) {
+            shared_ = text_.text;
             return;
         }
-        // The file as it is now, not as last looked at: a job may have written
-        // since, and its changes are not in what was there before.
-        auto file = ui::read_memory_file(path_, kMostFile);
-        if (!file) {
+        if (shared_.empty()) {
             return;
         }
-        const bool changed = put_back(changes, *file);
-        if (changed) {
-            // A program that answers each of these writes with the old file
-            // again gets one a minute after the first few.
-            std::erase_if(laid_, [&](Clock::time_point at) { return now - at > 1min; });
-            if (laid_.size() >= kMostLaid) {
-                return;
-            }
-            laid_.push_back(now);
-            if (!ui::write_memory_file(path_, file->book, file->revision,
-                                       {.wait = 20ms, .by_gateway = true, .step = store_.step})) {
-                return;
+        const std::filesystem::path copy = ui::before_older_path(path_);
+        std::filesystem::path fresh = copy;
+        fresh += L".new";
+        std::error_code failed;
+        {
+            std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+            out << shared_;
+            out.close();
+            if (!out) {
+                failed = std::make_error_code(std::errc::io_error);
             }
         }
-        store_.changes->keep(std::move(changes), now_seconds());
-        unsettled_ = false;
-        if (changed) {
-            look(true);
-            unsettled_ = false;
+        if (!failed) {
+            std::filesystem::rename(fresh, copy, failed);
+        }
+        if (failed) {
+            std::error_code ignored;
+            std::filesystem::remove(fresh, ignored);
+        }
+        shared_.clear();
+        overwritten_ = now_seconds();
+        copy_ = failed ? std::string() : utf8(copy.filename());
+        if (log_) {
+            log_(failed ? "an older Revenant wrote over the memories, and the list from before "
+                          "could not be kept"
+                        : std::format("an older Revenant wrote over the memories; the list from "
+                                      "before is in {}",
+                                      copy_));
         }
     }
 
@@ -567,8 +555,11 @@ private:
 
     const std::filesystem::path path_;
     const Store store_;
-    bool unsettled_ = true;
-    std::vector<Clock::time_point> laid_;
+    const std::function<void(const std::string&)> log_;
+    // The file as a program last left it that shares it.
+    std::string shared_;
+    std::optional<std::int64_t> overwritten_;
+    std::string copy_;
     ui::MemoryFileStamp seen_;
     bool looked_ = false;
     std::string open_fault_;

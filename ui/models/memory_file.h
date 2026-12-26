@@ -107,6 +107,8 @@ struct MemoryFile {
 // memories.json.
 [[nodiscard]] std::filesystem::path before_gateway_path(const std::filesystem::path& path);
 [[nodiscard]] std::filesystem::path before_import_path(const std::filesystem::path& path);
+// The list as it was before an older desktop wrote over it, kept by the gateway.
+[[nodiscard]] std::filesystem::path before_older_path(const std::filesystem::path& path);
 
 // Whether Windows has the file marked read-only, which no writer here overrides.
 [[nodiscard]] bool memory_file_read_only(const std::filesystem::path& path);

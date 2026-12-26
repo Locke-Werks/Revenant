@@ -85,7 +85,8 @@ void usage()
         "  --admin-pipe NAME   the local pipe's name\n"
         "  --no-desktop        do not read the desktop's settings or its last radio\n"
         "  --memories PATH     this memories file and not the desktop's\n"
-        "  --linger-ms N       how long a dropped client keeps the radio");
+        "  --linger-ms N       how long a dropped client keeps the radio\n"
+        "  --stalled-ms N      how long a client may take nothing that waits for it");
 }
 
 [[nodiscard]] std::filesystem::path this_program()
@@ -211,6 +212,12 @@ void usage()
             options.memories = wide(value);
         } else if (arg == "--admin-pipe") {
             options.pipe = wide(value);
+        } else if (arg == "--stalled-ms") {
+            const auto ms = number(value, 600'000);
+            if (!ms) {
+                return wrong("--stalled-ms is not a count");
+            }
+            options.timing.stalled = std::chrono::milliseconds(*ms);
         } else if (arg == "--linger-ms") {
             const auto ms = number(value, 600'000);
             if (!ms) {
@@ -369,6 +376,9 @@ private:
     } else if (options.desktop) {
         memories.path = revenant::ui::default_memory_path();
     }
+    memories.log = [](const std::string& line) {
+        std::fprintf(stderr, "revenant-gateway: %s\n", line.c_str());
+    };
     const auto engine = std::make_shared<EngineHandle>(capture);
     webgate::EngineLinkConfig link_config;
     link_config.address = options.engine_host;

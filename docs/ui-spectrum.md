@@ -673,14 +673,14 @@ that will not parse, or that a newer client wrote, is read-only for the
 session with the reason on a chip: rewriting it from an empty list is the one
 way this could lose an operator's memories, so it is refused.
 
-Every write puts `"shared": true` into the file, beside `version`. A file without it was
-last written by a client up to v0.11.0, which rewrites the file from what it read
-at its start. Before an import is written, the file is kept as
+Every write puts `"shared": true` into the file, beside `version`. A file without
+it was last written by a client up to v0.11.0, which rewrites the file from what
+it read at its start. Before an import is written, the file is kept as
 `memories.before-import.json`, replaced by the next import. The gateway keeps
-`memories.before-gateway.json` once, before its first write, and its paired
-clients' recent changes in `memories.gateway-changes.json`, so that it can lay
-them over an older client's write. If a copy cannot be made, the file is not
-written.
+`memories.before-gateway.json` once, before its first write, and
+`memories.before-older-desktop.json` when an older client has written over a
+shared list; that client's file is taken as it is. If a copy for an import or for
+the gateway's first write cannot be made, the file is not written.
 
 The schema, version 1:
 

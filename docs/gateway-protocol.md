@@ -380,7 +380,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `setTimeShift` | yes | `seconds`? (0 to 600, 0 for off), `budgetBytes`? (decimal string, 512 MiB to 16 GiB); none to read | the `timeShift` event's fields; empties the buffer and ends a replay unless nothing changed |
 | `startReplay` | yes | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
 | `stopReplay` | yes | none | as `timeShift` |
-| `listMemories` | yes | none | `{revision, items, scanLists, presets, path, writable, fault?, unreadable?}` |
+| `listMemories` | yes | none | `{revision, items, scanLists, presets, path, writable, fault?, unreadable?, overwritten?}` |
 | `saveMemory` | yes | `item`, `revision`; an `id` in it replaces that one | S. `{revision, item}` |
 | `deleteMemory` | yes | `ids` (1 to 1000), `revision` | S. `{revision, items}`, the ones removed, each with `scanLists`? |
 | `importMemories` | yes | `name`, `data` (base64), `commit` | S. `{revision, format, added, skipped, problems: [{line?, what, reason}], preview}`; nothing is written while `commit` is false |
@@ -616,7 +616,10 @@ it a step after 5 s without a loss. A client may ask for less with `maxRate`.
 
 A gateway that has heard nothing for 45 s closes with `silent`. One whose client
 takes nothing for 2 minutes while something waits for it closes with `stalled`,
-also when that client still sends. What waited is given up then. A client that
+also when that client still sends. A client the system has suspended ends like
+this in ordinary use. What waited is given up then; the rest is as with any lost
+connection: the client stays paired, may connect again at once, and finds its
+receivers if it comes back in time. A client that
 has heard nothing for 30 s reconnects. A reason a client does not know means the
 same as `stopping`.
 
@@ -871,9 +874,13 @@ Before its first write to a file a desktop has written, the gateway keeps it as
 The message of a refused write names the reason, such as a full disk.
 
 A desktop up to v0.11.0 that is left running writes the file from what it read at
-its start. The gateway then lays the clients' changes over it again, usually
-within a second or two, and the `memories` event follows. Where both changed the
-same field, the desktop's value stays.
+its start, and what clients did since is gone from it. The gateway takes that file
+as it is, because it cannot tell what was never seen there from what was deleted
+there. It keeps the list from before as `memories.before-older-desktop.json`,
+replaced the next time this happens, says so in its log, and sends the `memories`
+event. Until the gateway ends, `listMemories` then has `overwritten`, `{atNs,
+copy?}`: when that was, and the name of that file, left out if it could not be
+written. A gateway that was not running at the time does not notice.
 
 An item is `{id, name, hz, mode, lowHz, highHz, tags, notes, group, notch?,
 createdNs?, usedNs?}`. `id` is a decimal string. `lowHz` and `highHz` are

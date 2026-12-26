@@ -42,7 +42,7 @@ constexpr std::int64_t kNoon = kNoonNs / 1'000'000'000;
     return out;
 }
 
-[[nodiscard]] std::string list()
+[[nodiscard]] std::string list(bool overwritten = false)
 {
     MemoryList out;
     out.revision = kBefore;
@@ -66,6 +66,10 @@ constexpr std::int64_t kNoon = kNoonNs / 1'000'000'000;
     preset.passband_high = 8000;
     preset.updated = kNoon;
     out.book.band_presets = {preset};
+    if (overwritten) {
+        out.overwritten = kNoon;
+        out.copy = "memories.before-older-desktop.json";
+    }
     return memory_list_json(out);
 }
 
@@ -89,6 +93,8 @@ constexpr std::int64_t kNoon = kNoonNs / 1'000'000'000;
 void add_memories(Cases& cases)
 {
     cases.valid("listMemories", "{}", list());
+    cases.commands.push_back(
+        {"listMemories, written over by an older desktop", "listMemories", "{}", list(true), ""});
 
     cases.valid("saveMemory",
                 R"({"item":{"id":"7","name":"Harbour","hz":156800000,"mode":"nfm","lowHz":-6000,)"

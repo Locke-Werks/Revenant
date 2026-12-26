@@ -636,7 +636,7 @@ std::vector<EventCase> event_cases()
                                      .add_string("nonce", base64(written_bytes(
                                                               "this connection's nonce", 32))))},
         {"bye", bye_event("revoked")},
-        {"bye from a client that takes nothing", bye_event("stalled")},
+        {"bye, nothing taken for 2 minutes", bye_event("stalled")},
         {"ping", ping_event()},
         {"lease held", lease_event("held")},
         {"lease in use", lease_event("inUse", "Kitchen phone", "2026-01-01T12:00:00Z")},

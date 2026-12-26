@@ -371,6 +371,21 @@ public:
         return phone;
     }
 
+    // Whether the gateway comes to have no connection of this device.
+    [[nodiscard]] bool gone(int device) const
+    {
+        const auto deadline = Clock::now() + kSoon + kSoon;
+        while (Clock::now() < deadline) {
+            if (!desktop->call("list")
+                     .get("items." + std::to_string(device) + ".connected")
+                     .boolean(true)) {
+                return true;
+            }
+            Sleep(100);
+        }
+        return false;
+    }
+
     [[nodiscard]] Reply come_back(Phone& phone, bool with_token = true)
     {
         ConnectOptions options;
@@ -835,6 +850,56 @@ TEST_CASE("a client that stays away gives the radio up", "[session]")
     REQUIRE(lease(two, "held"));
     REQUIRE(two->wait_event("mix"));
     CHECK(two->events("vrx").empty());
+}
+
+// What the system does to a client in the background: it reads no more, and its
+// connection stays.
+TEST_CASE("a suspended client is closed as stalled and comes back at once", "[session]")
+{
+    Rig rig({"--stalled-ms", "1500"});
+    Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const std::int64_t vrx = add_cw(phone);
+
+    // Often enough that anything counted as a failed attempt would show.
+    for (int round = 0; round < 8; ++round) {
+        INFO("round " << round);
+        REQUIRE(phone->call(
+                         "setView",
+                         R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":4000})")
+                    .ok);
+        phone->pause(true);
+        // The sockets take what they hold first, and then nothing moves.
+        REQUIRE(rig.gone(0));
+        phone->pause(false);
+        REQUIRE(phone->wait_closed(kSoon));
+        CHECK(phone->bye_reason() == "stalled");
+
+        const Reply in = rig.come_back(phone);
+        INFO(in.code << " " << in.message);
+        REQUIRE(in.ok);
+        CHECK(in.result.get("resumed").boolean());
+        REQUIRE(lease(phone, "held"));
+        const auto kept = phone->wait_event("vrx");
+        REQUIRE(kept.has_value());
+        CHECK(kept->json.get("vrx").integer() == vrx);
+    }
+}
+
+TEST_CASE("a suspended client that stays away gives the radio up", "[session]")
+{
+    Rig rig({"--stalled-ms", "1500", "--linger-ms", "500"});
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":4000})")
+                .ok);
+    phone->pause(true);
+    REQUIRE(rig.gone(0));
+    // Free for the next one, without taking it over.
+    Sleep(1500);
+    const Phone other = rig.pair("Test tablet");
+    CHECK(lease(other, "held"));
 }
 
 TEST_CASE("a revoked client is put out and stays out", "[session]")

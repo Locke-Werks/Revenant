@@ -2,7 +2,7 @@
   "valid": [
     {"name":"hello","message":{"event":"hello","v":1,"min":1,"nonce":"zJ1Pfr7k1l3oNRgmbCSYP8W2o+F5owcaf1te3/lEoaU="}},
     {"name":"bye","message":{"event":"bye","reason":"revoked"}},
-    {"name":"bye from a client that takes nothing","message":{"event":"bye","reason":"stalled"}},
+    {"name":"bye, nothing taken for 2 minutes","message":{"event":"bye","reason":"stalled"}},
     {"name":"ping","message":{"event":"ping"}},
     {"name":"lease held","message":{"event":"lease","state":"held"}},
     {"name":"lease in use","message":{"event":"lease","state":"inUse","holder":"Kitchen phone","since":"2026-01-01T12:00:00Z"}},

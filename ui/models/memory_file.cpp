@@ -466,6 +466,11 @@ std::filesystem::path before_import_path(const std::filesystem::path& path)
     return sibling(path, L".before-import");
 }
 
+std::filesystem::path before_older_path(const std::filesystem::path& path)
+{
+    return sibling(path, L".before-older-desktop");
+}
+
 bool memory_file_read_only(const std::filesystem::path& path)
 {
     const DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES

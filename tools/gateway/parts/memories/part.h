@@ -4,8 +4,10 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
+#include <string>
 
 #include "models/memory_file.h"
 #include "tools/gateway/part.h"
@@ -18,6 +20,8 @@ struct MemoriesConfig {
     std::filesystem::path path;
     // For tests: makes a write fail.
     ui::MemoryWriteHook step;
+    // One line for the gateway's log.
+    std::function<void(const std::string&)> log;
 };
 
 [[nodiscard]] std::span<const Operation> memories_operations();

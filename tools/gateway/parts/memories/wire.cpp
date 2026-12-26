@@ -383,6 +383,14 @@ std::string memory_list_json(const MemoryList& list)
     if (list.unreadable > 0) {
         out.add_u64("unreadable", list.unreadable);
     }
+    if (list.overwritten) {
+        JsonObject over;
+        add_time(over, "atNs", *list.overwritten);
+        if (!list.copy.empty()) {
+            over.add_string("copy", list.copy);
+        }
+        out.add_raw("overwritten", over.str());
+    }
     return out.str();
 }
 

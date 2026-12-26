@@ -17,7 +17,6 @@
 #include "tests/gateway/support/fake_bench.h"
 #include "tests/support/temp_path.h"
 #include "tools/gateway/crypto.h"
-#include "tools/gateway/parts/memories/changes.h"
 #include "tools/gateway/parts/memories/part.h"
 #include "tools/gateway/parts/memories/wire.h"
 #include "tools/gateway/wire.h"
@@ -93,9 +92,12 @@ struct Desk {
 struct Rig {
     std::unique_ptr<Part> part;
     FakeBench bench;
+    std::vector<std::string> log;
 
     explicit Rig(const fs::path& path, ui::MemoryWriteHook step = {})
-        : part(make_memories({path, std::move(step)})), bench(*part)
+        : part(make_memories({path, std::move(step),
+                              [this](const std::string& line) { log.push_back(line); }})),
+          bench(*part)
     {
         part->started(bench);
     }
@@ -707,196 +709,95 @@ TEST_CASE("A memory deleted on one side and changed on the other is kept", "[gat
     }
 }
 
-TEST_CASE("What clients did is laid again over an older desktop's file", "[gateway][memories]")
-{
-    const Desk desk;
-    std::string now = desk.stock();
-    OldDesktop old(desk);
-    auto rig = std::make_unique<Rig>(desk.file);
-    now = revision(rig->ok(
-        "saveMemory", save_args(R"({"id":"1","name":"Port","hz":156800000,"mode":"nfm"})", now)));
-    now = revision(rig->ok(
-        "saveMemory",
-        save_args(R"({"name":"New","hz":7100000,"mode":"lsb",)"
-                  R"("scanLists":[{"name":"Watch","position":0}]})",
-                  now)));
-
-    SECTION("beside what its user did")
-    {
-        old.book.memories[0].notes = "Busy";
-        old.book.memories[1].name = "Tower";
-        old.save();
-        CHECK(names(desk) == Names{"Harbour", "Tower"});
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Tower", "New"});
-        const ui::MemoryFile file = desk.read();
-        CHECK(file.book.memories[0].notes == "Busy");
-        CHECK(file.book.scan_lists[0].members == std::vector<std::uint64_t>{3, 1, 2});
-        CHECK_FALSE(file.older_writer);
-        CHECK(rig->told(file.revision));
-
-        // And after its next change, which knows nothing of this either.
-        old.book.memories[1].name = "Airfield tower";
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield tower", "New"});
-        // Quiet from then on.
-        const std::string still = desk.text();
-        rig->look();
-        rig->look();
-        CHECK(desk.text() == still);
-    }
-    SECTION("where both changed one field its user's holds")
-    {
-        old.book.memories[0].name = "Marina";
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Marina", "Airfield", "New"});
-    }
-    SECTION("by another run of the gateway")
-    {
-        rig.reset();
-        old.save();
-        rig = std::make_unique<Rig>(desk.file);
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield", "New"});
-    }
-    SECTION("before the next change of a client, which hides whose file it was")
-    {
-        old.save();
-        rig->ok("saveMemory",
-                save_args(R"({"name":"Newer","hz":7200000,"mode":"lsb"})", desk.read().revision));
-        CHECK(names(desk) == Names{"Port", "Airfield", "New", "Newer"});
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield", "New", "Newer"});
-    }
-    SECTION("but not what a newer desktop deleted since")
-    {
-        desk.edit([](ui::MemoryBook& book) { ui::delete_memory(book, 3); });
-        rig->look();
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield"});
-    }
-    SECTION("nor what a client deleted")
-    {
-        now = revision(rig->ok("deleteMemory", delete_args("2", now)));
-        rig->ok("deleteMemory", delete_args("3", now));
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port"});
-        CHECK(desk.read().book.scan_lists[0].members == std::vector<std::uint64_t>{1});
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port"});
-    }
-    SECTION("a change outlasts a delete, whoever made which")
-    {
-        rig->ok("deleteMemory", delete_args("2", now));
-        old.book.memories[1].name = "Tower";
-        ui::delete_memory(old.book, 1);
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Tower", "Port", "New"});
-    }
-    SECTION("and a delete in the older desktop holds over nothing")
-    {
-        ui::delete_memory(old.book, 2);
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "New"});
-    }
-    SECTION("under another id where the older desktop gave it away")
-    {
-        ui::Memory other;
-        other.name = "Its own";
-        other.freq_hz = 14'200'000;
-        other.mode = "usb";
-        ui::add_memory(old.book, other, 5);
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield", "Its own", "New"});
-        const ui::MemoryFile file = desk.read();
-        CHECK(file.book.memories[2].id == 3);
-        CHECK(file.book.memories[3].id == 4);
-        CHECK(file.book.next_id == 5);
-    }
-    SECTION("once for a station its user saved as well")
-    {
-        ui::Memory same;
-        same.name = "new";
-        same.freq_hz = 7'100'000;
-        same.mode = "lsb";
-        ui::add_memory(old.book, same, 5);
-        old.save();
-        rig->look();
-        CHECK(names(desk) == Names{"Port", "Airfield", "new"});
-    }
-}
-
-TEST_CASE("The gateway does not fight a program that keeps writing the old file",
+TEST_CASE("What an older desktop writes stands, and the list from before is kept",
           "[gateway][memories]")
 {
     const Desk desk;
     const std::string now = desk.stock();
-    const OldDesktop old(desk);
-    Rig rig(desk.file);
-    rig.ok("saveMemory", save_args(R"({"name":"New","hz":7100000,"mode":"lsb"})", now));
-    int laid = 0;
-    for (int i = 0; i < 20; ++i) {
+    OldDesktop old(desk);
+    auto rig = std::make_unique<Rig>(desk.file);
+    const fs::path copy = desk.root / "memories.before-older-desktop.json";
+    const std::string later = revision(
+        rig->ok("saveMemory", save_args(R"({"name":"New","hz":7100000,"mode":"lsb"})", now)));
+    const std::string changed = revision(rig->ok(
+        "saveMemory", save_args(R"({"id":"1","name":"Port","hz":156800000,"mode":"nfm"})", later)));
+    const std::string before = desk.text();
+    CHECK_FALSE(rig->ok("listMemories").has("overwritten"));
+    CHECK_FALSE(fs::exists(copy));
+    const auto kept = [&] { return ui::read_memory_file(copy).value().book.memories.size(); };
+
+    SECTION("saved without knowing the client's new memory")
+    {
         old.save();
-        rig.look();
-        laid += names(desk).size() == 3 ? 1 : 0;
+        rig->look();
+        CHECK(names(desk) == Names{"Harbour", "Airfield"});
+        CHECK(kept() == 3);
+        CHECK(rig->told(desk.read().revision));
+        const Command list = rig->ok("listMemories");
+        const auto over = object_arg(list, "overwritten");
+        REQUIRE(over);
+        CHECK(over->get_string("copy") == "memories.before-older-desktop.json");
+        CHECK(over->has("atNs"));
+        REQUIRE(rig->log.size() == 1);
+        CHECK(rig->log[0].find("memories.before-older-desktop.json") != std::string::npos);
+        // The client's old revision does not fit any more.
+        CHECK(rig->no("deleteMemory", delete_args("1", changed)).code == code::kRefused);
     }
-    CHECK(laid == 5);
-    // It is only put off.
-    rig.clock += 61s;
-    rig.look();
-    CHECK(names(desk) == Names{"Harbour", "Airfield", "New"});
-}
-
-TEST_CASE("The remembered changes are bounded and survive a broken file", "[gateway][memories]")
-{
-    const Desk desk;
-    ui::MemoryBook before;
-    ui::MemoryBook after;
-    for (std::size_t i = 0; i < kMostChanges + 100; ++i) {
-        ui::Memory memory;
-        memory.name = std::to_string(i);
-        memory.freq_hz = 1'000'000;
-        memory.mode = "am";
-        ui::add_memory(after, memory, 1);
+    SECTION("deleted what the client had changed")
+    {
+        ui::delete_memory(old.book, 1);
+        old.save();
+        rig->look();
+        CHECK(names(desk) == Names{"Airfield"});
+        // Nor does it come back with the next start, or the next write.
+        rig = std::make_unique<Rig>(desk.file);
+        rig->look();
+        CHECK(names(desk) == Names{"Airfield"});
+        CHECK_FALSE(rig->ok("listMemories").has("overwritten"));
+        rig->ok("saveMemory",
+                save_args(R"({"name":"Next","hz":7200000,"mode":"lsb"})", desk.read().revision));
+        CHECK(names(desk) == Names{"Airfield", "Next"});
+        CHECK(kept() == 3);
     }
-    ClientChanges changes;
-    note_changes(changes, before, after, 100);
-    ui::MemoryBook newest = after;
-    newest.memories.back().name = "last";
-    note_changes(changes, after, newest, 200);
-
-    ChangesFile file(desk.file);
-    file.keep(changes, 300);
-    CHECK(file.changes().size() == kMostChanges);
-    CHECK(file.changes().back().now->name == "last");
-    const fs::path kept = desk.root / "memories.gateway-changes.json";
-    CHECK(fs::file_size(kept) <= kMostChangesBytes + 1000);
-    CHECK(ChangesFile(desk.file).changes().size() == kMostChanges);
-
-    // Quick with as many as there can be.
-    ui::MemoryBook empty;
-    ClientChanges full = file.changes();
-    const auto start = std::chrono::steady_clock::now();
-    CHECK(lay_changes(full, empty));
-    CHECK(empty.memories.size() == kMostChanges);
-    CHECK(std::chrono::steady_clock::now() - start < 2s);
-
-    // A month later there is nothing left, and no file.
-    file.keep(file.changes(), 300 + kChangesKept);
-    CHECK(file.changes().empty());
-    CHECK_FALSE(fs::exists(kept));
-
-    std::ofstream(kept, std::ios::binary) << "{ half";
-    CHECK(ChangesFile(desk.file).changes().empty());
+    SECTION("the same file read twice")
+    {
+        old.save();
+        rig->look();
+        old.save();
+        rig->look();
+        rig->look();
+        CHECK(rig->log.size() == 1);
+        CHECK(kept() == 3);
+        // Another change at the old desktop is no loss of anybody's either.
+        old.book.memories[0].notes = "Busy";
+        old.save();
+        rig->look();
+        CHECK(rig->log.size() == 1);
+        CHECK(kept() == 3);
+    }
+    SECTION("seen before an import writes to the file")
+    {
+        old.save();
+        rig->ok("importMemories", import_args(kChirp, true));
+        CHECK(names(desk) == Names{"Harbour", "Airfield", "Repeater"});
+        CHECK(kept() == 3);
+        CHECK(rig->log.size() == 1);
+    }
+    SECTION("and where the copy cannot be written it says so")
+    {
+        fs::create_directories(copy / "in the way");
+        old.save();
+        rig->look();
+        const Command list = rig->ok("listMemories");
+        const auto over = object_arg(list, "overwritten");
+        REQUIRE(over);
+        CHECK_FALSE(over->has("copy"));
+        REQUIRE(rig->log.size() == 1);
+        CHECK(rig->log[0].find("could not be kept") != std::string::npos);
+        CHECK(folder(desk) == std::vector<std::string>{"memories.before-gateway.json",
+                                                       "memories.before-older-desktop.json",
+                                                       "memories.json"});
+    }
 }
 
 TEST_CASE("A reply is never larger than a client's queue", "[gateway][memories]")
