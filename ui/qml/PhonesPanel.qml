@@ -254,6 +254,9 @@ ColumnLayout {
                     color: Theme.ink
                     font.family: Theme.monoFont
                     font.pixelSize: Theme.sizeDial
+                    // As in FrequencyDial.qml: the default renderer leaves a
+                    // stray dot on this face's 1.
+                    renderType: Text.NativeRendering
                 }
                 Label {
                     text: "left"

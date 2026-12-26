@@ -166,6 +166,9 @@ Rectangle {
                 text: (strip.entry.frequencyHz / 1.0e6).toFixed(6) + " MHz"
                 color: strip.entry.pending || strip.entry.refused ? Theme.inkDim : Theme.ink
                 font.pixelSize: Theme.sizeFigure
+                // As in FrequencyDial.qml: the default renderer leaves a stray
+                // dot on this face's 1.
+                renderType: Text.NativeRendering
             }
 
             Item { Layout.fillWidth: true }

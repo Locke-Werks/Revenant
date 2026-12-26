@@ -100,6 +100,10 @@ Item {
         onTriggered: dial.pending = false
     }
 
+    // Native rendering, because Cascadia Mono's 1 is drawn as overlapping
+    // outlines and Qt Quick's default distance field renderer leaves a hole
+    // and a stray dot where they cross. The whole row takes it, so that every
+    // character in it is drawn alike.
     Row {
         id: row
 
@@ -112,6 +116,7 @@ Item {
             color: Theme.ink
             font.family: Theme.monoFont
             font.pixelSize: dial.pixelSize
+            renderType: Text.NativeRendering
         }
 
         Repeater {
@@ -135,6 +140,7 @@ Item {
                     text: UiRules.dialDigit(dial.shown, cell.place)
                     font.family: Theme.monoFont
                     font.pixelSize: dial.pixelSize
+                    renderType: Text.NativeRendering
                     color: !dial.enabled ? Theme.inkOff
                            : cell.active ? dial.tint
                            : cell.leading ? Theme.inkOff
@@ -180,6 +186,7 @@ Item {
                     color: cell.leading ? Theme.inkOff : Theme.inkDim
                     font.family: Theme.monoFont
                     font.pixelSize: dial.pixelSize
+                    renderType: Text.NativeRendering
                     // The gap is narrower than a digit, which is what makes it
                     // read as a separator rather than a missing digit.
                     width: text === " " ? dial.pixelSize * 0.3 : implicitWidth
