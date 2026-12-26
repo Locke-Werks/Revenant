@@ -183,6 +183,7 @@ add_executable(revenant_engine_tests
     test_front_end_correction.cpp
     test_hackrf_source.cpp
     test_listener_level.cpp
+    test_replay_rates.cpp
     test_ring.cpp
     test_rtlsdr_front_end.cpp
     test_rtlsdr_source.cpp

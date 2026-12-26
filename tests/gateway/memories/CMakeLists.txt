@@ -1,2 +1,2 @@
-revenant_gateway_test(test_gateway_memories cases.cpp test_memories.cpp)
+revenant_gateway_test(test_gateway_memories cases.cpp test_memories.cpp test_put_back.cpp)
 target_link_libraries(test_gateway_memories PRIVATE revenant_gateway_memories gateway_test_support)
