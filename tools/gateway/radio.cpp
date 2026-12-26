@@ -617,6 +617,12 @@ struct Radio::Impl final : Bench {
         }
         if (now.epoch != source.epoch) {
             tuning->from = 0;
+            // The engine ended the subscription with the source before and has
+            // no way to say so. This side may never have seen it closed.
+            every_nth = 0;
+            if (frame_samples) {
+                *frame_samples = 0.0;
+            }
         }
         tuning->center_hz = now.center_hz;
         source = std::move(now);

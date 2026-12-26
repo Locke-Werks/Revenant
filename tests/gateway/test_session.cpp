@@ -1058,6 +1058,121 @@ TEST_CASE("a recording that states nothing plays with a client's values", "[sess
     CHECK(phone->faults().empty());
 }
 
+// A source opened over another one ends every subscription in the engine, which
+// has no way to say so for the spectrum. Each step goes from the one before it,
+// and none closes the source first, because that hides the fault.
+TEST_CASE("a source opened over another one is seen and heard", "[session]")
+{
+    const TempDir tapes;
+    // Twelve seconds of a tone an eighth of the rate above the centre.
+    const auto tape = [&](const std::string& name, std::int64_t rate, std::int64_t center) {
+        constexpr std::int16_t kTone[8][2] = {{8000, 0},  {5657, 5657},   {0, 8000},  {-5657, 5657},
+                                              {-8000, 0}, {-5657, -5657}, {0, -8000}, {5657, -5657}};
+        std::string turns;
+        for (int i = 0; i < 1000; ++i) {
+            turns.append(reinterpret_cast<const char*>(kTone), sizeof kTone);
+        }
+        std::ofstream data(tapes.path / (name + ".sigmf-data"), std::ios::binary);
+        for (std::int64_t i = 0; i < 12 * rate / 8000; ++i) {
+            data << turns;
+        }
+        std::ofstream(tapes.path / (name + ".sigmf-meta"), std::ios::binary)
+            << R"({"global":{"core:datatype":"ci16_le","core:sample_rate":)" << rate
+            << R"(,"core:version":"1.0.0"},"captures":[{"core:sample_start":0,"core:frequency":)"
+            << center << R"(}],"annotations":[]})";
+    };
+    tape("one", 960'000, 7'100'000);
+    tape("two", 960'000, 14'100'000);
+    tape("slow", 240'000, 3'600'000);
+
+    Rig rig({"--recording", (tapes.path / "one.sigmf-meta").string()});
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const Reply list = phone->call("listRecordings");
+    REQUIRE(list.ok);
+
+    struct Step {
+        const char* what;
+        const char* tape;  // null for the synthetic source at `rate`
+        std::int64_t rate;
+        std::int64_t center;
+    };
+    constexpr Step kSteps[] = {
+        {"the source it started with", nullptr, 0, 0},
+        {"a recording over a live source, another rate", "one", 960'000, 7'100'000},
+        {"a recording over a recording, the same rate", "two", 960'000, 14'100'000},
+        {"a recording over a recording, another rate", "slow", 240'000, 3'600'000},
+        {"a live source over a recording, the same rate", nullptr, 240'000, 0},
+        {"a recording over a live source, the same rate", "slow", 240'000, 3'600'000},
+        {"a live source over a recording, another rate", nullptr, 2'400'000, 0},
+    };
+    for (const Step& step : kSteps) {
+        INFO(step.what);
+        const std::size_t before = phone->event_mark();
+        if (step.rate != 0) {
+            std::string uri = "synthetic:wideband?rate=" + std::to_string(step.rate) +
+                              "&emitters=1&modes=cw&span_low=29950&span_high=30050&seed=4";
+            if (step.tape != nullptr) {
+                uri.clear();
+                for (const Json& item : list.result.get("items").items()) {
+                    if (item.get("name").string() == std::string(step.tape) + ".sigmf-meta") {
+                        uri = item.get("uri").string();
+                    }
+                }
+            }
+            const Reply opened =
+                phone->call("openSource", R"({"uri":")" + uri + "\"}", Millis(60'000));
+            INFO(opened.code << " " << opened.message);
+            REQUIRE(opened.ok);
+            CHECK(opened.result.get("rateHz").integer() == step.rate);
+        }
+        const std::int64_t tone =
+            step.rate == 0 ? 100'000 : step.center + (step.tape != nullptr ? step.rate / 8 : 30'000);
+
+        const std::size_t seen = phone->frame_count(FrameType::Spectrum);
+        REQUIRE(phone->call("setView", R"({"view":"main","centerHz":)" + std::to_string(tone) +
+                                           R"(,"spanHz":50000,"widthPx":400})")
+                    .ok);
+        CHECK(phone->wait_frames(FrameType::Spectrum, seen + 20, kSoon));
+        if (step.tape != nullptr && phone->frame_count(FrameType::Spectrum) > seen) {
+            const auto rows = phone->spectrum_rows();
+            const auto& px = rows.back().value.px;
+            const auto peak = std::ranges::max_element(px) - px.begin();
+            CHECK(std::abs(static_cast<int>(peak) - 200) <= 3);
+        }
+
+        const Reply added = phone->call(
+            "addVrx", R"({"mode":"usb","hz":)" + std::to_string(tone - 1000) + "}");
+        INFO(added.code << " " << added.message);
+        REQUIRE(added.ok);
+        const std::string which =
+            R"({"vrx":)" + std::to_string(added.result.get("vrx").integer().value_or(0));
+        const std::size_t sound = phone->frame_count(FrameType::Sound);
+        const std::size_t passband = phone->frame_count(FrameType::Passband);
+        REQUIRE(phone->call("audio", which + R"(,"on":true})").ok);
+        REQUIRE(phone->call("passband", which + R"(,"on":true})").ok);
+        CHECK(phone->wait_frames(FrameType::Passband, passband + 5, kSoon));
+        if (step.tape != nullptr) {
+            CHECK(loudness(phone, sound + 15) > 0.005);
+        } else {
+            CHECK(phone->wait_frames(FrameType::Sound, sound + 50, kSoon));
+        }
+        CHECK(phone->wait_event(
+                       "detections",
+                       [&](const Json& j) {
+                           return !j.has("error") &&
+                                  (step.tape == nullptr ||
+                                   std::ranges::any_of(j.get("items").items(), [&](const Json& d) {
+                                       return std::abs(d.get("centerHz").integer().value_or(0) -
+                                                       tone) < 1000;
+                                   }));
+                       },
+                       kSoon, before)
+                  .has_value());
+    }
+    CHECK(phone->faults().empty());
+}
+
 TEST_CASE("the recording for tests is refused beside a desktop", "[session]")
 {
     const TempDir dir;
