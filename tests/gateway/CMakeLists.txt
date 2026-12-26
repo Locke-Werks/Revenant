@@ -1,0 +1,43 @@
+# revenant-gateway's tests. None of them opens a radio, changes the firewall or
+# touches %LOCALAPPDATA%\Revenant: each has its own folder, pipe name and port.
+
+find_package(OpenSSL REQUIRED)
+
+function(revenant_gateway_test name)
+    add_executable(${name} ../support/no_modal_dialogs.cpp ${ARGN})
+    target_link_libraries(${name} PRIVATE Catch2::Catch2WithMain)
+    target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_compile_definitions(${name} PRIVATE REVENANT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    revenant_apply_warnings(${name})
+    # Plain discovery, for the reason tests/webgate/CMakeLists.txt gives:
+    # nothing here opens the dongle.
+    catch_discover_tests(${name} PROPERTIES LABELS "gateway" TIMEOUT 300)
+endfunction()
+
+# Frames, JSON, cryptography, pairing, devices, and the published fixtures.
+revenant_gateway_test(test_gateway_core
+    fixtures.cpp
+    test_crypto.cpp
+    test_devices.cpp
+    test_frames.cpp
+    test_opening.cpp
+    test_out_queue.cpp
+    test_wire.cpp
+)
+target_link_libraries(test_gateway_core PRIVATE revenant_gateway_core)
+
+# Adapters and peers, the firewall rules on a fake, the local pipe.
+revenant_gateway_test(test_gateway_host
+    test_firewall.cpp
+    test_local_admin.cpp
+    test_networks.cpp
+)
+target_link_libraries(test_gateway_host PRIVATE revenant_gateway_host)
+
+# A paired client on Winsock and OpenSSL, for the tests that need the other end.
+add_library(gateway_test_client STATIC client/test_client.cpp)
+target_link_libraries(gateway_test_client PUBLIC revenant_gateway_core OpenSSL::SSL ws2_32)
+revenant_apply_warnings(gateway_test_client)
+
+revenant_gateway_test(test_gateway_tls test_tls.cpp)
+target_link_libraries(test_gateway_tls PRIVATE revenant_gateway_tls gateway_test_client)
