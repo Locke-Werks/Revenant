@@ -1,7 +1,6 @@
 #include "core/engine/timeshift_replay.h"
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -63,14 +62,11 @@ Expected<std::unique_ptr<TimeShiftReplay>> TimeShiftReplay::create(
     }
     out->scheduler_ = std::move(*scheduler);
 
-    // The engine's floor for a ring: a dispatch's whole support plus a block,
-    // four times over. Nothing reads further back than that, so a deeper ring
-    // would be VRAM held for no reader.
-    const auto span = static_cast<dsp::SampleIndex>(config.graph.grid.prototype_length()) +
-                      static_cast<dsp::SampleIndex>(config.graph.block_samples);
+    // The floor and no more: nothing reads further back, so a deeper ring would
+    // be VRAM held for no reader.
     RingConfig ring_config;
     ring_config.rate = config.graph.source_rate;
-    ring_config.capacity_samples = std::bit_ceil(span * 4);
+    ring_config.capacity_samples = Graph::ring_floor(config.graph);
     auto ring = DeviceRing::create(context, ring_config);
     if (!ring) {
         return std::unexpected(with_context(ring.error(), "the time-shift replay"));

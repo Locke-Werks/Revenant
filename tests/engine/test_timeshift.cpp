@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/engine/engine.h"
+#include "core/engine/graph.h"
 #include "core/engine/timeshift.h"
 #include "tests/reference/gpu_fixture.h"
 #include "tests/reference/reference_diff.h"
@@ -88,6 +89,25 @@ TEST_CASE("the time-shift capacity is the smaller of the two limits",
     CHECK(engine::timeshift_capacity_samples(TimeShiftLimits{.seconds = -1.0}, kRate, cu8) ==
           0);
     CHECK(engine::timeshift_capacity_samples(TimeShiftLimits{}, 0, cu8) == 0);
+}
+
+TEST_CASE("a ring holds what a graph has in flight and no more", "[engine][timeshift]") {
+    engine::GraphConfig shape;
+    shape.grid.channels = 16;
+    shape.grid.decimation = 8;
+    shape.grid.taps_per_branch = 17;
+
+    // Four blocks and the filter are enough here, as they always were.
+    shape.source_rate = 2'400'000;
+    shape.block_samples = 65'536;
+    shape.frames_in_flight = 3;
+    CHECK(engine::Graph::ring_floor(shape) == 524'288);
+
+    // Seven frames of 32000 samples and the comb stage behind them are not.
+    shape.source_rate = 960'000;
+    shape.block_samples = 32'000;
+    shape.frames_in_flight = 7;
+    CHECK(engine::Graph::ring_floor(shape) == 262'144);
 }
 
 TEST_CASE("the time-shift buffer reads back what it was given, across the wrap",

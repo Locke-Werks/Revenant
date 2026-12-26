@@ -611,6 +611,12 @@ struct GraphStats {
 
 class Graph {
 public:
+    // The smallest device ring a graph of this shape runs on, a power of two:
+    // room for the writer ahead of the channelizer, and for all the impulse
+    // excision can have in flight. Whoever makes a ring for a graph asks here.
+    // Of `config` it reads the grid, the rate, the block and the frames.
+    [[nodiscard]] static dsp::SampleIndex ring_floor(const GraphConfig& config);
+
     [[nodiscard]] static Expected<std::unique_ptr<Graph>> create(const gpu::Context& context,
                                                                   DeviceRing& ring,
                                                                   Scheduler& scheduler,

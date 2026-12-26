@@ -216,6 +216,10 @@ struct ExcisionRings {
     std::uint32_t flag_mask = 0;
     std::uint32_t removed_mask = 0;
 };
+// The smallest sample ring size_excision_rings accepts, a power of two.
+[[nodiscard]] std::uint64_t excision_ring_samples(const ExcisionConfig& config,
+                                                  std::uint64_t max_block,
+                                                  std::uint32_t frames_in_flight);
 [[nodiscard]] Expected<ExcisionRings> size_excision_rings(const ExcisionConfig& config,
                                                           std::uint64_t max_block,
                                                           std::uint32_t frames_in_flight,

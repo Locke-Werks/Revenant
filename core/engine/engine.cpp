@@ -498,13 +498,12 @@ public:
 
         // --- the ring ---------------------------------------------------------
 
-        // One dispatch reads the filter's whole support plus a block, so a
-        // ring smaller than that can never assemble a window. Four times that
-        // is the floor rather than exactly that, so the writer is not
-        // permanently pressed against the retirement floor.
-        const auto span = static_cast<dsp::SampleIndex>(grid.prototype_length()) +
-                          static_cast<dsp::SampleIndex>(block_samples);
-        const dsp::SampleIndex floor_capacity = std::bit_ceil(span * 4);
+        GraphConfig shape;
+        shape.grid = grid;
+        shape.source_rate = rate;
+        shape.block_samples = block_samples;
+        shape.frames_in_flight = frames_in_flight;
+        const dsp::SampleIndex floor_capacity = Graph::ring_floor(shape);
 
         RingConfig ring_config;
         ring_config.rate = rate;

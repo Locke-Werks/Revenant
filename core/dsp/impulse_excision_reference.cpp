@@ -154,33 +154,58 @@ Status validate(const ExcisionConfig& config, const ExcisionParams& params) {
     return {};
 }
 
-Expected<ExcisionRings> size_excision_rings(const ExcisionConfig& config,
-                                            std::uint64_t max_block,
-                                            std::uint32_t frames_in_flight,
-                                            std::uint32_t ring_mask) {
+namespace {
+
+// What size_excision_rings hands out, as sizes, before any sample ring is held
+// against them.
+struct ExcisionSizes {
+    std::uint64_t in_flight = 0;
+    std::uint64_t flags = 0;
+    std::uint64_t segs = 0;
+    std::uint64_t removed = 0;
+    // The sample ring under them.
+    std::uint64_t samples = 0;
+};
+
+[[nodiscard]] ExcisionSizes excision_sizes(const ExcisionConfig& config, std::uint64_t max_block,
+                                           std::uint32_t frames_in_flight) {
     const std::uint64_t frames = std::max<std::uint32_t>(frames_in_flight, 1U);
     const std::uint64_t segment = config.segment_samples();
     const std::uint64_t lag =
         std::max<std::uint64_t>(static_cast<std::uint64_t>(config.max_width) + config.lead,
                                 segment);
-    const std::uint64_t in_flight = max_block * frames;
+    ExcisionSizes out;
+    out.in_flight = max_block * frames;
+    out.flags = std::bit_ceil(out.in_flight + lag + 2U * config.max_width + config.hang +
+                              config.lead + 1U);
+    out.segs = std::bit_ceil(out.in_flight / segment + config.segments + 4U);
+    out.removed = std::bit_ceil((max_block + lag) * frames);
+    out.samples = std::max({out.flags, out.removed, out.segs << config.seg_log2});
+    return out;
+}
 
-    const std::uint64_t flags = std::bit_ceil(in_flight + lag + 2U * config.max_width +
-                                              config.hang + config.lead + 1U);
-    const std::uint64_t segs =
-        std::bit_ceil(in_flight / segment + config.segments + 4U);
-    const std::uint64_t removed = std::bit_ceil((max_block + lag) * frames);
+}  // namespace
 
+std::uint64_t excision_ring_samples(const ExcisionConfig& config, std::uint64_t max_block,
+                                    std::uint32_t frames_in_flight) {
+    return excision_sizes(config, max_block, frames_in_flight).samples;
+}
+
+Expected<ExcisionRings> size_excision_rings(const ExcisionConfig& config,
+                                            std::uint64_t max_block,
+                                            std::uint32_t frames_in_flight,
+                                            std::uint32_t ring_mask) {
+    const ExcisionSizes sizes = excision_sizes(config, max_block, frames_in_flight);
     const std::uint64_t ring = ring_of(ring_mask);
-    if (flags > ring || removed > ring || (segs << config.seg_log2) > ring) {
+    if (sizes.samples > ring) {
         return fail(std::format("impulse excision: a {} sample ring is too small for {} samples "
                                 "in flight and their scan",
-                                ring, in_flight));
+                                ring, sizes.in_flight));
     }
     ExcisionRings out;
-    out.seg_mask = static_cast<std::uint32_t>(segs - 1U);
-    out.flag_mask = static_cast<std::uint32_t>(flags - 1U);
-    out.removed_mask = static_cast<std::uint32_t>(removed - 1U);
+    out.seg_mask = static_cast<std::uint32_t>(sizes.segs - 1U);
+    out.flag_mask = static_cast<std::uint32_t>(sizes.flags - 1U);
+    out.removed_mask = static_cast<std::uint32_t>(sizes.removed - 1U);
     return out;
 }
 

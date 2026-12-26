@@ -504,6 +504,15 @@ private:
     dsp::SampleRate channel_rate_ = 0;
 };
 
+// The most a frame hands the excision, so that the frames in flight add up to
+// all it can have at once. While it holds a comb the comb stage runs behind the
+// newest sample, and hands the excision all of that at once when it lets go.
+[[nodiscard]] std::uint64_t most_fed_to_excision(dsp::SampleRate rate, std::uint64_t block_samples,
+                                                 std::uint32_t frames_in_flight) {
+    return block_samples +
+           (CombStage::most_lag(rate) + frames_in_flight - 1U) / frames_in_flight;
+}
+
 }  // namespace
 
 void install_vrx_stage_factory(VrxStageFactory factory) {
@@ -3157,6 +3166,20 @@ Graph::~Graph() {
     }
 }
 
+dsp::SampleIndex Graph::ring_floor(const GraphConfig& config) {
+    // One dispatch reads the filter's whole support plus a block. Four times
+    // that, so the writer is not permanently pressed against the retirement
+    // floor.
+    const auto span = static_cast<dsp::SampleIndex>(config.grid.prototype_length()) +
+                      static_cast<dsp::SampleIndex>(config.block_samples);
+    const std::uint32_t frames = std::max(config.frames_in_flight, 1U);
+    return std::max<dsp::SampleIndex>(
+        std::bit_ceil(span * 4),
+        dsp::excision_ring_samples(
+            dsp::design_excision(config.source_rate),
+            most_fed_to_excision(config.source_rate, config.block_samples, frames), frames));
+}
+
 Expected<std::unique_ptr<Graph>> Graph::create(const gpu::Context& context, DeviceRing& ring,
                                                Scheduler& scheduler, const GraphConfig& config) {
     if (!context.valid()) {
@@ -3980,14 +4003,11 @@ Status Graph::prepare(const dsp::PrototypeFilter& prototype,
     {
         const dsp::ExcisionConfig design = dsp::design_excision(impl.config.source_rate);
         const auto ring_mask = static_cast<std::uint32_t>(impl.ring->geometry().capacity_mask);
-        // While it holds a comb the comb stage runs behind the newest sample,
-        // and hands the excision all of that at once when it lets go.
-        const std::uint64_t behind = CombStage::most_lag(impl.config.source_rate);
-        const std::uint64_t most_fed =
-            impl.geometry.block_samples +
-            (behind + impl.config.frames_in_flight - 1U) / impl.config.frames_in_flight;
-        auto rings = dsp::size_excision_rings(design, most_fed, impl.config.frames_in_flight,
-                                              ring_mask);
+        auto rings = dsp::size_excision_rings(
+            design,
+            most_fed_to_excision(impl.config.source_rate, impl.geometry.block_samples,
+                                 impl.config.frames_in_flight),
+            impl.config.frames_in_flight, ring_mask);
         if (!rings) {
             return std::unexpected(with_context(rings.error(), "Graph::prepare excision rings"));
         }
