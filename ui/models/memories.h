@@ -1099,6 +1099,62 @@ namespace memory_detail {
     return memory;
 }
 
+// One scan list from the file, or why it was passed over.
+[[nodiscard]] inline std::expected<ScanList, std::string> scan_list_from_json(
+    const json::Value& value)
+{
+    if (!value.is_object()) {
+        return std::unexpected("a scan list that is not an object");
+    }
+    ScanList list;
+    list.name = memory_detail::string_member(value, "name");
+    const std::string kind = memory_detail::string_member(value, "kind");
+    if (kind == "memories") {
+        list.kind = ScanList::Kind::Memories;
+        if (const json::Value* members = value.find("members");
+            members != nullptr && members->is_array()) {
+            for (const json::Value& member : members->items) {
+                if (const auto id = json::as_integer(&member); id && *id > 0) {
+                    list.members.push_back(static_cast<std::uint64_t>(*id));
+                }
+            }
+        }
+    } else if (kind == "range") {
+        list.kind = ScanList::Kind::Range;
+        list.low_hz = json::as_integer(value.find("low")).value_or(0);
+        list.high_hz = json::as_integer(value.find("high")).value_or(0);
+        list.step_hz = json::as_integer(value.find("step")).value_or(0);
+        list.mode = memory_detail::string_member(value, "mode");
+    } else {
+        return std::unexpected("a scan list of unknown kind \"" + kind + "\"");
+    }
+    if (std::string problem = scan_list_problem(list); !problem.empty()) {
+        return std::unexpected(std::move(problem));
+    }
+    return list;
+}
+
+// One band preset from the file, or nothing when it is not the shape written.
+[[nodiscard]] inline std::optional<BandPreset> band_preset_from_json(const json::Value& value)
+{
+    if (!value.is_object()) {
+        return std::nullopt;
+    }
+    BandPreset preset;
+    preset.key = memory_detail::string_member(value, "key");
+    const auto low = memory_detail::edge_member(value, "low");
+    const auto high = memory_detail::edge_member(value, "high");
+    const auto setup = memory_detail::setup_from_json(value.find("notch"));
+    if (preset.key.empty() || !low || !high || !setup) {
+        return std::nullopt;
+    }
+    preset.passband_low = *low;
+    preset.passband_high = *high;
+    preset.setup = *setup;
+    preset.updated = parse_utc(memory_detail::string_member(value, "updated")).value_or(0);
+    return preset;
+}
+
 // The book in a file, or an error when the file is not one this reader can
 // trust with a rewrite. A single bad entry is skipped and reported; a file
 // that is not the format, or is a newer version of it, is refused whole.
@@ -1155,38 +1211,13 @@ namespace memory_detail {
 
     if (const json::Value* lists = root->find("scan_lists"); lists != nullptr && lists->is_array()) {
         for (const json::Value& item : lists->items) {
-            if (!item.is_object()) {
-                out.skipped.push_back({item.line, {}, "a scan list that is not an object"});
+            auto list = scan_list_from_json(item);
+            if (!list) {
+                out.skipped.push_back(
+                    {item.line, memory_detail::string_member(item, "name"), list.error()});
                 continue;
             }
-            ScanList list;
-            list.name = memory_detail::string_member(item, "name");
-            const std::string kind = memory_detail::string_member(item, "kind");
-            if (kind == "memories") {
-                list.kind = ScanList::Kind::Memories;
-                if (const json::Value* members = item.find("members");
-                    members != nullptr && members->is_array()) {
-                    for (const json::Value& member : members->items) {
-                        if (const auto id = json::as_integer(&member); id && *id > 0) {
-                            list.members.push_back(static_cast<std::uint64_t>(*id));
-                        }
-                    }
-                }
-            } else if (kind == "range") {
-                list.kind = ScanList::Kind::Range;
-                list.low_hz = json::as_integer(item.find("low")).value_or(0);
-                list.high_hz = json::as_integer(item.find("high")).value_or(0);
-                list.step_hz = json::as_integer(item.find("step")).value_or(0);
-                list.mode = memory_detail::string_member(item, "mode");
-            } else {
-                out.skipped.push_back({item.line, list.name, "a scan list of unknown kind \"" + kind + "\""});
-                continue;
-            }
-            if (std::string problem = scan_list_problem(list); !problem.empty()) {
-                out.skipped.push_back({item.line, list.name, std::move(problem)});
-                continue;
-            }
-            out.book.scan_lists.push_back(std::move(list));
+            out.book.scan_lists.push_back(std::move(*list));
         }
     }
 
@@ -1195,23 +1226,10 @@ namespace memory_detail {
     if (const json::Value* presets = root->find("band_presets");
         presets != nullptr && presets->is_array()) {
         for (const json::Value& item : presets->items) {
-            if (!item.is_object()) {
-                continue;
+            auto preset = band_preset_from_json(item);
+            if (preset && find_band_preset(out.book, preset->key) == nullptr) {
+                out.book.band_presets.push_back(std::move(*preset));
             }
-            BandPreset preset;
-            preset.key = memory_detail::string_member(item, "key");
-            const auto low = memory_detail::edge_member(item, "low");
-            const auto high = memory_detail::edge_member(item, "high");
-            const auto setup = memory_detail::setup_from_json(item.find("notch"));
-            if (preset.key.empty() || !low || !high || !setup ||
-                find_band_preset(out.book, preset.key) != nullptr) {
-                continue;
-            }
-            preset.passband_low = *low;
-            preset.passband_high = *high;
-            preset.setup = *setup;
-            preset.updated = parse_utc(memory_detail::string_member(item, "updated")).value_or(0);
-            out.book.band_presets.push_back(std::move(preset));
         }
     }
     return out;

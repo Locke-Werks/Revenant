@@ -216,7 +216,10 @@ qt_add_executable(revenant_ui
     models/frequency_manager.h
     models/json_lite.h
     models/memories.h
+    models/memory_file.cpp
+    models/memory_file.h
     models/memory_import.h
+    models/memory_merge.h
     models/band_plan.h
     models/frame_stats.h
     models/frequency_dial.h
@@ -785,6 +788,8 @@ if(REVENANT_UI_TESTS)
             audio/audio_mix.cpp
             audio/audio_ring.cpp
             audio/resampler.cpp
+            # Windows and no Qt, and the gateway compiles it too.
+            models/memory_file.cpp
             tests/test_adopted_receivers.cpp
             tests/test_lease_gate.cpp
             tests/test_trunk_aliases.cpp
@@ -827,7 +832,9 @@ if(REVENANT_UI_TESTS)
             tests/test_key_actions.cpp
             tests/test_key_steps.cpp
             tests/test_memories.cpp
+            tests/test_memory_file.cpp
             tests/test_memory_import.cpp
+            tests/test_memory_merge.cpp
             tests/test_label_tune.cpp
             tests/test_level_scale.cpp
             tests/test_mode_choice.cpp

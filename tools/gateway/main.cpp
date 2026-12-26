@@ -32,6 +32,8 @@
 #include "tools/gateway/admin_wire.h"
 #include "tools/gateway/firewall.h"
 #include "tools/gateway/hub.h"
+#include "tools/gateway/parts/library/part.h"
+#include "tools/gateway/parts/memories/part.h"
 #include "tools/gateway/parts/parts.h"
 #include "tools/gateway/phones.h"
 #include "tools/gateway/server.h"
@@ -252,6 +254,8 @@ void usage()
 // still wants it.
 class EngineHandle {
 public:
+    explicit EngineHandle(std::shared_ptr<EngineCapture> capture) : capture_(std::move(capture)) {}
+
     void stop()
     {
         const std::lock_guard lock(mutex_);
@@ -270,11 +274,11 @@ public:
         explicit Process(std::shared_ptr<EngineHandle> handle) : handle_(std::move(handle)) {}
         std::string start(const std::filesystem::path& exe, std::uint16_t port,
                           const std::filesystem::path& token_file,
-                          const revenant::launch::CaptureChoice& capture) override
+                          const revenant::launch::CaptureChoice& /*capture*/) override
         {
             const std::lock_guard lock(handle_->mutex_);
             handle_->ended_ = false;
-            return handle_->launcher_.start(exe, port, token_file, capture);
+            return handle_->launcher_.start(exe, port, token_file, handle_->capture_->next());
         }
         void stop() override { handle_->stop(); }
         std::optional<revenant::launch::EngineLauncher::Exit> exited() const override
@@ -292,6 +296,8 @@ public:
 private:
     std::mutex mutex_;
     revenant::launch::EngineLauncher launcher_;
+    // Read at each start, so what a client set is in force after restartEngine.
+    std::shared_ptr<EngineCapture> capture_;
     std::atomic<bool> ended_ = false;
 };
 
@@ -348,7 +354,16 @@ private:
     std::unique_ptr<Worker> machine;
     std::unique_ptr<NetworkWatch> watch;
 
-    const auto engine = std::make_shared<EngineHandle>();
+    LibraryConfig library = options.desktop ? desktop_library() : LibraryConfig{};
+    const auto capture = std::make_shared<EngineCapture>(library);
+    library.running = [capture, &link]() -> std::optional<revenant::launch::CaptureChoice> {
+        return link->owns_engine() ? capture->running() : std::nullopt;
+    };
+    MemoriesConfig memories;
+    if (options.desktop) {
+        memories.path = revenant::ui::default_memory_path();
+    }
+    const auto engine = std::make_shared<EngineHandle>(capture);
     webgate::EngineLinkConfig link_config;
     link_config.address = options.engine_host;
     link_config.port = options.engine_port;
@@ -386,7 +401,7 @@ private:
                                 [&loop](std::function<void()> task) {
                                     loop.post(std::move(task));
                                 },
-                                make_parts());
+                                make_parts(std::move(library), std::move(memories)));
     link->on_state([&loop, &hub](webgate::LinkState state, std::string detail) {
         loop.post([&hub, state, detail = std::move(detail)] { hub->on_link(state, detail); });
     });

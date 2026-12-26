@@ -12,9 +12,14 @@
 // %APPDATA%\Locke Werks\Revenant\memories.json on Windows. The panel prints
 // the path, so an operator backing it up does not have to know that.
 //
-// WRITTEN WHOLE ON EVERY CHANGE, through QSaveFile, so a crash or a full disk
-// mid-write leaves the previous file rather than half of a new one. A
+// WRITTEN WHOLE ON EVERY CHANGE, through models/memory_file.h, so a crash or a
+// full disk mid-write leaves the previous file rather than half of a new one. A
 // thousand memories is about 300 KB of JSON, which is a write nobody sees.
+//
+// ANOTHER PROGRAM MAY WRITE IT TOO: revenant-gateway does, for a paired client.
+// So a change is written only over the revision it was made on, the file is
+// looked at once a second, and what somebody else changed is put together with
+// what was changed here by models/memory_merge.h.
 //
 // A FILE THAT CANNOT BE READ IS NEVER WRITTEN. A memory file that fails to
 // parse, or that a newer client wrote, puts the manager in a read-only state
@@ -29,8 +34,10 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <QAbstractListModel>
@@ -42,7 +49,9 @@
 #include <QtQmlIntegration>
 
 #include "models/memories.h"
+#include "models/memory_file.h"
 #include "models/memory_import.h"
+#include "models/memory_merge.h"
 
 namespace revenant::ui {
 
@@ -122,8 +131,8 @@ public:
         QString path;
         bool writable = true;
 
-        // Bring the registry bookmark list across when the file does not
-        // exist yet.
+        // Bring the registry bookmark list across when no desktop has made the
+        // file yet.
         bool migrate = true;
     };
 
@@ -268,8 +277,26 @@ private:
     Storage storage_;
     MemoryBook book_;
 
-    // Indices into book_.memories, in list order.
+    // The file as last read or written here, and what it was then. book_ is
+    // this with the changes that are not written yet.
+    MemoryBook base_;
+    std::string file_revision_{kNoMemoryFile};
+    MemoryFileStamp seen_;
+    // What Storage said, where writable also says how the file is.
+    bool may_write_ = false;
+    QTimer* watch_ = nullptr;
+
+    // While the list is told of another writer's changes: the panel answers
+    // that by writing the edit it holds, which has to wait for the end.
+    bool taking_ = false;
+    bool changed_meanwhile_ = false;
+
+    // Indices into book_.memories, in list order. kGone for one that has left
+    // the book and is about to leave the list.
+    static constexpr std::size_t kGone = static_cast<std::size_t>(-1);
     std::vector<std::size_t> rows_;
+    // The ids of the rows as the panel was last told them.
+    std::vector<std::uint64_t> listed_;
 
     QString query_;
     QStringList selected_tags_;
@@ -297,9 +324,27 @@ private:
     // the dragging stops.
     QTimer* preset_save_ = nullptr;
 
+    // Memories that had to take another id because another writer had used
+    // theirs, old to new.
+    using Renumbered = std::unordered_map<std::uint64_t, std::uint64_t>;
+
     void load();
-    void save();
-    void changed();
+    void bring_bookmarks(bool into_file);
+    // Looks whether somebody else has changed the file, and takes the changes.
+    void look();
+    // Puts another writer's file together with what was changed here.
+    Renumbered merge(MemoryFile theirs);
+    // Row by row, so that the list keeps its place and its current item.
+    void show(const std::vector<std::size_t>& rows);
+    [[nodiscard]] std::filesystem::path file() const;
+    [[nodiscard]] std::vector<std::size_t> rows_now() const;
+    [[nodiscard]] std::vector<std::uint64_t> ids_of(const std::vector<std::size_t>& rows) const;
+    void set_fault(const QString& fault, bool writable);
+    void unreadable(const Error& error);
+    void note_skipped(const std::vector<SkippedLine>& skipped);
+    void drop_unused_tags();
+    Renumbered save();
+    Renumbered changed();
     void refresh();
     void say(const QString& status);
     [[nodiscard]] Memory* memory(qulonglong key);

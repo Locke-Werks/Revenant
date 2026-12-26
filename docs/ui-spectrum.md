@@ -664,8 +664,11 @@ it, so remembering a thousand of them makes no claim about a band at startup.
 directory: `%APPDATA%\Locke Werks\Revenant\memories.json` on Windows. Not
 QSettings, which held the bookmark list as one registry string rewritten whole
 on each change; a file is what a thousand entries want and what an operator
-can back up. The panel prints the path. It is rewritten whole on every change
-through `QSaveFile`, so a crash mid-write leaves the previous file. A file
+can back up. The panel prints the path. It is rewritten whole on every change, to
+a file beside it that is renamed over it, so a crash mid-write leaves the
+previous file. The gateway for paired clients writes it too: both take the same
+lock, and a change made to an older content is made again on the present one.
+The client looks at the file each second and loads it when it has changed. A file
 that will not parse, or that a newer client wrote, is read-only for the
 session with the reason on a chip: rewriting it from an empty list is the one
 way this could lose an operator's memories, so it is refused.
@@ -691,8 +694,8 @@ The schema, version 1:
 ```
 
 `hz`, `low`, `high` and `step` are integers and are read from their literal,
-never through a double. `id` is stable for a memory's life and never reused,
-which is what scan lists name. `created` and `used` are UTC to the second, and
+never through a double. `id` is stable for a memory's life, which is what scan
+lists name; after the newest memory is deleted the next one may get its id. `created` and `used` are UTC to the second, and
 absent when unknown. An entry with no frequency or no mode is skipped and
 counted in the status line; a repeated id is given a new one rather than lost.
 

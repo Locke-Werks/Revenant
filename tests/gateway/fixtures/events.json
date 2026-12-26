@@ -71,7 +71,8 @@
     {"name":"trunk stopped by itself","message":{"event":"trunk","on":false,"vrx":0,"maxFollowers":4,"tsbks":0,"grants":0,"note":"the control channel is outside the span","calls":[],"rules":{"allow":"100, 200","deny":"300, dispatch","priority":"100=5","solo":null}}},
     {"name":"trunk refused by the engine","message":{"event":"trunk","on":false,"vrx":0,"maxFollowers":4,"tsbks":0,"grants":0,"fault":"receiver 7 is not a p25p1 receiver","calls":[],"rules":{"allow":"100, 200","deny":"300, dispatch","priority":"100=5","solo":null}}},
     {"name":"dv","message":{"event":"dv","autoDv":true,"autoVoice":false,"follow":null,"maxFollowers":2}},
-    {"name":"dv following","message":{"event":"dv","autoDv":false,"autoVoice":true,"follow":{"vrx":3,"maxFollowers":4},"maxFollowers":4}}
+    {"name":"dv following","message":{"event":"dv","autoDv":false,"autoVoice":true,"follow":{"vrx":3,"maxFollowers":4},"maxFollowers":4}},
+    {"name":"memories","message":{"event":"memories","revision":"c3a5c85c97cb3127"}}
   ],
   "skipped": [
     {"name":"an event from a later version","message":{"event":"weather","sky":"blue"}}

@@ -1,5 +1,7 @@
 #include "tools/gateway/parts/parts.h"
 
+#include <utility>
+
 #include "tools/gateway/parts/bursts/part.h"
 #include "tools/gateway/parts/controls/part.h"
 #include "tools/gateway/parts/decoders/part.h"
@@ -15,7 +17,7 @@
 
 namespace revenant::gateway {
 
-Parts make_parts()
+Parts make_parts(LibraryConfig library, MemoriesConfig memories)
 {
     Parts parts;
     parts.push_back(make_controls());
@@ -26,9 +28,9 @@ Parts make_parts()
     parts.push_back(make_images());
     parts.push_back(make_bursts());
     parts.push_back(make_voice());
-    parts.push_back(make_library());
+    parts.push_back(make_library(std::move(library)));
     parts.push_back(make_replay());
-    parts.push_back(make_memories());
+    parts.push_back(make_memories(std::move(memories)));
     parts.push_back(make_plugins());
     return parts;
 }

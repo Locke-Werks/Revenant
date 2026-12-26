@@ -381,11 +381,11 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `setTimeShift` | planned | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
 | `startReplay` | planned | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
 | `stopReplay` | planned | none | as `timeShift` |
-| `listMemories` | planned | none | `{revision, items, scanLists, presets, path, writable, fault?}` |
-| `saveMemory` | planned | `item`, `revision`; an `id` in it replaces that one | `{revision, item}` |
-| `deleteMemory` | planned | `ids`, `revision` | `{revision, items}`, the ones removed |
-| `importMemories` | planned | `name`, `data` (base64), `commit` | `{revision, added, skipped, problems, preview}`; nothing is written while `commit` is false |
-| `exportMemories` | planned | `format` (`json`, `chirp`), `ids`? | `{name, data}` |
+| `listMemories` | yes | none | `{revision, items, scanLists, presets, path, writable, fault?, unreadable?}` |
+| `saveMemory` | yes | `item`, `revision`; an `id` in it replaces that one | S. `{revision, item}` |
+| `deleteMemory` | yes | `ids` (1 to 1000), `revision` | S. `{revision, items}`, the ones removed, each with `scanLists`? |
+| `importMemories` | yes | `name`, `data` (base64), `commit` | S. `{revision, format, added, skipped, problems: [{line?, what, reason}], preview}`; nothing is written while `commit` is false |
+| `exportMemories` | yes | `format` (`json`, `chirp`), `ids`? (1 to 20000) | `{name, data, skipped, problems}`; `data` is base64 |
 
 ### Settings and plugins
 
@@ -440,7 +440,7 @@ none.
 | `trunk` | yes | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{id, talkgroup, alias?, source?, frequencyHz, encrypted, emergency, vrx, startMs, endMs?, skip?, endReason?}]`, 100 at most, `rules`?: `{allow, deny, priority, solo}` | when it changes; while following, each second at most, apart from the start and the end |
 | `dv` | yes | `autoDv`, `autoVoice`, `follow`: `{vrx, maxFollowers}` or null, `maxFollowers` | when it changes |
 | `timeShift` | planned | `available`, `oldestNs`, `newestNs`, `capacitySeconds`, `capacityBytes`, `replaying`, `replayNs`?, `speed`?, `limits` | when it changes, and 4 a second during a replay |
-| `memories` | planned | `revision` | when the file changes, whoever changed it |
+| `memories` | yes | `revision` | when the file changes, whoever changed it |
 
 `themes` is `[{id, name, colours}]`, the desktop's waterfall themes. `colours`
 is one string of 1536 hexadecimal digits: 256 colours of six digits, RRGGBB,
@@ -825,8 +825,38 @@ limits. An engine the gateway starts captures when the desktop's settings say so
 Opening a `replayUri` closes the radio.
 
 **Memories.** The file belongs to the desktop and the gateway together.
-`revision` must be the current one or the command is refused, so two writers
-cannot overwrite each other. The gateway writes a new file and renames it.
+`revision` is a text of at most 64 bytes, made from the file's content: compare
+it only for equality. It is `0` while there is no file and `unreadable` while the
+file cannot be opened. `saveMemory` and `deleteMemory` need the current one;
+otherwise they are `refused`, and the `memories` event with the new one comes
+first. The gateway looks at the file about once a second. `unreadable` in
+`listMemories` counts entries nobody can read, which stay in the file.
+
+An item is `{id, name, hz, mode, lowHz, highHz, tags, notes, group, notch?,
+createdNs?, usedNs?}`. `id` is a decimal string. `lowHz` and `highHz` are
+relative to `hz`, and both 0 mean the mode's own. `notch` is `{autoNotch,
+notches: [{offsetHz, widthHz, depthDb, on}]}`. Times are kept to the second.
+
+In `saveMemory` only `hz` and `mode` are required. A field left out keeps its
+value; `notch` null removes it. A new mode without edges gets that mode's own.
+`createdNs` counts for a new memory only. An `id` that is not in the file gets a
+new one, which the reply has. A new memory with the name and frequency of another
+is `refused`. `name` and `group` hold 500 bytes, `notes` 8192, and there may be
+64 `tags` of 200 bytes. To undo a delete, send the removed items back one at a
+time, the last one first, each with the latest `revision`.
+
+`scanLists` are `{name, kind: "memories", ids}` or `{name, kind: "range", lowHz,
+highHz, stepHz, mode?}`. `presets` are `{key, lowHz, highHz, notch, updatedNs?}`.
+Both are for reading only. In a removed item `scanLists` is `[{name, position}]`.
+
+`importMemories` reads the desktop's own file, CHIRP CSV and the other lists the
+desktop reads. `name` only helps to tell the format. `data` is at most 2000000
+characters and the file at most 10000 memories. It takes no `revision`, because
+it only adds, to the file as it then is. `preview` and `problems` hold at most
+200 entries; `added` and `skipped` count them all. The items in `preview` have an
+`id` once they are written. While one import runs the next is `busy`. A reply
+over 3 MiB is `refused`, and so is a change that would make the list longer than
+that.
 
 **Files.** `openSource` takes only the addresses under Sources. `captureSettings`
 takes only the desktop's capture folder, its default one, the one it had before

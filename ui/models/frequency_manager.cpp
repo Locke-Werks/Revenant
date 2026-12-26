@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <utility>
 
 #include <QDateTime>
@@ -89,6 +90,15 @@ FrequencyManager::FrequencyManager(EngineLink& link, Storage storage, QObject* p
     preset_save_->setSingleShot(true);
     preset_save_->setInterval(2000);
     connect(preset_save_, &QTimer::timeout, this, [this] { save(); });
+
+    // A look is one question to the file system. A QFileSystemWatcher would
+    // follow the file that a writer has just renamed another one over.
+    if (may_write_) {
+        watch_ = new QTimer(this);
+        watch_->setInterval(1000);
+        connect(watch_, &QTimer::timeout, this, &FrequencyManager::look);
+        watch_->start();
+    }
 
     // The focused receiver is the one presets are taken from and put on.
     connect(&link_, &EngineLink::receiverChanged, this,
@@ -192,9 +202,8 @@ void FrequencyManager::noteReceiverSetup(const QVariantMap& map)
 
 QString FrequencyManager::defaultPath()
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-        .filePath(QString::fromLatin1(kMemoryFileName.data(),
-                                      static_cast<qsizetype>(kMemoryFileName.size())));
+    // The gateway's answer too, so the two cannot name different files.
+    return QDir::fromNativeSeparators(QString::fromStdWString(default_memory_path().wstring()));
 }
 
 std::int64_t FrequencyManager::now()
@@ -215,59 +224,81 @@ QString FrequencyManager::local_path(const QString& location)
 // The file
 // ---------------------------------------------------------------------------
 
+std::filesystem::path FrequencyManager::file() const
+{
+    return std::filesystem::path(storage_.path.toStdWString());
+}
+
+void FrequencyManager::set_fault(const QString& fault, bool writable)
+{
+    if (fault != fault_ || writable != storage_.writable) {
+        fault_ = fault;
+        storage_.writable = writable;
+        emit statusChanged();
+    }
+}
+
+void FrequencyManager::unreadable(const Error& error)
+{
+    set_fault(QStringLiteral("%1 could not be read, so nothing will be written to it: %2")
+                  .arg(storage_.path, text(error.message)),
+              false);
+}
+
+void FrequencyManager::note_skipped(const std::vector<SkippedLine>& skipped)
+{
+    if (!skipped.empty()) {
+        say(QStringLiteral("%1 entries in the file were not loaded; the first: %2")
+                .arg(skipped.size())
+                .arg(text(skipped.front().what + ": " + skipped.front().reason)));
+    }
+}
+
 void FrequencyManager::load()
 {
+    may_write_ = storage_.writable && !storage_.path.isEmpty();
     if (storage_.path.isEmpty()) {
         storage_.writable = false;
         return;
     }
-
-    QFile file(storage_.path);
-    if (file.exists()) {
-        if (!file.open(QIODevice::ReadOnly)) {
-            fault_ = QStringLiteral("%1 could not be opened (%2), so nothing will be written to it")
-                         .arg(storage_.path, file.errorString());
-            storage_.writable = false;
-            return;
-        }
-        const QByteArray bytes = file.readAll();
-        auto loaded = memory_book_from_json(std::string_view(bytes.constData(),
-                                                             static_cast<std::size_t>(bytes.size())));
-        if (!loaded) {
-            fault_ = QStringLiteral("%1 could not be read, so nothing will be written to it: %2")
-                         .arg(storage_.path, text(loaded.error().message));
-            storage_.writable = false;
-            return;
-        }
-        book_ = std::move(loaded->book);
-        if (!loaded->skipped.empty()) {
-            status_ = QStringLiteral("%1 entries in the file were not loaded; the first: %2")
-                          .arg(loaded->skipped.size())
-                          .arg(text(loaded->skipped.front().what + ": " +
-                                    loaded->skipped.front().reason));
-        }
+    seen_ = memory_file_stamp(file());
+    auto loaded = read_memory_file(file());
+    if (!loaded) {
+        unreadable(loaded.error());
         return;
     }
-
-    if (!storage_.migrate) {
-        return;
+    book_ = std::move(loaded->book);
+    base_ = book_;
+    file_revision_ = loaded->revision;
+    note_skipped(loaded->skipped);
+    if (storage_.migrate && (!loaded->exists || loaded->bookmarks_pending)) {
+        bring_bookmarks(loaded->exists);
     }
+}
 
-    // THE BOOKMARK LIST, BROUGHT ACROSS ONCE. Only when there is no memory file
-    // yet, so it happens on the first run of this version and never again,
-    // and the registry value is left as it was: an older client run after
-    // this one still has its list. models/memories.h, migrate_bookmarks, has
-    // the rule for what crosses.
+void FrequencyManager::bring_bookmarks(bool into_file)
+{
+    // THE BOOKMARK LIST, BROUGHT ACROSS ONCE. Only when no desktop has made the
+    // memory file yet, so it happens on the first run of this version and never
+    // again, and the registry value is left as it was: an older client run
+    // after this one still has its list. models/memories.h, migrate_bookmarks,
+    // has the rule for what crosses. Into a file the gateway made, only what is
+    // not there already.
     const QString stored = QSettings().value(settings::kBookmarks).toString();
     const Migration migration = migrate_bookmarks(stored.toStdString());
     if (migration.memories.empty() && migration.skipped.empty()) {
         return;
     }
+    std::size_t brought = 0;
     for (Memory memory : migration.memories) {
+        if (into_file && duplicate_of(book_, memory.freq_hz, memory.name) != nullptr) {
+            continue;
+        }
         memory.id = book_.next_id++;
         book_.memories.push_back(std::move(memory));
+        ++brought;
     }
-    status_ = QStringLiteral("brought %1 bookmarks across from the old list").arg(migration.memories.size());
+    status_ = QStringLiteral("brought %1 bookmarks across from the old list").arg(brought);
     if (!migration.skipped.empty()) {
         status_ += QStringLiteral(", and passed over %1 the old list never showed")
                        .arg(migration.skipped.size());
@@ -275,36 +306,144 @@ void FrequencyManager::load()
     save();
 }
 
-void FrequencyManager::save()
+FrequencyManager::Renumbered FrequencyManager::save()
 {
+    Renumbered out;
     if (!storage_.writable) {
+        return out;
+    }
+    std::string why = "it keeps changing";
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const auto written =
+            write_memory_file(file(), book_, file_revision_, {.bookmarks_pending = false});
+        if (written) {
+            // seen_ stays, so that look() reads the file once more: another
+            // writer may have followed at once.
+            base_ = book_;
+            file_revision_ = *written;
+            changed_meanwhile_ = false;
+            set_fault({}, true);
+            return out;
+        }
+        if (!written.error().conflict) {
+            why = written.error().message;
+            break;
+        }
+        auto theirs = read_memory_file(file());
+        if (!theirs) {
+            unreadable(theirs.error());
+            return out;
+        }
+        const Renumbered moved = merge(std::move(*theirs));
+        for (auto& [from, to] : out) {
+            if (const auto it = moved.find(to); it != moved.end()) {
+                to = it->second;
+            }
+        }
+        out.insert(moved.begin(), moved.end());
+    }
+    set_fault(QStringLiteral("%1 could not be written: %2").arg(storage_.path, text(why)), true);
+    return out;
+}
+
+FrequencyManager::Renumbered FrequencyManager::changed()
+{
+    if (taking_) {
+        changed_meanwhile_ = true;
+        return {};
+    }
+    Renumbered out = save();
+    refresh();
+    return out;
+}
+
+void FrequencyManager::look()
+{
+    if (taking_) {
         return;
     }
-    const QFileInfo info(storage_.path);
-    if (!QDir().mkpath(info.absolutePath())) {
-        fault_ = QStringLiteral("could not make %1").arg(info.absolutePath());
-        emit statusChanged();
+    const MemoryFileStamp stamp = memory_file_stamp(file());
+    if (stamp == seen_) {
         return;
     }
-    QSaveFile file(storage_.path);
-    const std::string body = memory_book_to_json(book_);
-    if (!file.open(QIODevice::WriteOnly) ||
-        file.write(body.data(), static_cast<qint64>(body.size())) != static_cast<qint64>(body.size()) ||
-        !file.commit()) {
-        fault_ = QStringLiteral("%1 could not be written: %2").arg(storage_.path, file.errorString());
-        emit statusChanged();
+    const auto content = read_memory_text(file());
+    if (!content) {
+        // seen_ stays, so the next look tries again.
+        unreadable(content.error());
         return;
     }
-    if (!fault_.isEmpty()) {
-        fault_.clear();
-        emit statusChanged();
+    seen_ = stamp;
+    if (content->revision == file_revision_ && storage_.writable) {
+        return;
+    }
+    auto theirs = parse_memory_file(*content);
+    if (!theirs) {
+        unreadable(theirs.error());
+        return;
+    }
+    const std::vector<SkippedLine> skipped = theirs->skipped;
+    const bool mended = !storage_.writable;
+    merge(std::move(*theirs));
+    set_fault({}, true);
+    note_skipped(skipped);
+    // What was changed while the file could not be written, or by the panel in
+    // answer to the new list.
+    if (mended || changed_meanwhile_) {
+        changed();
     }
 }
 
-void FrequencyManager::changed()
+FrequencyManager::Renumbered FrequencyManager::merge(MemoryFile theirs)
 {
-    save();
-    refresh();
+    if (!theirs.exists) {
+        // Somebody took the file away. What is here is written whole with the
+        // next change, and a file that comes back takes nothing from it.
+        base_ = {};
+        file_revision_ = std::string(kNoMemoryFile);
+        return {};
+    }
+    MergedBook merged = merge_books(base_, book_, theirs.book);
+    for (DeletedMemory& gone : undo_) {
+        follow_scan_lists(gone, book_, merged.book);
+    }
+    for (std::uint64_t& id : listed_) {
+        if (const auto it = merged.renumbered.find(id); it != merged.renumbered.end()) {
+            id = it->second;
+        }
+    }
+    base_ = std::move(theirs.book);
+    file_revision_ = std::move(theirs.revision);
+    book_ = std::move(merged.book);
+
+    // Nothing asks the model for a row before show() has put rows_ right.
+    drop_unused_tags();
+    taking_ = true;
+    show(rows_now());
+    if (pending_import_) {
+        std::erase_if(pending_import_->plan.to_add, [&](const Memory& entry) {
+            if (duplicate_of(book_, entry.freq_hz, entry.name) == nullptr) {
+                return false;
+            }
+            pending_import_->plan.duplicates.push_back(
+                {0, memory_label(entry), "already in the list at " + format_mhz(entry.freq_hz) + " MHz"});
+            return true;
+        });
+        emit importChanged();
+    }
+    ++revision_;
+    emit viewChanged();
+    emit bookChanged();
+    taking_ = false;
+    return std::move(merged.renumbered);
+}
+
+void FrequencyManager::drop_unused_tags()
+{
+    selected_tags_.removeIf([&](const QString& chosen) {
+        return std::none_of(book_.memories.begin(), book_.memories.end(), [&](const Memory& one) {
+            return memory_has_tags(one, {chosen.toStdString()});
+        });
+    });
 }
 
 void FrequencyManager::say(const QString& status)
@@ -317,14 +456,102 @@ void FrequencyManager::say(const QString& status)
 // The list
 // ---------------------------------------------------------------------------
 
-void FrequencyManager::refresh()
+std::vector<std::size_t> FrequencyManager::rows_now() const
 {
     std::vector<std::string> tags;
     for (const QString& tag : selected_tags_) {
         tags.push_back(tag.toStdString());
     }
-    std::vector<std::size_t> rows =
-        list_memories(book_, query_.toStdString(), tags, sort_, descending_);
+    return list_memories(book_, query_.toStdString(), tags, sort_, descending_);
+}
+
+std::vector<std::uint64_t> FrequencyManager::ids_of(const std::vector<std::size_t>& rows) const
+{
+    std::vector<std::uint64_t> out;
+    out.reserve(rows.size());
+    for (const std::size_t row : rows) {
+        out.push_back(book_.memories[row].id);
+    }
+    return out;
+}
+
+void FrequencyManager::show(const std::vector<std::size_t>& rows)
+{
+    std::unordered_map<std::uint64_t, std::size_t> place;
+    for (std::size_t i = 0; i < book_.memories.size(); ++i) {
+        place.emplace(book_.memories[i].id, i);
+    }
+    // Rows the panel has and this change has not told it about yet: its own
+    // edit, when the file turned out to have moved on.
+    rows_.clear();
+    for (const std::uint64_t id : listed_) {
+        const auto it = place.find(id);
+        rows_.push_back(it == place.end() ? kGone : it->second);
+    }
+
+    const std::vector<std::uint64_t> wanted = ids_of(rows);
+    const std::unordered_set<std::uint64_t> stays(wanted.begin(), wanted.end());
+    const auto at = [](std::size_t row) { return static_cast<std::ptrdiff_t>(row); };
+    // Past this many steps a new list is cheaper than following the old one.
+    int steps = 200;
+    for (std::size_t end = listed_.size(); end > 0 && steps > 0;) {
+        if (stays.contains(listed_[end - 1])) {
+            --end;
+            continue;
+        }
+        std::size_t begin = end - 1;
+        while (begin > 0 && !stays.contains(listed_[begin - 1])) {
+            --begin;
+        }
+        beginRemoveRows({}, static_cast<int>(begin), static_cast<int>(end - 1));
+        rows_.erase(rows_.begin() + at(begin), rows_.begin() + at(end));
+        listed_.erase(listed_.begin() + at(begin), listed_.begin() + at(end));
+        endRemoveRows();
+        end = begin;
+        --steps;
+    }
+    const std::unordered_set<std::uint64_t> held(listed_.begin(), listed_.end());
+    for (std::size_t i = 0; i < wanted.size() && steps > 0; ++i) {
+        if (i < listed_.size() && listed_[i] == wanted[i]) {
+            continue;
+        }
+        --steps;
+        if (held.contains(wanted[i])) {
+            const auto from = static_cast<std::size_t>(
+                std::find(listed_.begin() + at(i), listed_.end(), wanted[i]) - listed_.begin());
+            const int row = static_cast<int>(from);
+            beginMoveRows({}, row, row, {}, static_cast<int>(i));
+            std::rotate(rows_.begin() + at(i), rows_.begin() + at(from),
+                        rows_.begin() + at(from + 1));
+            std::rotate(listed_.begin() + at(i), listed_.begin() + at(from),
+                        listed_.begin() + at(from + 1));
+            endMoveRows();
+            continue;
+        }
+        std::size_t end = i + 1;
+        while (end < wanted.size() && !held.contains(wanted[end])) {
+            ++end;
+        }
+        beginInsertRows({}, static_cast<int>(i), static_cast<int>(end - 1));
+        rows_.insert(rows_.begin() + at(i), rows.begin() + at(i), rows.begin() + at(end));
+        listed_.insert(listed_.begin() + at(i), wanted.begin() + at(i), wanted.begin() + at(end));
+        endInsertRows();
+        i = end - 1;
+    }
+    if (listed_ != wanted) {
+        beginResetModel();
+        rows_ = rows;
+        listed_ = wanted;
+        endResetModel();
+    } else if (!rows_.empty()) {
+        emit dataChanged(index(0), index(static_cast<int>(rows_.size()) - 1));
+    }
+}
+
+void FrequencyManager::refresh()
+{
+    std::vector<std::size_t> rows = rows_now();
+    listed_ = ids_of(rows);
 
     // The same rows in the same order is an edit, which keeps the view where
     // it is; anything else is a new list.
@@ -351,7 +578,11 @@ QVariant FrequencyManager::data(const QModelIndex& index, int role) const
     if (!index.isValid() || index.row() < 0 || static_cast<std::size_t>(index.row()) >= rows_.size()) {
         return {};
     }
-    const Memory& memory = book_.memories[rows_[static_cast<std::size_t>(index.row())]];
+    const std::size_t place = rows_[static_cast<std::size_t>(index.row())];
+    if (place >= book_.memories.size()) {
+        return {};
+    }
+    const Memory& memory = book_.memories[place];
     switch (role) {
         case KeyRole: return QVariant::fromValue(static_cast<qulonglong>(memory.id));
         case NameRole: return text(memory.name);
@@ -473,7 +704,7 @@ void FrequencyManager::clearTags()
 int FrequencyManager::rowOf(qulonglong key) const
 {
     for (std::size_t row = 0; row < rows_.size(); ++row) {
-        if (book_.memories[rows_[row]].id == key) {
+        if (rows_[row] < book_.memories.size() && book_.memories[rows_[row]].id == key) {
             return static_cast<int>(row);
         }
     }
@@ -521,8 +752,9 @@ int FrequencyManager::addFromReceiver(const QString& name)
     }
     const std::uint64_t id = add_memory(book_, std::move(memory), now());
     say(QStringLiteral("saved %1").arg(text(memory_label(*find_memory(book_, id)))));
-    changed();
-    return rowOf(id);
+    const Renumbered moved = changed();
+    const auto it = moved.find(id);
+    return rowOf(it == moved.end() ? id : it->second);
 }
 
 bool FrequencyManager::savedNear(double hz, double tolerance_hz, int) const
@@ -617,11 +849,7 @@ bool FrequencyManager::setTags(qulonglong key, const QString& typed)
     }
     target->tags = std::move(tags);
     // A chip for a tag nobody carries any more would filter to nothing.
-    selected_tags_.removeIf([&](const QString& chosen) {
-        return std::none_of(book_.memories.begin(), book_.memories.end(), [&](const Memory& one) {
-            return memory_has_tags(one, {chosen.toStdString()});
-        });
-    });
+    drop_unused_tags();
     changed();
     return true;
 }
@@ -679,6 +907,10 @@ void FrequencyManager::undo()
     }
     DeletedMemory gone = std::move(undo_.back());
     undo_.pop_back();
+    // Another writer may have given its number to a new memory since.
+    if (find_memory(book_, gone.memory.id) != nullptr) {
+        gone.memory.id = book_.next_id;
+    }
     say(QStringLiteral("put back %1").arg(text(memory_label(gone.memory))));
     restore_memory(book_, std::move(gone));
     changed();
