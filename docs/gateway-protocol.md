@@ -236,7 +236,9 @@ An event is `{"event": name, ...}`.
 
 **Order.** Commands for one receiver run in order. A slow command, marked S
 below, may take up to 60 s and does not hold up any other command. All the rest
-answer within 2 s or fail with `timeout`.
+answer within 2 s or fail with `timeout`. With 256 commands for the radio
+unanswered the next one is `busy`, and one not begun when the client loses the
+radio is `no_lease`.
 
 **Undo.** The gateway keeps none. A reply to a command that changes a value
 carries the value in force, and `removeVrx` carries the whole receiver, so a
@@ -265,7 +267,7 @@ client can put either back.
 | op | served | args | result |
 | --- | --- | --- | --- |
 | `listSources` | yes | none | S. `{sources: [source]}`, below |
-| `labelSource` | yes | `serial`, `label` | `{serial, label}` |
+| `labelSource` | yes | `serial`, `label` | `{serial, label}`; `refused` past 64 labels for a device |
 | `openSource` | yes | `uri` | S. the `source` event's fields |
 | `closeSource` | yes | none | S. `{}`; every receiver goes with it |
 | `setCenter` | yes | `hz` | `{grantedHz, removed}`; `removed` are whole receivers |
@@ -592,7 +594,7 @@ holds the lease and stops it 10 s after the lease is free. It never stops an
 engine it did not start.
 
 **Sources.** `openSource` accepts the uris `listSources` names, and the synthetic
-scenes. Every file or capture address is refused for now, whatever folder it
+scenes with at most 1000 `emitters` and `bursts` and no percent escapes. Every file or capture address is refused for now, whatever folder it
 names. Labels from `labelSource` and what `saved` reports are kept for each
 client in the gateway and never written to the desktop's settings. A radio this
 client has not named shows the desktop's label.
