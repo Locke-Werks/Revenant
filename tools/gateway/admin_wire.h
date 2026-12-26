@@ -15,6 +15,10 @@
 // The gateway also sends events, {"event":"...", ...}, to every connection,
 // and the first thing on a new connection is a "devices" event.
 //
+// THE CLIENT SPEAKS FIRST. The gateway can check who a client is only once it
+// has read something from it, so nothing is sent, that first event included,
+// before the client's first byte. One with nothing to ask sends an empty line.
+//
 // REQUESTS
 //   status     -> {"version", "pid", "port", "computer",
 //                  "listening": [{"address","network"}],   network lan|zerotier
