@@ -101,6 +101,8 @@ constexpr Argument kNoise[] = {
     {"profile", Kind::Flag, kOptional},
     {"profileDb", Kind::Number, kOptional, 0, 20},
     {"profileAutoLearn", Kind::Flag, kOptional},
+    {"profileLearn", Kind::Flag, kOptional},
+    {"profileReset", Kind::Flag, kOptional},
     {"split", Kind::Flag, kOptional},
 };
 constexpr Argument kNotch[] = {
@@ -236,6 +238,9 @@ std::optional<Refusal> apply_noise(const Command& noise, rpc::VrxParams& params)
     number("profileDb", params.profile_strength_db);
     flag("profileAutoLearn", params.profile_auto_learn);
     flag("split", params.display_split);
+    // Presses and not settings: the engine acts when a count moves.
+    params.profile_learn_count += noise.get_bool("profileLearn").value_or(false) ? 1U : 0U;
+    params.profile_reset_count += noise.get_bool("profileReset").value_or(false) ? 1U : 0U;
 
     const auto notches = value_of(noise, "notches");
     if (!notches || notches->which() == JsonValue::NULL_) {

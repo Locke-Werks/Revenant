@@ -32,8 +32,8 @@ namespace revenant::gateway {
 [[nodiscard]] std::string_view mode_name(rpc::Demod demod);
 [[nodiscard]] std::optional<rpc::Demod> mode_from(std::string_view name);
 
-// Lays a `noise` object over a receiver's settings. An object from a receiver
-// this gateway described always fits.
+// Lays a `noise` object, or the arguments of setNoise, over a receiver's
+// settings. An object from a receiver this gateway described always fits.
 [[nodiscard]] std::optional<Refusal> apply_noise(const Command& noise, rpc::VrxParams& params);
 
 // Ranges the protocol states, which more than one place reads.

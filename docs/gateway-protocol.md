@@ -272,12 +272,12 @@ client can put either back.
 | `setCenter` | yes | `hz` | `{grantedHz, removed}`; `removed` are whole receivers |
 | `setGain` | yes | `stage`, `db` | `{stage, grantedDb}` |
 | `setGainAuto` | yes | `stage`, `on` | `{stage, on}` |
-| `setPace` | planned | `pace`, 0 for as fast as possible, 1 for real time | `{pace}`; a file only |
-| `setLoop` | planned | `on` | `{on}`; a file only |
-| `getCalibration` | planned | none | `{open, key, correctionPpb, dcRemoval, iqCorrection, correctionApplied, persisted, note, deviceCenterHz, measured, blocksMeasured, dcDbfs, gainErrorDb, phaseErrorDeg, imageRejectionDb, iqPlausible}` |
-| `setCalibration` | planned | `correctionPpb`?, `dcRemoval`?, `iqCorrection`? | as `getCalibration` |
-| `setRadioNoise` | planned | `impulse`?, `comb`?, `spur`? | `{impulse, comb, spur}` |
-| `setDetection` | planned | `minConfidence`?, `minMargin`?, `thresholdDb`?, `scope`? (`radio`, `all`) | the four in force |
+| `setPace` | yes | `pace`, 0 for as fast as possible, 1 for real time, else 0.1 to 100 | `{pace}`; a file only |
+| `setLoop` | yes | `on` | `{on}`; a file only |
+| `getCalibration` | yes | none | `{open, key, correctionPpb, dcRemoval, iqCorrection, correctionApplied, persisted, note, deviceCenterHz, measured, blocksMeasured, dcDbfs, gainErrorDb, phaseErrorDeg, imageRejectionDb, iqPlausible}` |
+| `setCalibration` | yes | `correctionPpb`?, `dcRemoval`?, `iqCorrection`? | as `getCalibration` |
+| `setRadioNoise` | yes | `impulse`?, `comb`?, `spur`? | `{impulse, comb, spur}`, in force |
+| `setDetection` | yes | `minConfidence`?, `minMargin`?, `thresholdDb`?, `scope`? (`radio`, `all`) | the four in force |
 
 A source in `listSources`:
 
@@ -336,7 +336,7 @@ which are actions and have no value to report. `openedBy` is `client`, `other`,
 | `setAgc` | yes | `vrx`, `on`, `attackMs`?, `decayMs`? | receiver |
 | `setMix` | yes | `vrx`, `gainDb`?, `muted`?, `solo`?, `spatial`?; or `voiceGainDb` alone | `{items, voiceGainDb}`, as the `mix` event |
 | `passband` | yes | `vrx`, `on`, `raw`?, `audio`?, `symbols`? | `{vrx, on}`, then passband frames and `passbandInfo` |
-| `setNoise` | planned | `vrx`, then any of `blanker`, `blankerDb`, `notches` (`[{offsetHz, widthHz, depthDb, on}]`, 4 at most), `autoNotch`, `reduction`, `reductionStrength`, `profile`, `profileDb`, `profileAutoLearn`, `profileLearn`, `profileReset`, `split` | receiver |
+| `setNoise` | yes | `vrx`, then any of `blanker`, `blankerDb`, `notches` (`[{offsetHz, widthHz, depthDb, on}]`, 4 at most), `autoNotch`, `reduction`, `reductionStrength`, `profile`, `profileDb`, `profileAutoLearn`, `profileLearn`, `profileReset`, `split` | receiver |
 | `setAft` | yes | `vrx`, `on` | receiver |
 | `setAutoFilter` | yes | `vrx`, `on` | receiver |
 | `setVrxTranscribe` | planned | `vrx`, `choice` (`auto`, `on`, `off`) | receiver |
@@ -423,7 +423,7 @@ none.
 | `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb}]`, `audioBinHz`?, `symbols`?, `eye`? | with the first passband frame, then 4 a second at most |
 | `detections` | yes | `items: [{id, centerHz, bandwidthHz, snrDb, confidence, marginConfidence, concentration, state, label, labelKind, labelConfidence, mayDrive, symbolRateHz?, hd?, firstSeenNs, lastSeenNs}]`, `thresholdDb`, `noiseFloorDbfs`, `total`, `decisions`; or an empty `items` and `error` | every 500 ms while in the foreground |
 | `settings` | yes | `items: [{name, value, source, scope}]`, `themes` | after opening and when one changes |
-| `calibration` | planned | as `getCalibration` | when it changes |
+| `calibration` | yes | as `getCalibration` | after opening and when it changes, every 2 s at most for measured values |
 | `aft` | yes | `vrx`, `state` (`noRule`, `yielding`, `noSignal`, `acquiring`, `keyUp`, `averaging`, `jumped`, `locked`, `correcting`), `errorHz` or null | while it is on: after opening and when it changes, 4 a second at most |
 | `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
 | `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
@@ -649,13 +649,31 @@ its centre moves.
 width.
 
 **Noise.** Blanker 3 to 40 dB. Notch 10 to 2000 Hz wide and 3 to 80 dB deep, 4
-at most. Reduction 0 to 1. Profile 0 to 20 dB. The planned `setRadioNoise` acts
-on the whole radio. The engine does not report the spur canceller, so its value
-is the last one the gateway sent.
+at most; `notches` replaces the whole list. Reduction 0 to 1. Profile 0 to 20 dB.
+`profileLearn` and `profileReset` act once each time they are true. A stage the
+receiver's mode does not have is `refused`. `setRadioNoise` acts on the whole
+radio. Its switches start as the desktop's, and what a client sets is kept for
+that client. The engine does not report the spur canceller, so its value is the
+last one the gateway sent.
 
 **Detection.** The gateway sends the 200 strongest tracks in and near the views
-and says how many there are in `total`. For the planned `setDetection`,
-`thresholdDb` is -60 to 120, in 2500 Hz, and confidence bars are 0 to below 1.
+and says how many there are in `total`. `thresholdDb` is -60 to 120, in 2500 Hz,
+and confidence bars are 0 to below 1. The values start as the desktop's and are
+kept for each client. Every reply gives the four in force, whatever was named.
+`scope` says whether the values given with it are kept for this radio, the
+default, or for all radios, in place of this radio's own; `scope` without a value
+is `bad_args`. A source without a serial number keeps them for all. In the reply
+`scope` is `radio` when any of the three values in force is this radio's own. A
+client's own values are kept for the 32 radios it set last.
+
+**Calibration.** `correctionPpb` is -1000000 to 1000000. What is not named stays
+as it is. A new correction changes the name of every frequency, so `source` and
+`vrx` follow it. Measured values are rounded, and a small move of one sends no
+event; `blocksMeasured` alone never does.
+
+**Pace and loop.** For a recording only; a radio refuses both. Another recording
+starts with the loop its address asks for, or none. After an engine restart the
+same recording gets the client's pace and loop again.
 
 **Mix.** `gainDb` is -60 to 12. `solo` on any receiver silences those without
 it, and `muted` wins over `solo`. `voiceGainDb` is 0 to 30 and applies to
