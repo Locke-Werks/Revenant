@@ -20,6 +20,12 @@ constexpr opus_int32 kStereoBitrate = 64'000;
 // Opus's own ceiling for one packet of one frame.
 constexpr std::size_t kMaxPacket = 1275;
 
+// Of the last packet of a stream that ends and the first of the one after it.
+// Opus gives a sample back 6.5 ms after it went in, so the fade out is over that
+// long before its packet ends, or the end of it would never be heard.
+constexpr std::size_t kFadeOutFrames = kSoundFrames - kSoundRate * 65 / 10'000;
+constexpr std::size_t kFadeInFrames = kSoundRate / 200;
+
 }  // namespace
 
 Expected<std::unique_ptr<SoundEncoder>> SoundEncoder::create(int channels)
@@ -132,6 +138,7 @@ void SoundMix::set_strips(const std::map<std::uint32_t, Strip>& strips, std::uin
 const std::vector<float>& SoundMix::pull(std::int64_t now_ns)
 {
     int lead = -1;
+    int focus = -1;
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         Slot& slot = slots_[i];
         if (slot.ring && !slot.primed) {
@@ -140,13 +147,18 @@ const std::vector<float>& SoundMix::pull(std::int64_t now_ns)
                           held.frames_buffered * 1000 >=
                               static_cast<std::size_t>(held.format.sample_rate) * kPrimeMillis;
         }
-        strips_[i].heard = slot.audible && slot.primed;
+        // One filling its reserve is kept from the mix by its ring and not by
+        // `heard`, so the lead running dry for a moment does not bring the
+        // others up and down again.
+        strips_[i].heard = slot.audible && slot.ring != nullptr;
+        rings_[i] = slot.primed ? slot.ring.get() : nullptr;
         if (strips_[i].heard && slot.vrx == lead_) {
-            lead = static_cast<int>(i);
+            focus = static_cast<int>(i);
+            lead = slot.primed ? focus : -1;
         }
     }
     const ui::MixControl control{
-        .lead = lead, .strips = strips_, .spatial = spatial_, .focus = -1};
+        .lead = lead, .strips = strips_, .spatial = spatial_, .focus = focus};
     const ui::MixPull pulled = mix_.pull(rings_, control, out_.data(), kSoundFrames, now_ns);
     lag_ = pulled.lead >= 0 ? std::max(pulled.lag_seconds, 0.0) : 0.0;
     if (pulled.lead >= 0 && pulled.frames_played < kSoundFrames) {
@@ -155,6 +167,76 @@ const std::vector<float>& SoundMix::pull(std::int64_t now_ns)
         slots_[static_cast<std::size_t>(pulled.lead)].primed = false;
     }
     return out_;
+}
+
+void SoundMix::set_channels(int channels)
+{
+    mix_.set_out_channels(channels);
+    out_.assign(kSoundFrames * static_cast<std::size_t>(channels), 0.0F);
+}
+
+Expected<std::unique_ptr<SoundStream>> SoundStream::create(int channels, std::uint32_t sequence)
+{
+    auto encoder = SoundEncoder::create(channels);
+    if (!encoder) {
+        return std::unexpected(encoder.error());
+    }
+    return std::unique_ptr<SoundStream>(
+        new SoundStream(std::move(*encoder), channels, sequence));
+}
+
+Expected<SoundPacket> SoundStream::next(std::int64_t now_ns)
+{
+    std::unique_ptr<SoundEncoder> after;
+    if (wanted_ != mix_.channels()) {
+        if (auto made = SoundEncoder::create(wanted_)) {
+            after = std::move(*made);
+        } else {
+            wanted_ = mix_.channels();
+        }
+    }
+
+    const std::vector<float>& heard = mix_.pull(now_ns);
+    const float* samples = heard.data();
+    if (fade_in_ || after) {
+        const auto width = static_cast<std::size_t>(mix_.channels());
+        faded_ = heard;
+        for (std::size_t i = 0; i < kSoundFrames; ++i) {
+            float gain = 1.0F;
+            if (fade_in_ && i < kFadeInFrames) {
+                gain = static_cast<float>(i) / static_cast<float>(kFadeInFrames);
+            }
+            if (after) {
+                gain *= i < kFadeOutFrames
+                            ? 1.0F - static_cast<float>(i) / static_cast<float>(kFadeOutFrames)
+                            : 0.0F;
+            }
+            for (std::size_t c = 0; c < width; ++c) {
+                faded_[i * width + c] *= gain;
+            }
+        }
+        samples = faded_.data();
+        fade_in_ = false;
+    }
+
+    SoundPacket packet{.channels = static_cast<std::uint8_t>(mix_.channels())};
+    auto opus = encoder_->encode(samples);
+    if (after) {
+        encoder_ = std::move(after);
+        mix_.set_channels(wanted_);
+        fade_in_ = true;
+    }
+    if (opus) {
+        packet.opus = std::move(*opus);
+        packet.sequence = sequence_++;
+    }
+    if (fade_in_) {
+        sequence_ = 0;
+    }
+    if (!opus) {
+        return std::unexpected(opus.error());
+    }
+    return packet;
 }
 
 }  // namespace revenant::gateway

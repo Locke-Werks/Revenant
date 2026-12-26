@@ -672,6 +672,89 @@ TEST_CASE("a client that asks for stereo hears a station's left and right", "[se
     CHECK(phone->faults().empty());
 }
 
+TEST_CASE("stereo and spatial change over while a client listens", "[session][stereo]")
+{
+    Rig rig({}, false, kStations);
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const Reply added = phone->call("addVrx", R"({"hz":97700000,"mode":"am"})");
+    INFO(added.code << " " << added.message);
+    REQUIRE(added.ok);
+    const std::string which =
+        R"("vrx":)" + std::to_string(added.result.get("vrx").integer().value_or(0));
+
+    // As a client that has never heard of stereo asks.
+    const Reply on = phone->call("audio", "{\"on\":true," + which + "}");
+    REQUIRE(on.ok);
+    CHECK_FALSE(on.result.get("stereo").boolean(true));
+    CHECK(hear(phone, 50).channels == 1);
+
+    REQUIRE(phone->call("audio", R"({"on":true,"stereo":true})").ok);
+    REQUIRE(phone->wait_event("mix"));
+    const std::size_t mark = phone->event_mark();
+    REQUIRE(phone->wait_frames(FrameType::Sound, phone->frame_count(FrameType::Sound) + 100,
+                               kSoon));
+    REQUIRE(phone->call("setMix", "{\"spatial\":true," + which + "}").ok);
+    const auto placed = phone->wait_event("mix", {}, kSoon, mark);
+    REQUIRE(placed.has_value());
+    CHECK(placed->json.get("items.0.spatial").boolean());
+
+    // Low in the span, so to the left.
+    const Pcm pcm = hear(phone, phone->frame_count(FrameType::Sound) + 25);
+    REQUIRE(pcm.channels == 2);
+    CHECK(amplitude_at(pcm.channel(0), 1000.0) > 1.1 * amplitude_at(pcm.channel(1), 1000.0));
+    REQUIRE(phone->call("audio", R"({"on":true,"stereo":false})").ok);
+    REQUIRE(phone->wait_frames(FrameType::Sound, phone->frame_count(FrameType::Sound) + 50,
+                               kSoon));
+
+    // Three streams, each whole and from 0, with no more than a packet between.
+    const auto packets = phone->sound_packets();
+    std::vector<int> streams;
+    for (std::size_t i = 0; i < packets.size(); ++i) {
+        const SoundPacket& now = packets[i].value;
+        if (i == 0 || now.channels != packets[i - 1].value.channels) {
+            CHECK(now.sequence == 0);
+            streams.push_back(now.channels);
+        } else {
+            CHECK(now.sequence == packets[i - 1].value.sequence + 1);
+        }
+        if (i >= 50) {
+            CHECK(now.time_ns - packets[i - 1].value.time_ns < 60'000'000);
+        }
+    }
+    CHECK(streams == std::vector<int>{1, 2, 1});
+    CHECK(phone->faults().empty());
+}
+
+TEST_CASE("each client has the form it asked for", "[session][stereo]")
+{
+    Rig rig({}, false, kStations);
+    const Phone one = rig.pair("First");
+    REQUIRE(lease(one, "held"));
+    const Reply added = one->call("addVrx", R"({"hz":98200000,"mode":"wfm"})");
+    REQUIRE(added.ok);
+    REQUIRE(one->call("audio", R"({"on":true,"stereo":true})").ok);
+    CHECK(hear(one, 25, 25).channels == 2);
+
+    // The next one takes over the receiver and not the stereo.
+    const Phone two = rig.pair("Second");
+    REQUIRE(two->wait_event("lease"));
+    REQUIRE(two->call("takeOver", "{}", kSoon).ok);
+    const Reply on = two->call("audio", R"({"on":true})");
+    REQUIRE(on.ok);
+    CHECK_FALSE(on.result.get("stereo").boolean(true));
+    const Pcm pcm = hear(two, 50);
+    CHECK(pcm.channels == 1);
+    CHECK(amplitude_at(pcm.channel(0), 1000.0) > 0.02);
+    CHECK(amplitude_at(pcm.channel(0), 1700.0) > 0.02);
+
+    // And the first finds its own again.
+    REQUIRE(one->call("takeOver", "{}", kSoon).ok);
+    CHECK(hear(one, one->frame_count(FrameType::Sound) + 25, 25).channels == 2);
+    CHECK(one->faults().empty());
+    CHECK(two->faults().empty());
+}
+
 // The recordings published for clients. Short, because they are read by people.
 TEST_CASE("sessions to publish", "[.record-sessions]")
 {

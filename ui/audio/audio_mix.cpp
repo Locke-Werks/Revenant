@@ -53,6 +53,23 @@ AudioMix::AudioMix(std::uint32_t out_rate, int out_channels)
     limiter_.configure(out_rate_);
 }
 
+void AudioMix::set_out_channels(int channels)
+{
+    channels = std::max(channels, 1);
+    if (channels == out_channels_) {
+        return;
+    }
+    out_channels_ = channels;
+    // The placers write a pair of channels, so none of them may still be
+    // crossing back when there is one.
+    for (Stream& stream : streams_) {
+        stream.placer.clear();
+    }
+    blend_ = 0.0;
+    was_spatial_ = false;
+    first_pull_ = true;
+}
+
 void AudioMix::prepare(Stream& stream, RingFormat format, bool multiplex)
 {
     if (stream.format == format && stream.multiplex == multiplex) {

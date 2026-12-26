@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "audio/audio_mix.h"
@@ -24,6 +25,7 @@
 #include "core/rpc/types.h"
 #include "tools/gateway/crypto.h"
 #include "tools/gateway/events.h"
+#include "tools/gateway/frames.h"
 
 struct OpusEncoder;
 
@@ -84,6 +86,10 @@ public:
     // kSoundFrames frames, silence where nothing is heard.
     [[nodiscard]] const std::vector<float>& pull(std::int64_t now_ns);
 
+    // Mono or stereo from the next pull on, with every receiver playing on
+    // from where it is.
+    void set_channels(int channels);
+
     // How long ago what was pulled last came in.
     [[nodiscard]] double lag_seconds() const { return lag_; }
 
@@ -110,6 +116,41 @@ private:
     std::uint64_t late_ = 0;
     double lag_ = 0.0;
     std::vector<float> out_;
+};
+
+// The mix and its encoder: the packets a client plays.
+class SoundStream {
+public:
+    // `sequence` is the first packet's.
+    [[nodiscard]] static Expected<std::unique_ptr<SoundStream>> create(
+        int channels, std::uint32_t sequence = 0);
+    // The next packet's.
+    [[nodiscard]] std::uint32_t sequence() const { return sequence_; }
+
+    [[nodiscard]] SoundMix& mix() { return mix_; }
+    [[nodiscard]] const SoundMix& mix() const { return mix_; }
+
+    // One more packet in the form there is now, fading out, and then a new
+    // stream from sequence 0 that fades in. An Opus stream has one channel
+    // count, and a client starts another decoder for another one: what went
+    // through the first ends there, so it has to have ended in silence.
+    void set_channels(int channels) { wanted_ = channels; }
+
+    // The next 20 ms. Without its time, which is the caller's clock.
+    [[nodiscard]] Expected<SoundPacket> next(std::int64_t now_ns);
+
+private:
+    SoundStream(std::unique_ptr<SoundEncoder> encoder, int channels, std::uint32_t sequence)
+        : mix_(channels), encoder_(std::move(encoder)), wanted_(channels), sequence_(sequence)
+    {
+    }
+
+    SoundMix mix_;
+    std::unique_ptr<SoundEncoder> encoder_;
+    int wanted_;
+    bool fade_in_ = false;
+    std::uint32_t sequence_ = 0;
+    std::vector<float> faded_;
 };
 
 }  // namespace revenant::gateway

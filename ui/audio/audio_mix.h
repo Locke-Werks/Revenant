@@ -174,6 +174,11 @@ public:
     [[nodiscard]] std::uint32_t out_rate() const { return out_rate_; }
     [[nodiscard]] int out_channels() const { return out_channels_; }
 
+    // The output's width from the next pull on, with every stream kept where
+    // it is. Spatial audio starts in its place rather than crossing to it, so
+    // the caller has to have the sound faded out around this.
+    void set_out_channels(int channels);
+
     // Fills `frames` frames of `out`, interleaved at out_channels(), from
     // `rings`, one per slot and as many as control.strips has.
     //

@@ -330,9 +330,7 @@ void Hub::let_go()
 {
     remember_source();
     if (Seat* seat = holder()) {
-        seat->sound.mix.reset();
-        seat->sound.encoder.reset();
-        seat->sound.rings.clear();
+        seat->sound.stop();
     }
     radio_.release();
     holder_.clear();
@@ -453,9 +451,7 @@ void Hub::on_lost(const std::string& by)
         seat->sent_lease = lease_event("inUse", by, outside_.since);
         send(*seat, text);
         seat->sent_vrx.clear();
-        seat->sound.mix.reset();
-        seat->sound.encoder.reset();
-        seat->sound.rings.clear();
+        seat->sound.stop();
         if (seat->line == nullptr) {
             seats_.erase(seat->device);
         }
@@ -474,9 +470,7 @@ void Hub::on_down(const std::string& detail)
     interest_ = {};
     wished_.clear();
     if (Seat* seat = holder()) {
-        seat->sound.mix.reset();
-        seat->sound.encoder.reset();
-        seat->sound.rings.clear();
+        seat->sound.stop();
         // Asked for again for as long as somebody is there to want it.
         reclaim_at_ = Clock::now() + kReclaim;
     }
@@ -879,9 +873,7 @@ void Hub::run(Seat& seat, const Command& command)
         const bool keep = from_ours || kept_for_ == seat.device;
         if (Seat* before = holder(); before != nullptr && before != &seat) {
             remember_source();
-            before->sound.mix.reset();
-            before->sound.encoder.reset();
-            before->sound.rings.clear();
+            before->sound.stop();
             before->sent_vrx.clear();
             before->sent_lease = lease_event("inUse", seat.name, "");
             send(*before, lease_event("lost", seat.name));
@@ -964,7 +956,7 @@ void Hub::run(Seat& seat, const Command& command)
                 return;
             }
             const auto& rows = to->line->queue.counters();
-            const SoundMix* mix = to->sound.mix.get();
+            const SoundMix* mix = to->sound.stream ? &to->sound.stream->mix() : nullptr;
             respond(JsonObject()
                         .add_raw("audio", done->audio)
                         .add_raw("decoders", done->decoders)
@@ -1140,14 +1132,16 @@ Answer<std::string> Hub::set_audio(Seat& seat, const Command& command)
     }
     const bool stereo =
         given(command, "stereo") ? *command.get_bool("stereo") : sound.stereo;
-    if (on && (!sound.on || stereo != sound.stereo || !sound.mix)) {
+    if (on && (!sound.on || !sound.stream)) {
         // A new stream from 0, which is what tells the client to start its
         // decoder afresh.
-        sound.mix.reset();
-        sound.encoder.reset();
-        sound.rings.clear();
+        sound.stop();
         sound.sequence = 0;
         seat.line->queue.forget_sound();
+    } else if (on) {
+        // Also one from 0, but with the receivers playing on. What waits to be
+        // sent stays, since it is what fades out.
+        sound.stream->set_channels(stereo ? 2 : 1);
     }
     sound.on = on;
     sound.stereo = stereo;
@@ -1354,37 +1348,34 @@ void Hub::sync_sound()
     }
     Sound& sound = seat->sound;
     if (!sound.on || seat->line == nullptr) {
-        if (sound.mix) {
-            sound.mix.reset();
-            sound.encoder.reset();
-            sound.rings.clear();
+        if (sound.stream) {
+            sound.stop();
             radio_.set_sound({});
         }
         return;
     }
-    if (!sound.mix) {
-        const int channels = sound.stereo ? 2 : 1;
-        auto encoder = SoundEncoder::create(channels);
-        if (!encoder) {
+    if (!sound.stream) {
+        auto stream = SoundStream::create(sound.stereo ? 2 : 1, sound.sequence);
+        if (!stream) {
             sound.on = false;
             return;
         }
-        sound.encoder = std::move(*encoder);
-        sound.mix = std::make_unique<SoundMix>(channels);
+        sound.stream = std::move(*stream);
         sound.due = Clock::now();
     }
+    SoundMix& mix = sound.stream->mix();
     bool changed = false;
     std::erase_if(sound.rings, [&](const auto& entry) {
         if (receiver(entry.first) != nullptr) {
             return false;
         }
-        sound.mix->remove(entry.first);
+        mix.remove(entry.first);
         changed = true;
         return true;
     });
     for (const Receiver& r : receivers_) {
         if (!sound.rings.contains(r.vrx)) {
-            if (auto ring = sound.mix->add(r.vrx)) {
+            if (auto ring = mix.add(r.vrx)) {
                 sound.rings.emplace(r.vrx, std::move(ring));
                 changed = true;
             }
@@ -1399,7 +1390,7 @@ void Hub::sync_sound()
 void Hub::sync_strips()
 {
     Seat* seat = holder();
-    if (seat == nullptr || !seat->sound.mix) {
+    if (seat == nullptr || !seat->sound.stream) {
         return;
     }
     std::map<std::uint32_t, SoundMix::Strip> strips;
@@ -1408,8 +1399,8 @@ void Hub::sync_strips()
     }
     const double half = static_cast<double>(source_.rate_hz) / 2.0;
     const auto center = static_cast<double>(source_.center_hz);
-    seat->sound.mix->set_strips(strips, seat->sound.lead, voice_gain(seat->device), center - half,
-                                center + half);
+    seat->sound.stream->mix().set_strips(strips, seat->sound.lead, voice_gain(seat->device),
+                                         center - half, center + half);
 }
 
 void Hub::make_sound(Seat& seat, Clock::time_point now)
@@ -1425,16 +1416,14 @@ void Hub::make_sound(Seat& seat, Clock::time_point now)
         const auto steady = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 now.time_since_epoch())
                                 .count();
-        const std::vector<float>& samples = sound.mix->pull(steady);
-        auto packet = sound.encoder->encode(samples.data());
+        auto packet = sound.stream->next(steady);
+        sound.sequence = sound.stream->sequence();
         if (!packet) {
             continue;
         }
-        const auto lag = static_cast<std::int64_t>(sound.mix->lag_seconds() * 1e9);
-        seat.line->queue.sound({.sequence = sound.sequence++,
-                                .time_ns = unix_ns() - lag,
-                                .channels = static_cast<std::uint8_t>(sound.mix->channels()),
-                                .opus = std::move(*packet)});
+        const auto lag = static_cast<std::int64_t>(sound.stream->mix().lag_seconds() * 1e9);
+        packet->time_ns = unix_ns() - lag;
+        seat.line->queue.sound(*packet);
         any = true;
     }
     if (any) {
@@ -1542,7 +1531,7 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
             radio_.look();
         }
     }
-    if (seat != nullptr && seat->sound.mix) {
+    if (seat != nullptr && seat->sound.stream) {
         make_sound(*seat, now);
         return 10ms;
     }

@@ -121,11 +121,17 @@ private:
         bool stereo = false;
         std::uint32_t lead = 0;
         // Only while somebody is there to hear it.
-        std::unique_ptr<SoundMix> mix;
-        std::unique_ptr<SoundEncoder> encoder;
+        std::unique_ptr<SoundStream> stream;
         Radio::Rings rings;
+        // The next packet's, for the stream made after an engine went away.
         std::uint32_t sequence = 0;
         Clock::time_point due{};
+
+        void stop()
+        {
+            stream.reset();
+            rings.clear();
+        }
     };
 
     // What one device has asked for. Kept through a lost connection.
