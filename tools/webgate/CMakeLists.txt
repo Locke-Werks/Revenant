@@ -1,8 +1,8 @@
 # The web gateway: an HTTPS and WebSocket front for the engine's Cap'n Proto
 # session, so a phone on the LAN can drive the radio.
 #
-# The units live in a library so tests/webgate can link them without the
-# executable. Later stages add their sources to this list.
+# The units live in libraries so tests/webgate can link them without the
+# executable.
 #
 # OpenSSL arrives through capnproto[openssl] in vcpkg.json (kj-tls links it),
 # not as its own dependency line, so the version used for certificates is the
@@ -12,40 +12,34 @@ find_package(OpenSSL REQUIRED)
 find_package(CapnProto CONFIG REQUIRED)
 find_package(Opus CONFIG REQUIRED)
 
+# What revenant-gateway (tools/gateway) uses as well: the engine link and
+# launcher, the log and stop signal, the JSON reader and writer, the desktop's
+# saved settings, the voice boost and the sample rate conversion. A library of
+# its own so that gateway links these without the HTTP server or the Media
+# Foundation encoder, which it has no use for.
+#
 # listen.cpp is compiled in directly rather than linking revenant_rpc_server,
 # which would pull the whole engine (core, transcribe) into a web gateway for
 # the sake of one socket function.
-add_library(revenant_webgate_lib STATIC
+add_library(revenant_webgate_shared STATIC
     "${CMAKE_SOURCE_DIR}/core/rpc/listen.cpp"
-    certs.cpp
-    static_files.cpp
-    audio_hls.cpp
-    hls_playlist.cpp
-    http.cpp
     engine_link.cpp
     spectrum_reducer.cpp
     display_sync.cpp
     voice_gain.cpp
     desktop_settings.cpp
-    audio_opus.cpp
     protocol.cpp
-    session.cpp
-    dispatch.cpp
-    dv_feed.cpp
-    phone_streams.cpp
-    phone_hub.cpp
-    gateway.cpp
     host.cpp
 )
 
-target_include_directories(revenant_webgate_lib PUBLIC "${CMAKE_SOURCE_DIR}")
+target_include_directories(revenant_webgate_shared PUBLIC "${CMAKE_SOURCE_DIR}")
 # The desktop's scale rules, ui/render's Qt-free headers, which include each
 # other as "render/...". No Qt and no ui source file is compiled in.
-target_include_directories(revenant_webgate_lib PUBLIC "${CMAKE_SOURCE_DIR}/ui")
+target_include_directories(revenant_webgate_shared PUBLIC "${CMAKE_SOURCE_DIR}/ui")
 
 # revenant_rpc_client carries token.cpp, whose write_private_file is the one
 # implementation of "readable by this account and SYSTEM only".
-target_link_libraries(revenant_webgate_lib
+target_link_libraries(revenant_webgate_shared
     PUBLIC
         revenant_rpc_client
         revenant_launch
@@ -53,16 +47,41 @@ target_link_libraries(revenant_webgate_lib
         OpenSSL::Crypto
         Opus::opus
         CapnProto::capnp-json
-        CapnProto::kj-http
-        CapnProto::kj-tls
 )
 
 # Windows SDK import libraries: GetAdaptersAddresses, inet_pton, and the
 # CryptoAPI calls the static OpenSSL build pulls in.
 if(WIN32)
+    target_link_libraries(revenant_webgate_shared PUBLIC iphlpapi ws2_32 crypt32 ole32)
+endif()
+
+revenant_apply_warnings(revenant_webgate_shared)
+
+add_library(revenant_webgate_lib STATIC
+    certs.cpp
+    static_files.cpp
+    audio_hls.cpp
+    hls_playlist.cpp
+    http.cpp
+    audio_opus.cpp
+    session.cpp
+    dispatch.cpp
+    dv_feed.cpp
+    phone_streams.cpp
+    phone_hub.cpp
+    gateway.cpp
+)
+
+target_link_libraries(revenant_webgate_lib
+    PUBLIC
+        revenant_webgate_shared
+        CapnProto::kj-http
+        CapnProto::kj-tls
+)
+
+if(WIN32)
     # mfplat/mfuuid/wmcodecdspuuid: the AAC encoder MFT used by the HLS path.
-    target_link_libraries(revenant_webgate_lib PUBLIC iphlpapi ws2_32 crypt32
-                          mfplat mfuuid wmcodecdspuuid ole32)
+    target_link_libraries(revenant_webgate_lib PUBLIC mfplat mfuuid wmcodecdspuuid)
     # MFPlat.dll is the one Media Foundation DLL imported (mfuuid and
     # wmcodecdspuuid are GUIDs, linked statically). Windows N has no Media
     # Foundation, and a load-time import would stop the gateway, and with it
