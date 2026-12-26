@@ -116,6 +116,13 @@ struct SourceDescriptor {
 // FileSourceConfig::paced_flow has why it exists.
 //
 //   file:///C:/captures/scene.cf32?rate=2160000&pace=1&flow=paced
+//
+// stations= makes a synthetic scene one that can be tuned, with transmitters
+// at fixed frequencies that come into the span and leave it. wfm is a stereo
+// broadcast station; the other names are those of modes=. retune_loss_ms= is
+// how much stream every tune costs, about 330 on an RTL-SDR.
+//
+//   synthetic:wideband?rate=2400000&center=98000000&stations=wfm@98.1M,nfm@99.5M&retune_loss_ms=330
 [[nodiscard]] Expected<std::unique_ptr<Source>> open_source(std::string_view uri);
 
 // `uri` with pace=`pace` added when it opens a file and states no pace, and

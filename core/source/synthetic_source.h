@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/dsp/types.h"
@@ -38,6 +39,19 @@
 #include "core/source/source.h"
 
 namespace revenant::source {
+
+// One transmitter of a source that can be tuned.
+struct SyntheticStation {
+    // A mode name as in SyntheticSourceConfig::modes, or "wfm": a broadcast FM
+    // station in stereo with a pilot, 1000 Hz on the left and 1700 Hz on the
+    // right.
+    std::string mode;
+    dsp::Hertz frequency_hz = 0;
+};
+
+inline constexpr std::string_view kStereoStation = "wfm";
+inline constexpr dsp::Hertz kStationLeftToneHz = 1000;
+inline constexpr dsp::Hertz kStationRightToneHz = 1700;
 
 // The scene, already parsed out of the URI. Field for field this is siggen's
 // wideband subcommand, so a scene described here and one described on the
@@ -85,6 +99,18 @@ struct SyntheticSourceConfig {
     // Mode names as written in the URI: "cw", "am", "nfm", "usb", "lsb",
     // "fsk2", "bpsk", "qpsk". Empty means every mode.
     std::vector<std::string> modes;
+
+    // Transmitters at fixed frequencies on the air, from stations= in the URI.
+    // With any the source can be tuned like a radio: they come into the span
+    // and leave it, each present while its whole band fits. They take the
+    // place of the random emitters, whose frequencies are relative to the
+    // scene's centre, so emitters has to be zero. Every one is at snr_max_db.
+    std::vector<SyntheticStation> stations;
+
+    // How much stream a tune loses, as an RTL-SDR loses about 330 ms. Counted
+    // on the next block and in the statistics, and tune() takes that long at
+    // the pace the source runs at. Only with stations.
+    double retune_loss_ms = 0.0;
 };
 
 // Describes the scene without building it. Validates everything that can be

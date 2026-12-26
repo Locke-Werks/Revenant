@@ -10,11 +10,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <mutex>
+#include <numbers>
 #include <random>
 #include <span>
 #include <string>
@@ -504,6 +507,135 @@ TEST_CASE("a synthetic scene is reproducible from its seed", "[source][m1]") {
     options.block_samples = 8192;
     const auto third = drain(**other, options, 40000);
     CHECK(third.samples != first.samples);
+}
+
+namespace {
+
+struct HeardBlock {
+    dsp::SampleIndex start = 0;
+    std::size_t count = 0;
+    std::uint64_t dropped_before = 0;
+    double below = 0.0;
+    double above = 0.0;
+};
+
+// The power of one frequency in a block.
+double power_at(std::span<const dsp::Complex32> samples, double hz, double rate) {
+    const std::complex<double> step = std::polar(1.0, -2.0 * std::numbers::pi * hz / rate);
+    std::complex<double> turn = 1.0;
+    std::complex<double> sum = 0.0;
+    for (const dsp::Complex32& sample : samples) {
+        sum += std::complex<double>(sample) * turn;
+        turn *= step;
+    }
+    return std::norm(sum / static_cast<double>(samples.size()));
+}
+
+}  // namespace
+
+TEST_CASE("only a synthetic scene with stations can be tuned", "[source][stations]") {
+    auto usual = source::open_source("synthetic:wideband?rate=2400000&emitters=1");
+    REQUIRE(usual.has_value());
+    CHECK((*usual)->capabilities().tune_ranges.empty());
+    CHECK_FALSE((*usual)->tune(1'000'000).has_value());
+
+    auto movable = source::open_source(
+        "synthetic:wideband?rate=1000000&center=100M&stations=am@100M");
+    CHECK_FALSE(movable.has_value());  // center= takes whole hertz, as it always has
+    movable = source::open_source(
+        "synthetic:wideband?rate=1000000&center=100000000&stations=am@100M,wfm@100200000");
+    INFO(test::message_of(movable));
+    REQUIRE(movable.has_value());
+    CHECK((*movable)->capabilities().can_tune(98'000'000));
+    CHECK((*movable)->tune(98'000'000).value_or(0) == 98'000'000);
+    CHECK((*movable)->center() == 98'000'000);
+    CHECK_FALSE((*movable)->tune(-1).has_value());
+    CHECK((*movable)->center() == 98'000'000);
+
+    for (const char* bad :
+         {"stations=", "stations=am", "stations=am@", "stations=fm@100M", "stations=am@1M&emitters=3",
+          "stations=am@1M&noise=off", "stations=am@1M&retune_loss_ms=-1", "retune_loss_ms=330",
+          "stations=am@1M&modes=cw"}) {
+        INFO(bad);
+        CHECK_FALSE(source::open_source(std::string("synthetic:wideband?rate=1000000&") + bad)
+                        .has_value());
+    }
+    // Too slow a stream to carry a broadcast station at all.
+    CHECK_FALSE(
+        source::open_source("synthetic:wideband?rate=200000&stations=wfm@100M").has_value());
+}
+
+TEST_CASE("a station keeps its frequency when the source is tuned, and leaves with the span",
+          "[source][stations]") {
+    constexpr double kRate = 1'000'000;
+    constexpr std::uint64_t kLost = 330'000;
+    auto opened = source::open_source(
+        "synthetic:wideband?rate=1000000&center=100100000&stations=am@100M&retune_loss_ms=330");
+    INFO(test::message_of(opened));
+    REQUIRE(opened.has_value());
+    source::Source& src = **opened;
+
+    std::mutex lock;
+    std::vector<HeardBlock> heard;
+    source::StreamOptions options;
+    options.block_samples = 10'000;
+    options.pace = 1.0;
+    REQUIRE(src.start(options, [&](const source::SourceBlock& block) -> Status {
+                   const std::span samples(
+                       reinterpret_cast<const dsp::Complex32*>(block.bytes.data()),
+                       block.sample_count);
+                   const std::scoped_lock hold(lock);
+                   heard.push_back({block.stamp.start, block.sample_count, block.dropped_before,
+                                    power_at(samples, -100'000, kRate),
+                                    power_at(samples, 100'000, kRate)});
+                   return {};
+               }).has_value());
+    const auto blocks_reach = [&](std::size_t count) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                const std::scoped_lock hold(lock);
+                if (heard.size() >= count) {
+                    return heard.size();
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::size_t{0};
+    };
+
+    REQUIRE(blocks_reach(10) != 0);
+    const auto began = std::chrono::steady_clock::now();
+    REQUIRE(src.tune(99'900'000).has_value());
+    CHECK(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(330));
+    const dsp::SampleIndex moved = src.stats().write_index;
+    CHECK(src.stats().samples_lost == kLost);
+    CHECK(src.stats().overrun_events == 1);
+    const std::size_t at_tune = blocks_reach(1);
+    REQUIRE(blocks_reach(at_tune + 10) != 0);
+    REQUIRE(src.tune(105'000'000).has_value());
+    const std::size_t at_leave = blocks_reach(1);
+    REQUIRE(blocks_reach(at_leave + 10) != 0);
+    REQUIRE(src.stop().has_value());
+
+    // Every block is wholly at one centre, the losses are where the centre
+    // changed, and the indices account for them.
+    std::size_t gaps = 0;
+    dsp::SampleIndex next = 0;
+    for (const HeardBlock& block : heard) {
+        INFO("block at " << block.start);
+        CHECK(block.start == next + block.dropped_before);
+        next = block.start + block.count;
+        if (block.dropped_before != 0) {
+            CHECK(block.dropped_before == kLost);
+            if (++gaps == 1) {
+                CHECK(block.start <= moved);
+            }
+        }
+        CHECK((block.below > 1e-6) == (gaps == 0));
+        CHECK((block.above > 1e-6) == (gaps == 1));
+    }
+    CHECK(gaps == 2);
 }
 
 // ---------------------------------------------------------------------------

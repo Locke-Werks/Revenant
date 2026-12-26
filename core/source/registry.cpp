@@ -886,7 +886,45 @@ Expected<bool> Query::boolean(std::string_view key, bool fallback)
         return std::unexpected(name.error());
     }
 
+    auto stations = query->text("stations", "");
+    if (!stations) {
+        return std::unexpected(stations.error());
+    }
+    auto retune_loss = query->real("retune_loss_ms", 0.0);
+    if (!retune_loss) {
+        return std::unexpected(retune_loss.error());
+    }
+
     const bool span_given = query->present("span_low") || query->present("span_high");
+    if (query->present("stations")) {
+        for (const char* key : {"emitters", "bursts", "span_low", "span_high", "modes", "snr_min",
+                                "min_burst", "max_burst"}) {
+            if (query->present(key)) {
+                return fail(std::format("{}= is about random emitters, and stations= takes their "
+                                        "place",
+                                        key));
+            }
+        }
+        for (const std::string& item : split_commas(*stations)) {
+            const auto at = item.find('@');
+            if (at == std::string::npos) {
+                return fail(std::format("'{}' in stations= is not a mode and a frequency, as "
+                                        "wfm@98.1M is",
+                                        item));
+            }
+            auto frequency = parse_frequency(std::string_view(item).substr(at + 1),
+                                             "a frequency in stations=");
+            if (!frequency) {
+                return std::unexpected(frequency.error());
+            }
+            config.stations.push_back({item.substr(0, at), *frequency});
+        }
+        if (config.stations.empty()) {
+            return fail("stations= names no station");
+        }
+        *emitters = 0;
+        *snr_min = std::min(*snr_min, *snr_max);
+    }
     const bool duration_given = query->present("duration");
     const bool samples_given = query->present("samples");
 
@@ -949,6 +987,7 @@ Expected<bool> Query::boolean(std::string_view key, bool fallback)
     config.min_burst_seconds = *min_burst;
     config.max_burst_seconds = *max_burst;
     config.modes = split_commas(*modes);
+    config.retune_loss_ms = *retune_loss;
     return config;
 }
 

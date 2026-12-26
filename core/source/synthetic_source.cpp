@@ -33,8 +33,8 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -45,6 +45,7 @@
 #include "core/dsp/denormal_mode.h"
 #include "core/source/clock_model.h"
 #include "core/dsp/synth/modulators.h"
+#include "core/dsp/synth/wfm_mod.h"
 #include "core/dsp/synth/wideband.h"
 #include "core/thread_role.h"
 
@@ -68,6 +69,56 @@ constexpr std::string_view kSceneKind = "wideband";
     const auto whole_seconds = static_cast<std::int64_t>(samples / rate_u);
     const auto remainder = static_cast<std::int64_t>(samples % rate_u);
     return whole_seconds * 1'000'000'000 + (remainder * 1'000'000'000) / rate;
+}
+
+constexpr TuneRange kStationTuning{.low = 0, .high = 6'000'000'000, .step = 0};
+constexpr std::size_t kMaxStations = 64;
+constexpr double kMaxRetuneLossMs = 10'000.0;
+
+// One group's worth. The generator measures the whole payload when it is
+// built, which is on every tune, and evaluates the data at every sample while
+// it lasts.
+constexpr std::size_t kStationDataBits = 104;
+
+[[nodiscard]] siggen::WfmSpec stereo_station(dsp::SampleRate rate, dsp::Hertz offset)
+{
+    siggen::WfmSpec spec;
+    spec.rate = rate;
+    spec.carrier_offset = offset;
+    spec.programme.left_tone_hz = kStationLeftToneHz;
+    spec.programme.right_tone_hz = kStationRightToneHz;
+    spec.rds.bits = siggen::random_bits(kStationDataBits, 1);
+    return spec;
+}
+
+[[nodiscard]] Expected<siggen::ModulatorSpec> modulated_station(const SyntheticStation& station,
+                                                                dsp::SampleRate rate,
+                                                                dsp::Hertz offset)
+{
+    auto kind = siggen::modulation_from_name(station.mode);
+    if (!kind) {
+        return std::unexpected(kind.error());
+    }
+    siggen::ModulatorSpec spec;
+    spec.kind = *kind;
+    spec.common.rate = rate;
+    spec.common.carrier_offset = offset;
+    spec.common.seed = static_cast<std::uint64_t>(station.frequency_hz);
+    return spec;
+}
+
+// The band a station occupies, relative to its own frequency.
+[[nodiscard]] Expected<siggen::SpectralExtent> extent_of(const SyntheticStation& station,
+                                                         dsp::SampleRate rate)
+{
+    if (station.mode == kStereoStation) {
+        return siggen::occupied_extent(stereo_station(rate, 0));
+    }
+    auto spec = modulated_station(station, rate, 0);
+    if (!spec) {
+        return std::unexpected(spec.error());
+    }
+    return siggen::occupied_extent(*spec);
 }
 
 [[nodiscard]] Status validate(const SyntheticSourceConfig& config)
@@ -123,6 +174,42 @@ constexpr std::string_view kSceneKind = "wideband";
             return std::unexpected(known.error());
         }
     }
+    if (!std::isfinite(config.retune_loss_ms) || config.retune_loss_ms < 0.0 ||
+        config.retune_loss_ms > kMaxRetuneLossMs) {
+        return fail(std::format("retune_loss_ms must be between 0 and {}, got {}",
+                                kMaxRetuneLossMs, config.retune_loss_ms));
+    }
+    if (config.stations.empty()) {
+        if (config.retune_loss_ms > 0.0) {
+            return fail("retune_loss_ms is for a source that can be tuned, which needs stations=");
+        }
+        return {};
+    }
+    if (config.stations.size() > kMaxStations) {
+        return fail(std::format("{} stations is past the most there can be, {}",
+                                config.stations.size(), kMaxStations));
+    }
+    if (config.emitters > 0) {
+        return fail("stations= and random emitters do not mix: the emitters are placed relative "
+                    "to the centre, which a source with stations can move");
+    }
+    if (!config.add_noise) {
+        return fail("noise=off leaves the stations with nothing to be placed against: their level "
+                    "is snr_max, which is a ratio against the noise floor");
+    }
+    if (!kStationTuning.contains(config.center_hz)) {
+        return fail(std::format("center {} Hz is outside the {} to {} Hz a source with stations "
+                                "can be tuned over",
+                                config.center_hz, kStationTuning.low, kStationTuning.high));
+    }
+    for (const SyntheticStation& station : config.stations) {
+        // The extent refuses what the generator could not render at this rate,
+        // which is not to be found out by tuning to it.
+        if (auto extent = extent_of(station, config.rate); !extent) {
+            return std::unexpected(with_context(
+                extent.error(), std::format("station {}@{}", station.mode, station.frequency_hz)));
+        }
+    }
     return {};
 }
 
@@ -141,7 +228,13 @@ constexpr std::string_view kSceneKind = "wideband";
     // a sample, which is exactly the kind of quiet metadata corruption the
     // integer-hertz rule exists to prevent. A different centre is a different
     // URI.
+    //
+    // Stations are on the air rather than in the baseband, so with them the
+    // scene can be made again around another centre, and is.
     caps.tune_ranges.clear();
+    if (!config.stations.empty()) {
+        caps.tune_ranges = {kStationTuning};
+    }
 
     caps.sample_rates = {config.rate};
     caps.min_rate = config.rate;
@@ -198,7 +291,48 @@ constexpr std::string_view kSceneKind = "wideband";
         spec.random.palette.push_back(*kind);
     }
 
+    for (const SyntheticStation& station : config.stations) {
+        auto extent = extent_of(station, config.rate);
+        if (!extent) {
+            return std::unexpected(extent.error());
+        }
+        const dsp::Hertz offset = station.frequency_hz - config.center_hz;
+        const dsp::Hertz nyquist = config.rate / 2;
+        if (offset + extent->low_hz < -nyquist || offset + extent->high_hz > nyquist) {
+            continue;
+        }
+        if (station.mode == kStereoStation) {
+            siggen::WfmStationPlacement placed;
+            placed.station = stereo_station(config.rate, offset);
+            placed.snr_in_occupied_bandwidth_db = config.snr_max_db;
+            spec.fm_stations.push_back(std::move(placed));
+            continue;
+        }
+        auto modulator = modulated_station(station, config.rate, offset);
+        if (!modulator) {
+            return std::unexpected(modulator.error());
+        }
+        siggen::EmitterPlacement placed;
+        placed.modulator = std::move(*modulator);
+        placed.snr_in_occupied_bandwidth_db = config.snr_max_db;
+        spec.emitters.push_back(std::move(placed));
+    }
+
     return spec;
+}
+
+[[nodiscard]] Expected<std::shared_ptr<const siggen::Scene>> scene_of(
+    const SyntheticSourceConfig& config)
+{
+    auto spec = scene_spec_of(config);
+    if (!spec) {
+        return std::unexpected(spec.error());
+    }
+    auto scene = siggen::Scene::create(*spec);
+    if (!scene) {
+        return std::unexpected(with_context(scene.error(), "synthetic source"));
+    }
+    return std::make_shared<const siggen::Scene>(std::move(*scene));
 }
 
 class SyntheticSource final : public Source {
@@ -207,12 +341,15 @@ public:
     ~SyntheticSource() override;
 
     [[nodiscard]] Status open(const SyntheticSourceConfig& config, SourceCapabilities caps,
-                              siggen::Scene scene);
+                              std::shared_ptr<const siggen::Scene> scene);
 
     [[nodiscard]] const SourceCapabilities& capabilities() const override { return caps_; }
 
     [[nodiscard]] Expected<dsp::Hertz> tune(dsp::Hertz center) override;
-    [[nodiscard]] dsp::Hertz center() const override { return center_hz_; }
+    [[nodiscard]] dsp::Hertz center() const override
+    {
+        return center_hz_.load(std::memory_order_acquire);
+    }
 
     [[nodiscard]] Expected<dsp::SampleRate> set_sample_rate(dsp::SampleRate rate) override;
     [[nodiscard]] dsp::SampleRate sample_rate() const override { return rate_; }
@@ -234,9 +371,19 @@ private:
     void join_locked();
 
     SourceCapabilities caps_{};
-    std::optional<siggen::Scene> scene_{};
+
+    // What the scene is made from again when the source is tuned.
+    SyntheticSourceConfig config_{};
+
+    // Between the thread that renders and a tune: the scene to render from,
+    // and the samples a tune lost that no block has reported yet.
+    std::mutex scene_lock_{};
+    std::shared_ptr<const siggen::Scene> scene_{};
+    std::uint64_t unreported_loss_ = 0;
+    bool movable_ = false;
+
     dsp::SampleRate rate_ = 0;
-    dsp::Hertz center_hz_ = 0;
+    std::atomic<dsp::Hertz> center_hz_{0};
     dsp::SampleIndex length_samples_ = 0;
     std::int64_t anchor_ns_ = 0;
     ClockModel clock_model_{};
@@ -259,6 +406,9 @@ private:
     std::atomic<std::uint64_t> blocks_delivered_{0};
     std::atomic<std::uint64_t> samples_delivered_{0};
     std::atomic<dsp::SampleIndex> write_index_{0};
+    std::atomic<std::uint64_t> loss_events_{0};
+    std::atomic<std::uint64_t> samples_lost_{0};
+    std::atomic<dsp::SampleIndex> last_loss_index_{0};
 };
 
 SyntheticSource::~SyntheticSource()
@@ -277,10 +427,12 @@ void SyntheticSource::join_locked()
 }
 
 Status SyntheticSource::open(const SyntheticSourceConfig& config, SourceCapabilities caps,
-                             siggen::Scene scene)
+                             std::shared_ptr<const siggen::Scene> scene)
 {
     caps_ = std::move(caps);
-    scene_.emplace(std::move(scene));
+    config_ = config;
+    movable_ = !config.stations.empty();
+    scene_ = std::move(scene);
     rate_ = config.rate;
     center_hz_ = config.center_hz;
     length_samples_ = config.duration_samples;
@@ -310,12 +462,54 @@ Status SyntheticSource::open(const SyntheticSourceConfig& config, SourceCapabili
 
 Expected<dsp::Hertz> SyntheticSource::tune(dsp::Hertz center)
 {
-    return fail(std::format(
-        "the synthetic source cannot tune: its centre is a label on a scene generated around "
-        "baseband DC, so moving it to {} Hz would change what the stream claims to be without "
-        "changing a sample. It declares no tune range. Reopen the URI with a different "
-        "center=, or place the emitters where you want them with span_low and span_high.",
-        center));
+    if (config_.stations.empty()) {
+        return fail(std::format(
+            "the synthetic source cannot tune: its centre is a label on a scene generated around "
+            "baseband DC, so moving it to {} Hz would change what the stream claims to be without "
+            "changing a sample. It declares no tune range. Reopen the URI with a different "
+            "center=, or place the emitters where you want them with span_low and span_high.",
+            center));
+    }
+    if (!caps_.can_tune(center)) {
+        return fail(std::format("{} Hz is outside the {} to {} Hz this source tunes over", center,
+                                kStationTuning.low, kStationTuning.high));
+    }
+
+    std::scoped_lock lock(control_);
+    SyntheticSourceConfig moved = config_;
+    moved.center_hz = center;
+    auto scene = scene_of(moved);
+    if (!scene) {
+        return std::unexpected(scene.error());
+    }
+
+    const bool streaming = running_.load(std::memory_order_acquire);
+    const auto lost =
+        streaming ? static_cast<std::uint64_t>(std::llround(config_.retune_loss_ms / 1000.0 *
+                                                            static_cast<double>(rate_)))
+                  : 0;
+    {
+        // A block being rendered now is from the old scene and ends at the
+        // write index, so what comes after it is the first at the new centre.
+        std::scoped_lock swap(scene_lock_);
+        scene_ = std::move(*scene);
+        if (lost > 0) {
+            last_loss_index_.store(write_index_.load(std::memory_order_relaxed),
+                                   std::memory_order_relaxed);
+            write_index_.fetch_add(lost, std::memory_order_relaxed);
+            samples_lost_.fetch_add(lost, std::memory_order_relaxed);
+            loss_events_.fetch_add(1, std::memory_order_relaxed);
+            unreported_loss_ += lost;
+        }
+    }
+    config_ = std::move(moved);
+    center_hz_.store(center, std::memory_order_release);
+
+    if (lost > 0 && pace_ > 0.0) {
+        std::this_thread::sleep_for(
+            std::chrono::duration<double, std::milli>(config_.retune_loss_ms / pace_));
+    }
+    return center;
 }
 
 Expected<dsp::SampleRate> SyntheticSource::set_sample_rate(dsp::SampleRate rate)
@@ -419,6 +613,10 @@ Status SyntheticSource::start(const StreamOptions& options, BlockSink sink)
     blocks_delivered_.store(0, std::memory_order_relaxed);
     samples_delivered_.store(0, std::memory_order_relaxed);
     write_index_.store(position_, std::memory_order_relaxed);
+    unreported_loss_ = 0;
+    loss_events_.store(0, std::memory_order_relaxed);
+    samples_lost_.store(0, std::memory_order_relaxed);
+    last_loss_index_.store(0, std::memory_order_relaxed);
 
     stop_requested_.store(false, std::memory_order_relaxed);
     running_.store(true, std::memory_order_release);
@@ -448,9 +646,9 @@ SourceStats SyntheticSource::stats() const
     SourceStats out;
     out.blocks_delivered = blocks_delivered_.load(std::memory_order_relaxed);
     out.samples_delivered = samples_delivered_.load(std::memory_order_relaxed);
-    out.overrun_events = 0;
-    out.samples_lost = 0;
-    out.last_loss_index = 0;
+    out.overrun_events = loss_events_.load(std::memory_order_relaxed);
+    out.samples_lost = samples_lost_.load(std::memory_order_relaxed);
+    out.last_loss_index = last_loss_index_.load(std::memory_order_relaxed);
     out.write_index = write_index_.load(std::memory_order_relaxed);
     return out;
 }
@@ -492,6 +690,11 @@ void SyntheticSource::run()
             pace_origin_index = position_;
         }
 
+        std::unique_lock swap(scene_lock_);
+        const std::shared_ptr<const siggen::Scene> scene = scene_;
+        const std::uint64_t lost = std::exchange(unreported_loss_, 0);
+        position_ += lost;
+
         if (length_samples_ > 0 && position_ >= length_samples_) {
             break;
         }
@@ -503,15 +706,21 @@ void SyntheticSource::run()
                 want = static_cast<std::size_t>(remaining);
             }
         }
+        if (movable_) {
+            // Before the render rather than after the delivery, because a tune
+            // reads it as the end of what is at the old centre.
+            write_index_.store(position_ + want, std::memory_order_relaxed);
+        }
+        swap.unlock();
 
-        scene_->render(position_, dsp::ComplexSpan(buffer_.data(), want));
+        scene->render(position_, dsp::ComplexSpan(buffer_.data(), want));
 
         SourceBlock block;
         block.stamp = dsp::BlockTimestamp{position_, anchor_ns_, rate_};
         block.format = SampleFormat::Cf32;
         block.sample_count = want;
         block.bytes = std::as_bytes(std::span<const dsp::Complex32>(buffer_.data(), want));
-        block.dropped_before = 0;
+        block.dropped_before = lost;
         block.sequence = sequence;
 
         if (pace_ > 0.0) {
@@ -534,7 +743,9 @@ void SyntheticSource::run()
         ++sequence;
         blocks_delivered_.fetch_add(1, std::memory_order_relaxed);
         samples_delivered_.fetch_add(want, std::memory_order_relaxed);
-        write_index_.store(position_, std::memory_order_relaxed);
+        if (!movable_) {
+            write_index_.store(position_, std::memory_order_relaxed);
+        }
     }
 
     running_.store(false, std::memory_order_release);
@@ -556,14 +767,9 @@ Expected<std::unique_ptr<Source>> open_synthetic_source(const SyntheticSourceCon
         return std::unexpected(ok.error());
     }
 
-    auto spec = scene_spec_of(config);
-    if (!spec) {
-        return std::unexpected(spec.error());
-    }
-
-    auto scene = siggen::Scene::create(*spec);
+    auto scene = scene_of(config);
     if (!scene) {
-        return std::unexpected(with_context(scene.error(), "synthetic source"));
+        return std::unexpected(scene.error());
     }
 
     auto source = std::make_unique<SyntheticSource>();
