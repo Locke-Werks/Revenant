@@ -972,6 +972,113 @@ TEST_CASE("an engine the gateway started is restarted for the client", "[session
     CHECK(phone->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").ok);
 }
 
+TEST_CASE("a recording that states nothing plays with a client's values", "[session]")
+{
+    const TempDir tapes;
+    // Six seconds of a tone 120 kHz above the centre, as cs16 at 960 kS/s.
+    {
+        constexpr std::int16_t kTone[8][2] = {{8000, 0},  {5657, 5657},   {0, 8000},  {-5657, 5657},
+                                              {-8000, 0}, {-5657, -5657}, {0, -8000}, {5657, -5657}};
+        std::string turns;
+        for (int i = 0; i < 1000; ++i) {
+            turns.append(reinterpret_cast<const char*>(kTone), sizeof kTone);
+        }
+        std::ofstream raw(tapes.path / "bare.raw", std::ios::binary);
+        for (int i = 0; i < 6 * 120; ++i) {
+            raw << turns;
+        }
+        // One that states all but its centre.
+        std::ofstream(tapes.path / "part.sigmf-data", std::ios::binary)
+            << std::string(96'000, 'x');
+        std::ofstream(tapes.path / "part.sigmf-meta", std::ios::binary)
+            << R"({"global":{"core:datatype":"cu8","core:sample_rate":48000,)"
+            << R"("core:version":"1.0.0"},"captures":[{"core:sample_start":0}],"annotations":[]})";
+    }
+    Rig rig({"--recording", (tapes.path / "bare.raw").string()});
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+
+    // "recent" is what the desktop opened, "items" what its folder holds, and
+    // a folder lists no .raw.
+    const auto listed = [&](const std::string& name, const char* list = "items") {
+        const Reply reply = phone->call("listRecordings");
+        REQUIRE(reply.ok);
+        for (const Json& item : reply.result.get(list).items()) {
+            if (item.get("name").string() == name) {
+                return item;
+            }
+        }
+        return Json();
+    };
+    const auto needs = [](const Json& item) {
+        std::vector<std::string> out;
+        for (const Json& one : item.get("needs").items()) {
+            out.push_back(one.string());
+        }
+        return out;
+    };
+    using Names = std::vector<std::string>;
+    const Json bare = listed("bare.raw", "recent");
+    CHECK(needs(bare) == Names{"centerHz", "sampleRate", "format"});
+    CHECK_FALSE(bare.has("uri"));
+    CHECK(needs(listed("part.sigmf-meta")) == Names{"centerHz"});
+
+    const auto open = [&](const std::string& file, const std::string& values) {
+        return phone->call("openSource", R"({"uri":")" + file + "\"" + values + "}",
+                           Millis(60'000));
+    };
+    const std::string file = bare.get("file").string();
+    CHECK(open(file, "").code == "refused");
+    const Reply missing = open(file, R"(,"centerHz":7100000,"sampleRate":960000)");
+    CHECK(missing.code == "refused");
+    CHECK(missing.message.contains("format"));
+    const Reply other = open(listed("part.sigmf-meta").get("file").string(),
+                             R"(,"centerHz":7100000,"sampleRate":960000)");
+    CHECK(other.code == "refused");
+    CHECK(other.message.contains("states 48000 S/s"));
+
+    const Reply opened =
+        open(file, R"(,"centerHz":7100000,"sampleRate":960000,"format":"cs16")");
+    INFO(opened.code << " " << opened.message);
+    REQUIRE(opened.ok);
+    CHECK(opened.result.get("rateHz").integer() == 960'000);
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":7220000,"spanHz":200000,"widthPx":400})")
+                .ok);
+    REQUIRE(phone->wait_frames(FrameType::Spectrum, 20, kSoon));
+    const auto rows = phone->spectrum_rows();
+    const auto& row = rows.back().value;
+    REQUIRE(row.px.size() == 400);
+    const auto peak = std::ranges::max_element(row.px) - row.px.begin();
+    CHECK(std::abs(static_cast<int>(peak) - 200) <= 2);
+
+    // Nothing is kept, and there is still no desktop to change.
+    CHECK(needs(listed("bare.raw", "recent")).size() == 3);
+    CHECK(phone->call("captureSettings", R"({"on":true})").code == "refused");
+    CHECK(phone->faults().empty());
+}
+
+TEST_CASE("the recording for tests is refused beside a desktop", "[session]")
+{
+    const TempDir dir;
+    const auto says = [&](std::vector<std::string> more) {
+        // All else a test gateway has, in case it starts after all.
+        std::vector<std::string> args = {"--port", "0", "--listen-loopback", "--state-dir",
+                                         (dir.path / "state").string(), "--memories",
+                                         (dir.path / "memories.json").string(), "--admin-pipe",
+                                         R"(\\.\pipe\Revenant-gateway-test-)" + unique_name()};
+        args.insert(args.end(), more.begin(), more.end());
+        const Child gateway(REVENANT_GATEWAY_EXE, args, dir.path / "gateway.out");
+        CHECK(gateway.ended(kSoon));
+        return gateway.output();
+    };
+    const std::string file = (dir.path / "bare.raw").string();
+    CHECK(says({"--recording", file}).contains("--recording needs --no-desktop"));
+    CHECK(says({"--no-desktop", "--recording", "bare.raw"}).contains("must be a full path"));
+    CHECK(says({"--no-desktop", "--recording"}).contains("needs a value"));
+    CHECK_FALSE(std::filesystem::exists(dir.path / "state"));
+}
+
 TEST_CASE("a gateway told to stop says goodbye", "[session]")
 {
     Rig rig;

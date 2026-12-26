@@ -29,6 +29,7 @@
 #endif
 #include <windows.h>
 
+#include "models/recording_folder.h"
 #include "tools/gateway/admin_wire.h"
 #include "tools/gateway/firewall.h"
 #include "tools/gateway/hub.h"
@@ -39,6 +40,7 @@
 #include "tools/gateway/server.h"
 #include "tools/webgate/desktop_settings.h"
 #include "tools/webgate/host.h"
+#include "tools/webgate/protocol.h"
 
 namespace {
 
@@ -60,6 +62,7 @@ struct Options {
     bool loopback = false;
     bool desktop = true;
     std::filesystem::path memories;
+    std::filesystem::path recording;
     HubTiming timing;
 };
 
@@ -85,6 +88,8 @@ void usage()
         "  --admin-pipe NAME   the local pipe's name\n"
         "  --no-desktop        do not read the desktop's settings or its last radio\n"
         "  --memories PATH     this memories file and not the desktop's\n"
+        "  --recording PATH    as if this were the only recording the desktop had\n"
+        "                      opened, with nothing typed; needs --no-desktop\n"
         "  --linger-ms N       how long a dropped client keeps the radio\n"
         "  --stalled-ms N      how long a client may take nothing that waits for it");
 }
@@ -210,6 +215,11 @@ void usage()
             options.token_file = wide(value);
         } else if (arg == "--memories") {
             options.memories = wide(value);
+        } else if (arg == "--recording") {
+            options.recording = wide(value);
+            if (!options.recording.is_absolute()) {
+                return wrong("--recording must be a full path");
+            }
         } else if (arg == "--admin-pipe") {
             options.pipe = wide(value);
         } else if (arg == "--stalled-ms") {
@@ -229,7 +239,27 @@ void usage()
             return wrong("unknown option " + std::string(arg));
         }
     }
+    if (options.desktop && !options.recording.empty()) {
+        return wrong("--recording needs --no-desktop");
+    }
     return std::nullopt;
+}
+
+// No desktop, except that `recording` is the one it opened last. The rest of
+// what it stores is absent, and nothing can be written.
+[[nodiscard]] LibraryConfig library_of(const std::filesystem::path& recording)
+{
+    LibraryConfig out;
+    if (!recording.empty()) {
+        webgate::JsonObject entry;
+        entry.add_string(revenant::ui::kRecentPathKey, utf8(recording.wstring()));
+        out.read = [recent = "[" + entry.str() + "]"](std::string_view group,
+                                                     std::string_view name) {
+            return group == "recordings" && name == "recent" ? std::optional(recent)
+                                                             : std::nullopt;
+        };
+    }
+    return out;
 }
 
 // Removes the value the desktop's switch writes. The uninstaller runs it as the
@@ -365,7 +395,8 @@ private:
     std::unique_ptr<Worker> machine;
     std::unique_ptr<NetworkWatch> watch;
 
-    LibraryConfig library = options.desktop ? desktop_library() : LibraryConfig{};
+    LibraryConfig library =
+        options.desktop ? desktop_library() : library_of(options.recording);
     const auto capture = std::make_shared<EngineCapture>(library);
     library.running = [capture, &link]() -> std::optional<revenant::launch::CaptureChoice> {
         return link->owns_engine() ? capture->running() : std::nullopt;
