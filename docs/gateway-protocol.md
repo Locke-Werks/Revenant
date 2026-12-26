@@ -337,8 +337,8 @@ which are actions and have no value to report. `openedBy` is `client`, `other`,
 | `setMix` | yes | `vrx`, `gainDb`?, `muted`?, `solo`?, `spatial`?; or `voiceGainDb` alone | `{items, voiceGainDb}`, as the `mix` event |
 | `passband` | yes | `vrx`, `on`, `raw`?, `audio`?, `symbols`? | `{vrx, on}`, then passband frames and `passbandInfo` |
 | `setNoise` | planned | `vrx`, then any of `blanker`, `blankerDb`, `notches` (`[{offsetHz, widthHz, depthDb, on}]`, 4 at most), `autoNotch`, `reduction`, `reductionStrength`, `profile`, `profileDb`, `profileAutoLearn`, `profileLearn`, `profileReset`, `split` | receiver |
-| `setAft` | planned | `vrx`, `on` | receiver |
-| `setAutoFilter` | planned | `vrx`, `on` | receiver |
+| `setAft` | yes | `vrx`, `on` | receiver |
+| `setAutoFilter` | yes | `vrx`, `on` | receiver |
 | `setVrxTranscribe` | planned | `vrx`, `choice` (`auto`, `on`, `off`) | receiver |
 
 Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
@@ -424,8 +424,8 @@ none.
 | `detections` | yes | `items: [{id, centerHz, bandwidthHz, snrDb, confidence, marginConfidence, concentration, state, label, labelKind, labelConfidence, mayDrive, symbolRateHz?, hd?, firstSeenNs, lastSeenNs}]`, `thresholdDb`, `noiseFloorDbfs`, `total`, `decisions`; or an empty `items` and `error` | every 500 ms while in the foreground |
 | `settings` | yes | `items: [{name, value, source, scope}]`, `themes` | after opening and when one changes |
 | `calibration` | planned | as `getCalibration` | when it changes |
-| `aft` | planned | `vrx`, `state`, `errorHz` | when it changes, 4 a second at most |
-| `autoFilter` | planned | `vrx`, `state`, `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
+| `aft` | yes | `vrx`, `state` (`noRule`, `yielding`, `noSignal`, `acquiring`, `keyUp`, `averaging`, `jumped`, `locked`, `correcting`), `errorHz` or null | while it is on: after opening and when it changes, 4 a second at most |
+| `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
 | `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
 | `rds` | planned | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty`, `ptyn`?, `tp`, `ta`, `music`, `region`, `health: {lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, `af`, `clock`?, `eon`?, `oda`?, `tmc`?, `ews`?, `refusal`? | when it changes, each second at most |
 | `decoded` | planned | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate` | per message |
@@ -660,6 +660,23 @@ and says how many there are in `total`. For the planned `setDetection`,
 **Mix.** `gainDb` is -60 to 12. `solo` on any receiver silences those without
 it, and `muted` wins over `solo`. `voiceGainDb` is 0 to 30 and applies to
 digital voice only. A soft limiter holds the sum under -1 dBFS.
+
+**Automatic tuning.** `setAft` keeps a receiver on a drifting signal: the carrier
+on `am` and `cw`, the middle of the signal on `nfm` and `wfm`. Other modes have
+nothing to aim at; it stays on there, moves nothing and says `noRule`. `errorHz`
+is how far the signal is from the receiver's centre, in whole hertz, and null
+while there is no estimate. `tune`, `setMode`, `setEdges` and `setBandwidth` hold
+it for 3 s, after which it starts again from where the receiver was left. No
+`aft` event says that it was switched off: the receiver's `aft` does.
+
+**Automatic filter.** Switching `setAutoFilter` on fits the filter once to the
+signal the receiver is on, which takes about half a second. It is not fitted
+again until it is switched off and on. Those same four commands drop a fit that
+is still measuring. Without a clear signal the filter stays as it is and no event
+comes.
+
+Both work while the client is in the background, stay on through a change of mode
+and an engine restart, and end with their receiver.
 
 **Auto DV and following** exclude each other: the reply of each says what became
 of the other.

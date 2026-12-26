@@ -33,7 +33,9 @@
     {"name":"audio","message":{"id":32,"op":"audio","args":{"on":true,"vrx":3,"stereo":true}},"result":{"on":true,"vrx":3,"stereo":true}},
     {"name":"setSetting","message":{"id":33,"op":"setSetting","args":{"name":"waterfallTheme","value":"glacier"}},"result":{"name":"waterfallTheme","value":"glacier","source":"client","needsRestart":false}},
     {"name":"setSetting","message":{"id":34,"op":"setSetting","args":{"name":"waterfallTheme","value":null}},"result":{"name":"waterfallTheme","value":"aurora","source":"desktop","needsRestart":false}},
-    {"name":"removeVrx","message":{"id":35,"op":"removeVrx","args":{"vrx":3}},"result":{"vrx":3,"n":1,"hz":99500000,"mode":"wfm","bandwidthHz":180000,"lowHz":-90000,"highHz":90000,"grantedLowHz":-90000,"grantedHighHz":90000,"edgeLimitHz":137500,"clamped":false,"squelchDbfs":-200,"agcEnabled":true,"demodRateHz":300000,"audioRateHz":48000,"transcribe":"auto","transcribing":false,"decoders":[],"mix":{"gainDb":0,"muted":false,"solo":false,"spatial":false},"noise":{"blanker":false,"blankerDb":12,"notches":[],"autoNotch":false,"reduction":false,"reductionStrength":0.5,"profile":false,"profileDb":12,"profileAutoLearn":true,"split":false},"aft":false,"autoFilter":false,"replay":false,"openedBy":"client"}}
+    {"name":"removeVrx","message":{"id":35,"op":"removeVrx","args":{"vrx":3}},"result":{"vrx":3,"n":1,"hz":99500000,"mode":"wfm","bandwidthHz":180000,"lowHz":-90000,"highHz":90000,"grantedLowHz":-90000,"grantedHighHz":90000,"edgeLimitHz":137500,"clamped":false,"squelchDbfs":-200,"agcEnabled":true,"demodRateHz":300000,"audioRateHz":48000,"transcribe":"auto","transcribing":false,"decoders":[],"mix":{"gainDb":0,"muted":false,"solo":false,"spatial":false},"noise":{"blanker":false,"blankerDb":12,"notches":[],"autoNotch":false,"reduction":false,"reductionStrength":0.5,"profile":false,"profileDb":12,"profileAutoLearn":true,"split":false},"aft":false,"autoFilter":false,"replay":false,"openedBy":"client"}},
+    {"name":"setAft","message":{"id":76,"op":"setAft","args":{"vrx":3,"on":true}},"result":{"vrx":3,"n":1,"hz":99500000,"mode":"wfm","bandwidthHz":180000,"lowHz":-90000,"highHz":90000,"grantedLowHz":-90000,"grantedHighHz":90000,"edgeLimitHz":137500,"clamped":false,"squelchDbfs":-200,"agcEnabled":true,"demodRateHz":300000,"audioRateHz":48000,"transcribe":"auto","transcribing":false,"decoders":[],"mix":{"gainDb":0,"muted":false,"solo":false,"spatial":false},"noise":{"blanker":false,"blankerDb":12,"notches":[],"autoNotch":false,"reduction":false,"reductionStrength":0.5,"profile":false,"profileDb":12,"profileAutoLearn":true,"split":false},"aft":true,"autoFilter":false,"replay":false,"openedBy":"client"}},
+    {"name":"setAutoFilter","message":{"id":77,"op":"setAutoFilter","args":{"vrx":3,"on":true}},"result":{"vrx":3,"n":1,"hz":99500000,"mode":"wfm","bandwidthHz":400000,"lowHz":-200000,"highHz":200000,"grantedLowHz":-137500,"grantedHighHz":137500,"edgeLimitHz":137500,"clamped":true,"clampReason":"400000 Hz was asked for and one channel carries 275000 Hz here.","squelchDbfs":-200,"agcEnabled":true,"demodRateHz":300000,"audioRateHz":48000,"transcribe":"auto","transcribing":false,"decoders":[],"mix":{"gainDb":0,"muted":false,"solo":false,"spatial":false},"noise":{"blanker":false,"blankerDb":12,"notches":[],"autoNotch":false,"reduction":false,"reductionStrength":0.5,"profile":false,"profileDb":12,"profileAutoLearn":true,"split":false},"aft":false,"autoFilter":true,"replay":false,"openedBy":"client"}}
   ],
   "invalid": [
     {"name":"tune without a receiver","message":{"id":36,"op":"tune","args":{"hz":99500000}},"error":"bad_args"},
@@ -54,6 +56,11 @@
     {"name":"on as a number","message":{"id":51,"op":"audio","args":{"on":1}},"error":"bad_args"},
     {"name":"args that are a list","message":{"id":52,"op":"engineInfo","args":[]},"error":"bad_args"},
     {"name":"an empty address","message":{"id":53,"op":"openSource","args":{"uri":""}},"error":"bad_args"},
-    {"name":"an operation nobody has","message":{"id":54,"op":"makeTea"},"error":"unknown_op"}
+    {"name":"an operation nobody has","message":{"id":54,"op":"makeTea"},"error":"unknown_op"},
+    {"name":"setAft without on","message":{"id":78,"op":"setAft","args":{"vrx":3}},"error":"bad_args"},
+    {"name":"setAft with on as a number","message":{"id":79,"op":"setAft","args":{"vrx":3,"on":1}},"error":"bad_args"},
+    {"name":"setAft with vrx 0","message":{"id":80,"op":"setAft","args":{"vrx":0,"on":true}},"error":"bad_args"},
+    {"name":"setAutoFilter without vrx","message":{"id":81,"op":"setAutoFilter","args":{"on":true}},"error":"bad_args"},
+    {"name":"setAutoFilter with vrx as text","message":{"id":82,"op":"setAutoFilter","args":{"vrx":"3","on":true}},"error":"bad_args"}
   ]
 }
