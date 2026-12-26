@@ -74,6 +74,9 @@ struct SourceState {
     std::string native_format;
     std::uint64_t length_samples = 0;
 };
+// Whether an address asks for the file to start over, by the words the engine
+// takes for yes.
+[[nodiscard]] bool asks_for_loop(std::string_view uri);
 [[nodiscard]] JsonObject source_fields(const SourceState& source);
 [[nodiscard]] std::string source_event(const SourceState& source);
 [[nodiscard]] std::string source_stats_event(const rpc::SourceStats& stats, bool spur_on,

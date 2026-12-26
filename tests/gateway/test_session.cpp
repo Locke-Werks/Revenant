@@ -1173,6 +1173,68 @@ TEST_CASE("a source opened over another one is seen and heard", "[session]")
     CHECK(phone->faults().empty());
 }
 
+// What a client is told of the loop has to be what the engine does from the
+// first word on: the reply and every event of the new source.
+TEST_CASE("the loop of one recording is not told of the next", "[session]")
+{
+    const TempDir tapes;
+    for (const char* name : {"one", "two"}) {
+        std::ofstream(tapes.path / (std::string(name) + ".sigmf-data"), std::ios::binary)
+            << std::string(3 * 240'000 * 4, '\0');
+        std::ofstream(tapes.path / (std::string(name) + ".sigmf-meta"), std::ios::binary)
+            << R"({"global":{"core:datatype":"ci16_le","core:sample_rate":240000,)"
+            << R"("core:version":"1.0.0"},"captures":[{"core:sample_start":0,)"
+            << R"("core:frequency":7100000}],"annotations":[]})";
+    }
+    Rig rig({"--recording", (tapes.path / "one.sigmf-meta").string()});
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const Reply list = phone->call("listRecordings");
+    REQUIRE(list.ok);
+    const auto open = [&](const std::string& name) {
+        std::string uri;
+        for (const Json& item : list.result.get("items").items()) {
+            if (item.get("name").string() == name + ".sigmf-meta") {
+                uri = item.get("uri").string();
+            }
+        }
+        const Reply opened =
+            phone->call("openSource", R"({"uri":")" + uri + "\"}", Millis(60'000));
+        INFO(name << ": " << opened.code << " " << opened.message);
+        REQUIRE(opened.ok);
+        return opened.result;
+    };
+
+    for (const bool close_first : {false, true}) {
+        for (const char* next : {"one", "two"}) {
+            INFO("then " << next << (close_first ? ", closed first" : ""));
+            open("one");
+            REQUIRE(phone->call("setLoop", R"({"on":true})").ok);
+            if (close_first) {
+                REQUIRE(phone->call("closeSource", "{}", Millis(30'000)).ok);
+            }
+            const std::size_t before = phone->event_mark();
+            const Json opened = open(next);
+            CHECK_FALSE(opened.get("loop").boolean(true));
+            const auto epoch = opened.get("epoch").integer();
+            // Three seconds long, and over, so the engine does not repeat it.
+            CHECK(phone->wait_event(
+                           "source",
+                           [&](const Json& j) {
+                               return j.get("epoch").integer() == epoch &&
+                                      !j.get("running").boolean(true);
+                           },
+                           kSoon, before)
+                      .has_value());
+            for (const auto& e : phone->events("source", before)) {
+                if (e.json.get("epoch").integer() == epoch) {
+                    CHECK_FALSE(e.json.get("loop").boolean(true));
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("the recording for tests is refused beside a desktop", "[session]")
 {
     const TempDir dir;

@@ -617,6 +617,10 @@ struct Radio::Impl final : Bench {
         }
         if (now.epoch != source.epoch) {
             tuning->from = 0;
+            // The switch belonged to the source before. The parts hear of this
+            // one only after a client has been told of it.
+            looping = asks_for_loop(now.uri);
+            now.loop = looping;
             // The engine ended the subscription with the source before and has
             // no way to say so. This side may never have seen it closed.
             every_nth = 0;

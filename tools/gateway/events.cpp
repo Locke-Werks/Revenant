@@ -278,6 +278,25 @@ std::string sources_json(const std::vector<ListedSource>& sources)
     return JsonObject().add_raw("sources", json_list(items)).str();
 }
 
+bool asks_for_loop(std::string_view uri)
+{
+    const std::size_t mark = uri.find('?');
+    std::string_view rest = mark == std::string_view::npos ? "" : uri.substr(mark + 1);
+    while (!rest.empty()) {
+        const std::size_t end = rest.find('&');
+        const std::string_view one = rest.substr(0, end);
+        if (one.starts_with("loop=")) {
+            std::string value(one.substr(5));
+            std::ranges::transform(value, value.begin(), [](char c) {
+                return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            });
+            return value == "1" || value == "true" || value == "on" || value == "yes";
+        }
+        rest = end == std::string_view::npos ? "" : rest.substr(end + 1);
+    }
+    return false;
+}
+
 JsonObject source_fields(const SourceState& s)
 {
     JsonObject o;
