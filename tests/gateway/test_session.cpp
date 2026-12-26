@@ -1,0 +1,752 @@
+// revenant-gateway end to end: a real revenant-engine on a synthetic source, a
+// real revenant-gateway in front of it on 127.0.0.1, the desktop played by a
+// client of the local pipe and the phone by the test client.
+//
+// Every path, port and pipe name is the case's own, and the gateway is told not
+// to read the desktop's settings, so nothing here touches what the user has.
+// There is no revenant-engine.exe beside revenant-gateway.exe in the build tree,
+// so the gateway cannot start one that would open a radio.
+//
+// The source is one CW emitter 100 kHz above the centre, in a window of 100 Hz,
+// so that a cw receiver there hears it. It runs at the speed of time, because
+// the sound does.
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "core/rpc/client.h"
+#include "core/rpc/token.h"
+#include "tests/gateway/client/test_client.h"
+#include "tools/webgate/host.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+using namespace revenant::gateway;
+using namespace revenant::gateway::test;
+using namespace std::chrono_literals;
+namespace rpc = revenant::rpc;
+
+namespace {
+
+constexpr std::string_view kScene =
+    "synthetic:wideband?rate=2400032&emitters=1&modes=cw&span_low=99950&span_high=100050&seed=4";
+constexpr double kCarrierHz = 100'000;
+constexpr auto kStartup = 60s;
+constexpr Millis kSoon{10'000};
+
+[[nodiscard]] std::string slurp(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+[[nodiscard]] std::string unique_name()
+{
+    static std::atomic<unsigned> counter{0};
+    return std::to_string(GetCurrentProcessId()) + "-" +
+           std::to_string(Clock::now().time_since_epoch().count()) + "-" +
+           std::to_string(counter.fetch_add(1));
+}
+
+// Every child is in it, and dies with this process however that ends.
+[[nodiscard]] HANDLE job()
+{
+    static const HANDLE handle = [] {
+        HANDLE created = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(created, JobObjectExtendedLimitInformation, &limits,
+                                sizeof limits);
+        return created;
+    }();
+    return handle;
+}
+
+class Child {
+public:
+    Child(const std::filesystem::path& exe, const std::vector<std::string>& args,
+          std::filesystem::path out)
+        : out_(std::move(out))
+    {
+        std::wstring command = L"\"" + exe.wstring() + L"\"";
+        for (const auto& arg : args) {
+            command += L" \"" + std::wstring(arg.begin(), arg.end()) + L"\"";
+        }
+        SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+        HANDLE file = CreateFileW(out_.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        STARTUPINFOW startup{};
+        startup.cb = sizeof startup;
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = startup.hStdError = file;
+        PROCESS_INFORMATION info{};
+        const BOOL created =
+            CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
+                           CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &info);
+        CloseHandle(file);
+        REQUIRE(created != 0);
+        AssignProcessToJobObject(job(), info.hProcess);
+        ResumeThread(info.hThread);
+        CloseHandle(info.hThread);
+        process_ = info.hProcess;
+        pid = info.dwProcessId;
+    }
+    ~Child()
+    {
+        TerminateProcess(process_, 1);
+        WaitForSingleObject(process_, 10'000);
+        CloseHandle(process_);
+    }
+    Child(const Child&) = delete;
+    Child& operator=(const Child&) = delete;
+
+    [[nodiscard]] std::string output() const { return slurp(out_); }
+    [[nodiscard]] bool ended(Millis within) const
+    {
+        return WaitForSingleObject(process_, static_cast<DWORD>(within.count())) == WAIT_OBJECT_0;
+    }
+    [[nodiscard]] std::optional<std::uint16_t> port(const std::regex& pattern) const
+    {
+        const auto deadline = Clock::now() + kStartup;
+        while (Clock::now() < deadline) {
+            const std::string text = output();
+            std::smatch match;
+            if (std::regex_search(text, match, pattern)) {
+                return static_cast<std::uint16_t>(std::stoul(match[1].str()));
+            }
+            if (ended(20ms)) {
+                break;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::uint32_t pid = 0;
+
+private:
+    HANDLE process_ = nullptr;
+    std::filesystem::path out_;
+};
+
+// The desktop's end of the local pipe.
+class Desktop {
+public:
+    explicit Desktop(const std::string& pipe)
+    {
+        const auto deadline = Clock::now() + kSoon;
+        while (pipe_ == INVALID_HANDLE_VALUE && Clock::now() < deadline) {
+            pipe_ = CreateFileA(pipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                                nullptr);
+            if (pipe_ == INVALID_HANDLE_VALUE) {
+                Sleep(20);
+            }
+        }
+        REQUIRE(pipe_ != INVALID_HANDLE_VALUE);
+    }
+    ~Desktop() { CloseHandle(pipe_); }
+    Desktop(const Desktop&) = delete;
+    Desktop& operator=(const Desktop&) = delete;
+
+    // The reply's result, or missing when it was refused.
+    [[nodiscard]] Json call(const std::string& op, const std::string& more = {})
+    {
+        const std::uint64_t id = ++last_;
+        const std::string line =
+            R"({"id":)" + std::to_string(id) + R"(,"op":")" + op + "\"" + more + "}\n";
+        DWORD written = 0;
+        REQUIRE(WriteFile(pipe_, line.data(), static_cast<DWORD>(line.size()), &written, nullptr));
+        const auto reply =
+            wait([id](const Json& j) { return j.get("id").integer() == std::int64_t(id); });
+        REQUIRE(reply.exists());
+        error = reply.get("error").string();
+        return reply.get("result");
+    }
+    [[nodiscard]] Json event(const std::string& name,
+                             const std::function<bool(const Json&)>& accept = {})
+    {
+        return wait([&](const Json& j) {
+            return j.get("event").string() == name && (!accept || accept(j));
+        });
+    }
+
+    std::string error;
+
+private:
+    // Everything read is kept, so an event that came before it was asked for is
+    // still found.
+    [[nodiscard]] Json wait(const std::function<bool(const Json&)>& accept)
+    {
+        const auto deadline = Clock::now() + kSoon;
+        std::size_t looked = 0;
+        while (true) {
+            for (; looked < seen_.size(); ++looked) {
+                if (accept(seen_[looked])) {
+                    const Json found = seen_[looked];
+                    seen_.erase(seen_.begin() + static_cast<std::ptrdiff_t>(looked));
+                    return found;
+                }
+            }
+            DWORD waiting = 0;
+            if (!PeekNamedPipe(pipe_, nullptr, 0, nullptr, &waiting, nullptr) ||
+                Clock::now() > deadline) {
+                return {};
+            }
+            if (waiting == 0) {
+                Sleep(5);
+                continue;
+            }
+            std::string part(waiting, '\0');
+            DWORD got = 0;
+            if (!ReadFile(pipe_, part.data(), waiting, &got, nullptr)) {
+                return {};
+            }
+            partial_.append(part, 0, got);
+            for (auto end = partial_.find('\n'); end != std::string::npos;
+                 end = partial_.find('\n')) {
+                auto parsed = Json::parse(partial_.substr(0, end));
+                REQUIRE(parsed.has_value());
+                seen_.push_back(*parsed);
+                partial_.erase(0, end + 1);
+            }
+        }
+    }
+
+    HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    std::uint64_t last_ = 0;
+    std::string partial_;
+    std::vector<Json> seen_;
+};
+
+// Where recordings for tests/gateway/fixtures/sessions go when somebody asks for
+// them, by running this with REVENANT_RECORD_SESSIONS set to a folder.
+[[nodiscard]] std::optional<std::filesystem::path> recording(const std::string& name)
+{
+    char* folder = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&folder, &length, "REVENANT_RECORD_SESSIONS") != 0 || folder == nullptr) {
+        return std::nullopt;
+    }
+    const std::filesystem::path path = std::filesystem::path(folder) / (name + ".jsonl");
+    std::free(folder);
+    return path;
+}
+
+struct TempDir {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() / ("revenant-gateway-e2e-" + unique_name());
+    TempDir() { std::filesystem::create_directories(path); }
+    ~TempDir()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+// A device that has paired, and what it needs to come back.
+struct Phone {
+    SigningKey key = SigningKey::generate();
+    std::string id;
+    std::string resume;
+    std::unique_ptr<TestClient> client;
+
+    TestClient* operator->() const { return client.get(); }
+};
+
+class Rig {
+public:
+    explicit Rig(std::vector<std::string> options = {}) : options_(std::move(options))
+    {
+        start_engine();
+        std::vector<std::string> args = {"--port", "0", "--listen-loopback", "--no-desktop",
+                                         "--engine", "127.0.0.1:" + std::to_string(engine_port),
+                                         "--token-file", (dir_.path / "token").string(),
+                                         "--state-dir", (dir_.path / "state").string(),
+                                         "--admin-pipe", pipe_};
+        args.insert(args.end(), options_.begin(), options_.end());
+        gateway = std::make_unique<Child>(REVENANT_GATEWAY_EXE, args, dir_.path / "gateway.out");
+        const auto port = gateway->port(std::regex(R"(listening on 127\.0\.0\.1 port (\d+))"));
+        INFO(gateway->output());
+        REQUIRE(port.has_value());
+        gateway_port = *port;
+        desktop = std::make_unique<Desktop>(pipe_);
+    }
+    ~Rig()
+    {
+        desktop.reset();
+        gateway.reset();
+        engine.reset();
+    }
+    Rig(const Rig&) = delete;
+    Rig& operator=(const Rig&) = delete;
+
+    // On the port it had before, once it has had one.
+    void start_engine()
+    {
+        const auto deadline = Clock::now() + kStartup;
+        while (true) {
+            engine = std::make_unique<Child>(
+                REVENANT_ENGINE_EXE,
+                std::vector<std::string>{std::string(kScene), "--gpu", "-1", "--block-samples",
+                                         "16384", "--pace", "1", "--quiet", "--port",
+                                         std::to_string(engine_port), "--token-file",
+                                         (dir_.path / "token").string()},
+                dir_.path / ("engine-" + std::to_string(++engines_) + ".out"));
+            if (const auto got =
+                    engine->port(std::regex(R"(listening on 127\.0\.0\.1:(\d+))"))) {
+                engine_port = *got;
+                return;
+            }
+            INFO(engine->output());
+            REQUIRE((engine_port != 0 && Clock::now() < deadline));
+            Sleep(250);
+        }
+    }
+
+    [[nodiscard]] Phone pair(const std::string& name)
+    {
+        Phone phone;
+        const Json code = desktop->call("pairStart");
+        REQUIRE(code.exists());
+        const auto url = parse_pairing_url(code.get("url").string());
+        REQUIRE(url.has_value());
+        CHECK(url->port == gateway_port);
+        auto made = connect(*url, kSoon);
+        REQUIRE(made.has_value());
+        phone.client = std::move(*made);
+        const Reply in = phone->pair(*url, name, phone.key);
+        INFO(in.code << " " << in.message);
+        REQUIRE(in.ok);
+        CHECK_FALSE(in.result.get("resumed").boolean(true));
+        phone.id = in.result.get("device").string();
+        phone.resume = in.result.get("resume").string();
+        fingerprint_ = url->fingerprint;
+        return phone;
+    }
+
+    [[nodiscard]] Reply come_back(Phone& phone, bool with_token = true)
+    {
+        ConnectOptions options;
+        options.pin = fingerprint_;
+        auto made = TestClient::connect("127.0.0.1", gateway_port, kSoon, options);
+        REQUIRE(made.has_value());
+        phone.client = std::move(*made);
+        const Reply in = phone->auth(phone.id, phone.key, with_token ? phone.resume : "");
+        if (in.ok) {
+            phone.resume = in.result.get("resume").string();
+        }
+        return in;
+    }
+
+    [[nodiscard]] revenant::Expected<std::unique_ptr<rpc::Client>> engine_client(
+        rpc::LoginMode mode, const std::string& holder) const
+    {
+        const auto token = rpc::load_token((dir_.path / "token").string());
+        REQUIRE(token.has_value());
+        return rpc::Client::connect("127.0.0.1", engine_port,
+                                    std::span<const std::uint8_t>(token->data(), token->size()),
+                                    mode, holder);
+    }
+
+private:
+    TempDir dir_;
+    std::vector<std::string> options_;
+    std::string pipe_ = R"(\\.\pipe\Revenant-gateway-test-)" + unique_name();
+    Digest fingerprint_{};
+    int engines_ = 0;
+
+public:
+    std::uint16_t engine_port = 0;
+    std::uint16_t gateway_port = 0;
+    std::unique_ptr<Child> engine;
+    std::unique_ptr<Child> gateway;
+    std::unique_ptr<Desktop> desktop;
+};
+
+[[nodiscard]] bool lease(const Phone& phone, std::string_view state, std::size_t from = 0)
+{
+    return phone->wait_event(
+                    "lease", [&](const Json& j) { return j.get("state").string() == state; },
+                    kSoon, from)
+        .has_value();
+}
+
+[[nodiscard]] std::int64_t add_cw(const Phone& phone)
+{
+    const Reply added = phone->call("addVrx", R"({"hz":100000,"mode":"cw"})");
+    INFO(added.code << " " << added.message);
+    REQUIRE(added.ok);
+    CHECK(added.result.get("hz").integer() == 100'000);
+    CHECK(added.result.get("mode").string() == "cw");
+    CHECK(added.result.get("openedBy").string() == "client");
+    return added.result.get("vrx").integer().value_or(0);
+}
+
+// How loud the sound from packet `from` on is, once there is a second of it.
+[[nodiscard]] double loudness(const Phone& phone, std::size_t from)
+{
+    REQUIRE(phone->wait_frames(FrameType::Sound, from + 50, kSoon));
+    const auto packets = phone->sound_packets(from);
+    const auto pcm = decode_opus(packets);
+    REQUIRE(pcm.has_value());
+    CHECK(pcm->lost == 0);
+    return measure_tone(pcm->channel(0)).rms;
+}
+
+}  // namespace
+
+TEST_CASE("a client pairs, tunes, sees and hears", "[session]")
+{
+    Rig rig;
+    const Json status = rig.desktop->call("status");
+    CHECK(status.get("port").integer() == rig.gateway_port);
+    CHECK(status.get("listening.0.address").string() == "127.0.0.1");
+    CHECK(status.get("holder").is_null());
+
+    Phone phone = rig.pair("Test phone");
+    CHECK(rig.desktop->event("pairing").get("state").string() == "paired");
+    CHECK(rig.desktop
+              ->event("devices",
+                      [](const Json& j) { return j.get("items.0.controlling").boolean(); })
+              .exists());
+
+    // The state, in the order the protocol gives it.
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->wait_event("mix"));
+    std::vector<std::string> order;
+    for (const Event& e : phone->events()) {
+        if (e.name != "hello" && e.name != "sourceStats" && e.name != "detections" && e.name != "ping" &&
+            order.size() < 5) {
+            order.push_back(e.name);
+        }
+    }
+    // The engine was starting for all this client could know.
+    CHECK(order == std::vector<std::string>{"engine", "lease", "engine", "source", "settings"});
+    const auto source = phone->wait_event("source");
+    REQUIRE(source.has_value());
+    CHECK(source->json.get("open").boolean());
+    CHECK(source->json.get("backend").string() == "synthetic");
+
+    // Pictures.
+    const Reply viewed = phone->call(
+        "setView", R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":400})");
+    REQUIRE(viewed.ok);
+    REQUIRE(phone->wait_frames(FrameType::Spectrum, 40, kSoon));
+    const auto rows = phone->spectrum_rows();
+    CHECK(rows.front().value.sequence == 0);
+    std::size_t centred = 0;
+    for (const auto& row : rows) {
+        REQUIRE(row.value.px.size() == 400);
+        CHECK(row.value.trace.size() == 400);
+        CHECK(std::ranges::count(row.value.px, std::uint8_t{0}) == 0);
+        const auto peak = std::ranges::max_element(row.value.px) - row.value.px.begin();
+        centred += std::abs(static_cast<int>(peak) - 200) <= 2 ? 1U : 0U;
+    }
+    // Keyed, so it is not there in every row. Noise alone would put its peak
+    // there once in 80.
+    CHECK(centred >= 4);
+    const double seconds =
+        std::chrono::duration<double>(rows.back().at - rows.front().at).count();
+    CHECK(static_cast<double>(rows.size() - 1) / seconds < 75.0);
+
+    const Reply past = phone->call("history", R"({"view":"main","rows":20})");
+    REQUIRE(past.ok);
+    CHECK(past.result.get("rows").integer() == 20);
+
+    // A receiver, and what it sounds like.
+    const std::int64_t vrx = add_cw(phone);
+    const std::string which = R"("vrx":)" + std::to_string(vrx);
+    REQUIRE(phone->call("audio", "{\"on\":true," + which + "}").ok);
+    REQUIRE(phone->wait_frames(FrameType::Sound, 60, kSoon));
+    CHECK(phone->sound_packets().front().value.sequence == 0);
+    CHECK(loudness(phone, 30) > 0.005);
+    CHECK(phone->wait_event("meter").has_value());
+
+    // Muted is silent, and the client's own setting.
+    REQUIRE(phone->call("setMix", "{" + which + R"(,"muted":true})").ok);
+    CHECK(loudness(phone, phone->frame_count(FrameType::Sound) + 15) < 0.001);
+    REQUIRE(phone->call("setMix", "{" + which + R"(,"muted":false})").ok);
+
+    // The passband.
+    REQUIRE(phone->call("passband", "{" + which + R"(,"on":true,"raw":true})").ok);
+    CHECK(phone->wait_frames(FrameType::Passband, 5, kSoon));
+    CHECK(phone->wait_event("passbandInfo").has_value());
+
+    // Tuning answers with where it is. A mode the engine cannot change in place
+    // keeps the client's id.
+    const Reply tuned = phone->call("tune", "{" + which + R"(,"hz":99000})");
+    REQUIRE(tuned.ok);
+    CHECK(tuned.result.get("hz").integer() == 99'000);
+    const std::size_t mark = phone->event_mark();
+    const Reply usb = phone->call("setMode", "{" + which + R"(,"mode":"usb"})");
+    REQUIRE(usb.ok);
+    CHECK(usb.result.get("vrx").integer() == vrx);
+    CHECK(usb.result.get("mode").string() == "usb");
+    CHECK(usb.result.get("hz").integer() == 99'000);
+    CHECK(loudness(phone, phone->frame_count(FrameType::Sound) + 15) > 0.005);
+    CHECK(phone->events("vrxRemoved", mark).empty());
+
+    CHECK(phone->call("engineInfo").result.get("running").boolean());
+    CHECK(phone->call("streamStats").result.get("rows.sent").number() > 0);
+
+    // What is not there.
+    CHECK(phone->call("setCenter", R"({"hz":1000000})").code == "refused");
+    CHECK(phone->call("openSource", R"({"uri":"file:///C:/x.wav"})").code == "refused");
+    CHECK(phone->call("captureStart").code == "unknown_op");
+    CHECK(phone->call("removeVrx", R"({"vrx":999})").code == "gone");
+
+    // Gone, after the reply that says so.
+    const std::uint64_t id = phone->send_command("removeVrx", "{" + which + "}");
+    REQUIRE(phone->wait_reply(id).value_or(Reply{}).ok);
+    const auto removed = phone->wait_event("vrxRemoved");
+    REQUIRE(removed.has_value());
+    CHECK(removed->json.get("cause").string() == "client");
+
+    // Another source, which has nothing of the last one.
+    const Reply opened = phone->call(
+        "openSource",
+        R"({"uri":"synthetic:wideband?rate=2400000&emitters=2&seed=5"})", Millis(60'000));
+    INFO(opened.code << " " << opened.message);
+    REQUIRE(opened.ok);
+    CHECK(opened.result.get("rateHz").integer() == 2'400'000);
+    REQUIRE(phone->call("closeSource", "{}", Millis(60'000)).ok);
+    CHECK(phone->wait_event("source", [](const Json& j) { return !j.get("open").boolean(true); })
+              .has_value());
+    CHECK(phone->call("addVrx", R"({"hz":1,"mode":"am"})").code == "no_source");
+
+    CHECK(phone->faults().empty());
+}
+
+// The recordings published for clients. Short, because they are read by people.
+TEST_CASE("sessions to publish", "[.record-sessions]")
+{
+    Rig rig;
+    const auto record = [](const Phone& phone, const std::string& name) {
+        if (const auto path = recording(name)) {
+            std::filesystem::create_directories(path->parent_path());
+            REQUIRE(phone->record(*path).has_value());
+        }
+    };
+    Phone phone = rig.pair("Test phone");
+    record(phone, "pair-and-listen");
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->wait_event("mix"));
+    const std::string which = R"("vrx":)" + std::to_string(add_cw(phone));
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":400})")
+                .ok);
+    REQUIRE(phone->call("audio", "{\"on\":true," + which + "}").ok);
+    REQUIRE(phone->wait_frames(FrameType::Sound, 20, kSoon));
+    REQUIRE(phone->call("tune", "{" + which + R"(,"hz":100010})").ok);
+    phone->drop();
+
+    REQUIRE(rig.come_back(phone).ok);
+    record(phone, "resume");
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->wait_frames(FrameType::Sound, 10, kSoon));
+
+    const Phone other = rig.pair("Test tablet");
+    record(other, "take-over");
+    REQUIRE(lease(other, "inUse"));
+    REQUIRE(other->call("takeOver", "{}", kSoon).ok);
+    REQUIRE(other->call("removeVrx", "{" + which + "}").ok);
+    REQUIRE(other->wait_event("vrxRemoved"));
+    REQUIRE(other->call("release").ok);
+    REQUIRE(lease(other, "lost"));
+}
+
+TEST_CASE("a dropped client comes back to what it had", "[session]")
+{
+    Rig rig;
+    Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const std::int64_t vrx = add_cw(phone);
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":100000,"spanHz":200000,"widthPx":200})")
+                .ok);
+    phone->drop();
+
+    Reply in = rig.come_back(phone);
+    REQUIRE(in.ok);
+    CHECK(in.result.get("resumed").boolean());
+    REQUIRE(lease(phone, "held"));
+    const auto kept = phone->wait_event("vrx");
+    REQUIRE(kept.has_value());
+    CHECK(kept->json.get("vrx").integer() == vrx);
+    CHECK(phone->wait_frames(FrameType::Spectrum, 5, kSoon));
+
+    // Without the token the receivers are still there and the views are not.
+    phone->drop();
+    in = rig.come_back(phone, false);
+    REQUIRE(in.ok);
+    CHECK_FALSE(in.result.get("resumed").boolean(true));
+    CHECK(phone->wait_event("vrx").has_value());
+    Sleep(500);
+    CHECK(phone->frame_count(FrameType::Spectrum) == 0);
+
+    // A second connection of the same client ends the first.
+    const std::unique_ptr<TestClient> first = std::move(phone.client);
+    REQUIRE(rig.come_back(phone).ok);
+    CHECK(first->wait_closed(kSoon));
+    CHECK(first->bye_reason() == "replaced");
+}
+
+TEST_CASE("one client at a time has the radio", "[session]")
+{
+    Rig rig;
+    const Phone one = rig.pair("First");
+    REQUIRE(lease(one, "held"));
+    const std::int64_t vrx = add_cw(one);
+
+    const Phone two = rig.pair("Second");
+    const auto refused = two->wait_event("lease");
+    REQUIRE(refused.has_value());
+    CHECK(refused->json.get("state").string() == "inUse");
+    CHECK(refused->json.get("holder").string() == "First");
+    CHECK(two->call("addVrx", R"({"hz":100000})").code == "no_lease");
+
+    // The receivers pass to the one that takes it.
+    const Reply taken = two->call("takeOver", "{}", kSoon);
+    INFO(taken.code << " " << taken.message);
+    REQUIRE(taken.ok);
+    REQUIRE(lease(one, "lost"));
+    CHECK(one->events("lease").back().json.get("holder").string() == "Second");
+    const auto passed = two->wait_event("vrx");
+    REQUIRE(passed.has_value());
+    CHECK(passed->json.get("vrx").integer() == vrx);
+    CHECK(two->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").ok);
+    CHECK(one->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").code ==
+          "no_lease");
+
+    // Given up, it is anybody's, and nobody gets it without asking.
+    std::size_t mark = one->event_mark();
+    REQUIRE(two->call("release").ok);
+    const auto free = one->wait_event("lease", {}, kSoon, mark);
+    REQUIRE(free.has_value());
+    CHECK(free->json.get("state").string() == "inUse");
+    CHECK_FALSE(free->json.get("holder").is_string());
+    REQUIRE(one->call("takeOver", "{}", kSoon).ok);
+
+    // A program that is not one of ours, as the desktop is.
+    mark = one->event_mark();
+    const auto desktop = rig.engine_client(rpc::LoginMode::TakeOver, "Desktop");
+    REQUIRE(desktop.has_value());
+    const auto lost = one->wait_event("lease", {}, kSoon, mark);
+    REQUIRE(lost.has_value());
+    CHECK(lost->json.get("state").string() == "lost");
+    CHECK(lost->json.get("holder").string() == "Desktop");
+    REQUIRE(two->call("takeOver", "{}", kSoon).ok);
+    CHECK(lease(two, "held"));
+}
+
+TEST_CASE("a client that stays away gives the radio up", "[session]")
+{
+    Rig rig({"--linger-ms", "300"});
+    Phone one = rig.pair("First");
+    REQUIRE(lease(one, "held"));
+    static_cast<void>(add_cw(one));
+    one->drop();
+    Sleep(1500);
+    const Phone two = rig.pair("Second");
+    REQUIRE(lease(two, "held"));
+    REQUIRE(two->wait_event("mix"));
+    CHECK(two->events("vrx").empty());
+}
+
+TEST_CASE("a revoked client is put out and stays out", "[session]")
+{
+    Rig rig;
+    Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const std::string device = R"(,"device":")" + phone.id + "\"";
+    CHECK(rig.desktop->call("rename", device + R"(,"name":"Kitchen")").get("name").string() ==
+          "Kitchen");
+    CHECK(rig.desktop->call("list").get("items.0.name").string() == "Kitchen");
+    REQUIRE(rig.desktop->call("revoke", device).exists());
+    CHECK(phone->wait_closed(kSoon));
+    CHECK(phone->bye_reason() == "revoked");
+    CHECK(rig.desktop->call("list").get("items").size() == 0);
+    CHECK(rig.desktop->call("status").get("holder").is_null());
+    const Reply again = rig.come_back(phone);
+    CHECK_FALSE(again.ok);
+    CHECK(again.code == "revoked");
+}
+
+TEST_CASE("the receivers come back with an engine that was restarted", "[session]")
+{
+    Rig rig;
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const std::int64_t vrx = add_cw(phone);
+    const std::size_t mark = phone->event_mark();
+    rig.engine.reset();
+    REQUIRE(phone->wait_event(
+                     "engine", [](const Json& j) { return j.get("state").string() == "down"; },
+                     kSoon, mark)
+                .has_value());
+    CHECK(phone->call("addVrx", R"({"hz":100000})").code != "");
+    rig.start_engine();
+    const auto back = phone->wait_event("vrx", {}, Millis(20'000), mark);
+    REQUIRE(back.has_value());
+    CHECK(back->json.get("vrx").integer() == vrx);
+    CHECK(phone->events("vrxRemoved", mark).empty());
+    CHECK(phone->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").ok);
+    // It was not started from here.
+    CHECK(phone->call("restartEngine").code == "refused");
+}
+
+TEST_CASE("a gateway told to stop says goodbye", "[session]")
+{
+    Rig rig;
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(revenant::webgate::signal_gateway(rig.gateway->pid, "Revenant-gateway-stop-") ==
+            revenant::webgate::StopSignal::Set);
+    CHECK(phone->wait_closed(kSoon));
+    CHECK(phone->bye_reason() == "stopping");
+    CHECK(rig.gateway->ended(kSoon));
+}
+
+TEST_CASE("a client that breaks the protocol is cut off", "[session]")
+{
+    Rig rig;
+    Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    phone->send_frame(static_cast<std::uint8_t>(FrameType::Sound), Bytes(10));
+    CHECK(phone->wait_closed(kSoon));
+
+    // One that stops reading holds up nobody else.
+    REQUIRE(rig.come_back(phone).ok);
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":0,"spanHz":2400000,"widthPx":4096})")
+                .ok);
+    phone->pause(true);
+    Sleep(1000);
+    CHECK(rig.desktop->call("status").exists());
+    const Phone other = rig.pair("Second");
+    REQUIRE(other->call("takeOver", "{}", kSoon).ok);
+    CHECK(other->call("addVrx", R"({"hz":100000,"mode":"cw"})").ok);
+}

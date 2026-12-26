@@ -124,6 +124,16 @@ Expected<ParsedCommand> parse_client_message(std::string_view json)
     }
 }
 
+std::optional<webgate::Command> as_args(std::string_view json)
+{
+    auto parsed =
+        parse_client_message(R"({"id":1,"op":"args","args":)" + std::string(json) + "}");
+    if (!parsed || parsed->refusal) {
+        return std::nullopt;
+    }
+    return std::move(parsed->command);
+}
+
 std::string ok_reply(std::uint64_t id, std::string_view result_json)
 {
     return webgate::ok_reply(id, result_json);

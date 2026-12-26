@@ -659,7 +659,7 @@ std::vector<EventCase> event_cases()
         {"detections with a fault", detections_error_event("The detector is off.")},
         {"settings", settings_event({{"waterfallTheme", R"("aurora")", false, false},
                                      {"waterfallContrast", "1.25", true, false},
-                                     {"spectrumSmoothing", "100", false, false},
+                                     {"spectrumSmoothing", "0.5", false, false},
                                      {"oledBlack", "false", false, false}})},
     };
 }

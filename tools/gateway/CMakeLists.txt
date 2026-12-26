@@ -43,3 +43,38 @@ target_link_libraries(revenant_gateway_core PUBLIC revenant_gateway_host)
 add_library(revenant_gateway_tls STATIC tls.cpp)
 target_link_libraries(revenant_gateway_tls PUBLIC revenant_gateway_core CapnProto::kj-async OpenSSL::SSL)
 revenant_apply_warnings(revenant_gateway_tls)
+
+# The mix is the desktop's own, compiled here from the same files. None of them
+# includes Qt.
+add_library(revenant_gateway_session STATIC
+    hub.cpp
+    pictures.cpp
+    radio.cpp
+    sound.cpp
+    "${CMAKE_SOURCE_DIR}/ui/audio/audio_mix.cpp"
+    "${CMAKE_SOURCE_DIR}/ui/audio/audio_ring.cpp"
+    "${CMAKE_SOURCE_DIR}/ui/audio/resampler.cpp"
+)
+target_include_directories(revenant_gateway_session PUBLIC "${CMAKE_SOURCE_DIR}/ui")
+target_link_libraries(revenant_gateway_session PUBLIC revenant_gateway_core Opus::opus)
+revenant_apply_warnings(revenant_gateway_session)
+
+add_library(revenant_gateway_server STATIC
+    phones.cpp
+    server.cpp
+)
+target_link_libraries(revenant_gateway_server PUBLIC
+    revenant_gateway_session revenant_gateway_tls revenant_gateway_host)
+revenant_apply_warnings(revenant_gateway_server)
+
+# A Windows program and not a console one, so that starting it at sign-in opens
+# no window. It keeps its plain main().
+add_executable(revenant-gateway WIN32 main.cpp)
+target_link_libraries(revenant-gateway PRIVATE revenant_gateway_server)
+target_compile_definitions(revenant-gateway PRIVATE
+    REVENANT_GATEWAY_VERSION="${REVENANT_VERSION}")
+if(MSVC)
+    target_link_options(revenant-gateway PRIVATE /ENTRY:mainCRTStartup)
+endif()
+revenant_apply_warnings(revenant-gateway)
+revenant_embed_version(revenant-gateway DESCRIPTION "Revenant gateway for paired devices")

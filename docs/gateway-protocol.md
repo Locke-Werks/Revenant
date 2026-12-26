@@ -1,0 +1,682 @@
+# Revenant gateway protocol, version 1
+
+This is the protocol between `revenant-gateway`, a process beside the Revenant
+engine, and a paired client: a phone, a tablet or any other program. It is
+written for anyone writing a client.
+
+It is separate from the web gateway, `revenant-webgate`, whose protocol is in
+`tools/webgate/protocol.h` and is not compatible with this one. The web gateway
+remains and has no pairing ([webgate.md](webgate.md)).
+
+One client controls the radio at a time. The gateway owns the engine's token
+and talks to the engine on loopback. A client never sees the token and never
+talks to the engine.
+
+**Status.** The page describes all of version 1, and the gateway serves part of
+it. In the tables, "yes" under "served" is what it answers or sends now.
+"planned" is not there yet: a planned op answers `unknown_op` and a planned
+event is never sent. `kServedOps` in `tools/gateway/wire.cpp` is the list of
+served ops. What is planned may still change before it is served.
+
+- [Transport](#transport)
+- [Opening](#opening): `hello`, `pair`, `auth`
+- [Messages](#messages)
+- [Commands](#commands)
+- [Events](#events)
+- [Binary frames](#binary-frames)
+- [Queues and priority](#queues-and-priority)
+- [Limits and rules](#limits-and-rules)
+- [Versions](#versions)
+- [Test fixtures](#test-fixtures)
+
+## Transport
+
+TLS 1.3 over TCP, port 17702, one connection per client. There is no plain
+port and no fallback to an older TLS version. Session resumption and early data
+are off, so every connection proves the key again.
+
+The gateway listens on IPv4 only, on each address of a physical Ethernet or
+Wi-Fi adapter whose network Windows calls Private or Domain, and on each
+ZeroTier address. It serves a peer only when the peer is inside the subnet of
+the address it connected to.
+
+The gateway's certificate is self-signed, ECDSA P-256 with SHA-256, key usage
+`digitalSignature`, extended key usage `serverAuth`. It is made once and kept.
+
+**A client must pin it.** The client trusts exactly one thing: the SHA-256 of
+the certificate's DER bytes. It learns that fingerprint from the QR code the
+desktop shows, field `f` of the [pairing URL](#pair), and stores it with the
+pairing. On every connection, the first included, it compares the fingerprint
+of the certificate it was given with the stored one and closes the connection,
+before sending anything, when they differ. It ignores names, dates and
+certificate authorities. A new address or a new network therefore changes
+nothing. The fingerprint must not be taken from the connection itself: a client
+that accepts whatever certificate it is first shown can be paired with an
+impostor.
+
+If the gateway can no longer read its certificate file it makes a new one. Its
+fingerprint then differs, and every client has to pair again.
+
+Everything after the handshake is a stream of frames:
+
+| offset | type | meaning |
+| --- | --- | --- |
+| 0 | u32 | length of what follows, type byte included |
+| 4 | u8 | frame type: 0 is JSON, 1 to 4 are binary |
+| 5 | bytes | the body |
+
+Integers and floats are little endian everywhere. JSON is UTF-8, one object per
+frame. A frame with an unknown type is skipped. Largest lengths:
+
+| direction | before `auth` or `pair` succeeds | after |
+| --- | --- | --- |
+| client to gateway | 4 KiB | 256 KiB |
+| gateway to client | 4 KiB | 8 MiB |
+
+A longer frame, or length 0, closes the connection. The planned
+`importMemories` needs a larger limit than 256 KiB, which will come with it.
+
+## Opening
+
+The gateway speaks first.
+
+```json
+{"event":"hello","v":1,"min":1,"nonce":"<base64, 32 random bytes>"}
+```
+
+`v` is the newest protocol version the gateway speaks and `min` the oldest. The
+client answers with `pair` or `auth`. Any other message, one that is not JSON or
+has no usable `id`, or nothing for 10 seconds, closes the connection without a
+word. Until one of the two succeeds the gateway sends nothing except `hello`,
+one error reply and `bye`: no names, no versions of the product, no radio state.
+
+A client gets one try for each connection. After an error reply the gateway
+closes, and the next try needs a new connection and its new nonce.
+
+Both messages carry a signature made with the client's own ECDSA P-256 key over
+these bytes:
+
+```
+"revenant-remote-v1"  00  purpose  00  nonce  fingerprint
+```
+
+`purpose` is the ASCII text `pair` or `auth`, `nonce` is the 32 raw bytes from
+`hello`, and `fingerprint` is the 32 byte SHA-256 of the certificate the client
+saw on this connection. The gateway checks it against its own certificate, so a
+signature relayed through another server does not verify. Signatures are SHA-256,
+DER encoded, in base64. Public keys are the 65 byte uncompressed point in base64.
+Base64 is checked strictly: the standard alphabet, with padding, no spaces.
+
+### pair
+
+The desktop shows a QR code holding one URL:
+
+```
+revenant://pair?v=1&h=192.0.2.24&h=198.51.100.24&p=17702&f=<fingerprint>&c=<code>
+```
+
+`h` repeats, one for each address the gateway listens on. `p` is the port. `f`
+is the certificate fingerprint, 32 bytes, and `c` is 16 random bytes, both
+base64url without padding.
+
+```json
+{"id":1,"op":"pair","args":{"v":1,"code":"...","name":"My phone","key":"...","sig":"..."}}
+```
+
+`code` is `c` as it stands in the URL. `name` is what the desktop shows for this
+client. The gateway turns control characters into spaces and cuts the name at
+64 bytes of UTF-8.
+
+The code works once, for 10 minutes, and only while the desktop is showing it.
+Closing that view cancels it. The gateway compares it in constant time.
+
+The signature is checked before the code. A bad signature neither spends the
+code nor says whether the code was right.
+
+A code is spent as soon as a correct one arrives, before the reply is sent. A
+client that loses the connection after sending `pair` does not know its device
+id yet, so it cannot use `auth` and needs a new code. Pairing again with the
+same key is safe: a key that is already paired keeps its device id and gets the
+new name.
+
+The reply is that of `auth`.
+
+### auth
+
+```json
+{"id":1,"op":"auth","args":{"v":1,"device":"k3v9...","sig":"...","resume":"..."}}
+```
+
+`device` is the id from pairing. `resume` is optional: the token of the session
+to continue. The reply:
+
+| field | meaning |
+| --- | --- |
+| `device` | the client's id, which it stores |
+| `computer` | the name to show for this computer |
+| `v` | the protocol version in force on this connection |
+| `hosts` | every address the gateway listens on now, `[{address, network}]`, `network` one of `lan`, `zerotier` |
+| `resumed` | true when `resume` matched a live session |
+| `resume` | the token for this session, 128 random bits |
+| `gateway`, `engine` | product versions |
+
+The client replaces its stored addresses with `hosts` after every success. That
+is how it learns the address for a network it was not on when it paired.
+
+### Revoke
+
+`unpair` removes the calling client's own key. The desktop can revoke any
+client. Either way the gateway deletes the key, ends that client's session,
+sends `bye` with `revoked` and closes. A revoked client gets the error `revoked`
+from then on and has to pair again.
+
+### Errors while opening
+
+| `code` | meaning | what a client does |
+| --- | --- | --- |
+| `code_wrong` | not the code being shown, or none is | ask for a new scan |
+| `code_expired` | a code that was shown once and is spent, cancelled or older than 10 minutes | ask for a new scan |
+| `revoked` | no such device: its key was removed, or it never was paired | forget the computer, offer pairing |
+| `bad_sig` | the signature does not verify, or it or the key is malformed | the same as `revoked` |
+| `version` | no version in common; the error carries `v` and `min` | say which side is older |
+| `bad_args` | `v` is missing or below 1, or `pair` has no `name` | a fault in the client |
+| `busy` | the pairing could not be saved | ask for a new scan; the code is spent |
+
+### Limits while opening
+
+- 8 connections at once that have not authenticated, 4 for one address.
+- 60 new connections a minute for one address. 120 a minute in total from
+  addresses that have not authenticated since the gateway started.
+- 5 wrong codes from one address cancel the code being shown.
+- 2 connections for one client. A new authenticated connection replaces the
+  older one, which gets `bye` with `replaced`.
+
+A connection over the first two limits, or whose local or remote address is not
+on an accepted network, is closed without a message, before the TLS handshake.
+A client that sees that waits before it tries again.
+
+## Messages
+
+A command is `{"id", "op", "args"}`. `id` is a whole number from 1 to 2^53
+chosen by the client, unique among its commands in flight. `args` may be left
+out when there are none. The reply is one of:
+
+```json
+{"id":7,"ok":true,"result":{}}
+{"id":7,"ok":false,"error":{"code":"refused","message":"The tuner stops at 1766 MHz."}}
+```
+
+`message` is a sentence fit to show. After opening, `code` is one of `bad_args`,
+`unknown_op`, `no_lease`, `no_engine`, `no_source`, `gone` (no such receiver),
+`refused` (the engine or the radio said no), `timeout` and `busy`.
+
+The checks come in this order: `unknown_op`, `bad_args`, `no_lease`, then the
+rest. A client can therefore tell whether an op is served before it holds the
+lease. A message that is not JSON or has no usable `id` cannot be answered and
+closes the connection.
+
+An event is `{"event": name, ...}`.
+
+- Frequencies are absolute hertz. An offset is named `offsetHz` or says so.
+- A receiver id, `vrx`, is a number the gateway assigns. It stays the same for
+  the life of the receiver, including through `setMode`, an engine restart and a
+  change between live and replay, although the engine's own id changes. `n` is
+  the small number shown to the user, the lowest free from 1.
+- Track ids, sample indices, byte counts and Unix nanosecond times are decimal
+  strings, because a JSON number loses digits past 2^53. Names ending in `Ns`
+  are such times.
+- Levels are dBFS.
+- `?` marks an optional argument, or a field left out when it has no value. An
+  optional argument that is null counts as left out.
+- An unknown field or argument is ignored. An unknown op is an error, an unknown
+  event is skipped.
+
+**Order.** Commands for one receiver run in order. A slow command, marked S
+below, may take up to 60 s and does not hold up any other command. All the rest
+answer within 2 s or fail with `timeout`.
+
+**Undo.** The gateway keeps none. A reply to a command that changes a value
+carries the value in force, and `removeVrx` carries the whole receiver, so a
+client can put either back.
+
+## Commands
+
+### Session
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `pair` | yes | `v`, `code`, `name`, `key`, `sig` | see [pair](#pair); only as the first message |
+| `auth` | yes | `v`, `device`, `sig`, `resume`? | see [auth](#auth); only as the first message |
+| `unpair` | yes | none | `{}`, then `bye` |
+| `rename` | yes | `name` | `{name}`, as the gateway kept it |
+| `pong` | yes | none | no reply; answers `ping` |
+| `takeOver` | yes | none | `{held:true}`, after the `lease` and state events of the new session |
+| `release` | yes | none | `{}`; gives the engine up at once instead of after the linger |
+| `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
+| `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
+| `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
+| `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned}, rows: {sent, replaced}}`; `decoders` is empty for now |
+
+### Radio
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `listSources` | yes | none | S. `{sources: [source]}`, below |
+| `labelSource` | yes | `serial`, `label` | `{serial, label}` |
+| `openSource` | yes | `uri` | S. the `source` event's fields |
+| `closeSource` | yes | none | S. `{}`; every receiver goes with it |
+| `setCenter` | yes | `hz` | `{grantedHz, removed}`; `removed` are whole receivers |
+| `setGain` | yes | `stage`, `db` | `{stage, grantedDb}` |
+| `setGainAuto` | yes | `stage`, `on` | `{stage, on}` |
+| `setPace` | planned | `pace`, 0 for as fast as possible, 1 for real time | `{pace}`; a file only |
+| `setLoop` | planned | `on` | `{on}`; a file only |
+| `getCalibration` | planned | none | `{open, key, correctionPpb, dcRemoval, iqCorrection, correctionApplied, persisted, note, deviceCenterHz, measured, blocksMeasured, dcDbfs, gainErrorDb, phaseErrorDeg, imageRejectionDb, iqPlausible}` |
+| `setCalibration` | planned | `correctionPpb`?, `dcRemoval`?, `iqCorrection`? | as `getCalibration` |
+| `setRadioNoise` | planned | `impulse`?, `comb`?, `spur`? | `{impulse, comb, spur}` |
+| `setDetection` | planned | `minConfidence`?, `minMargin`?, `thresholdDb`?, `scope`? (`radio`, `all`) | the four in force |
+
+A source in `listSources`:
+
+`{uri, name, backend, serial, label?, index, lowHz, highHz, rates, minRateHz,
+maxRateHz, gainStages, offsetTuning, directSampling, upconverter, notes,
+unavailable?, saved?}`
+
+- `rates` are the sample rates it offers. When the list is empty, anything from
+  `minRateHz` to `maxRateHz` may be asked for.
+- `gainStages` is `[{stage, minDb, maxDb, stepsDb, hasAuto}]`.
+- `notes` is a list of sentences about this radio.
+- `unavailable` is there for a radio that cannot be used, and is the reason,
+  such as another program having it open. Its ranges may be 0 and its lists
+  empty.
+- `saved` is `{uri}`, what this radio was last left at.
+
+### View
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `setView` | yes | `view` (`main`, `lens`), `centerHz`, `spanHz`, `widthPx`, `maxRate`?; or `view`, `on:false` | `{view, on:true, centerHz, spanHz, widthPx, maxRate}`, the view in force; or `{view, on:false}` |
+| `history` | yes | `view`, `rows` | `{rows}`, how many follow: the last rows again at this view's place and width, newest first, as spectrum frames with flag 4; 0 when the view is off |
+
+Two views may be open. `lens` is the enlarged one used for fine tuning. `widthPx`
+is 64 to 8192, `rows` 1 to 1024, `maxRate` 1 to 240 rows a second, of which the
+gateway sends 60 at most.
+
+### Receivers
+
+A receiver, wherever one appears:
+
+`{vrx, n, hz, mode, bandwidthHz, lowHz, highHz, grantedLowHz, grantedHighHz,
+edgeLimitHz, clamped, clampReason?, squelchDbfs, agcEnabled, demodRateHz,
+audioRateHz, transcribe, transcribing, decoders, mix, noise, aft, autoFilter,
+replay, openedBy}`
+
+It always has all of these but `clampReason`. While the ops behind them are
+planned, `aft` and `autoFilter` are false and `decoders` is empty.
+
+`lowHz` and `highHz` are the edges asked for, signed offsets from `hz`. `mix` is
+`{gainDb, muted, solo, spatial}`. `noise` is `{blanker, blankerDb, notches,
+autoNotch, reduction, reductionStrength, profile, profileDb, profileAutoLearn,
+split}`: the arguments of `setNoise` without `profileLearn` and `profileReset`,
+which are actions and have no value to report. `openedBy` is `client`, `other`,
+`engine`, or a plugin's name.
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `addVrx` | yes | `hz`, `mode`?, `lowHz`?, `highHz`?, `bandwidthHz`?, `squelchDbfs`?, `noise`?, `mix`?, `replay`?, `n`? | receiver |
+| `removeVrx` | yes | `vrx` | the receiver as it was, ready for `addVrx` |
+| `tune` | yes | `vrx`, `hz` | receiver |
+| `setMode` | yes | `vrx`, `mode` | receiver; edges go to the mode's own |
+| `setBandwidth` | yes | `vrx`, `hz`, 0 for the mode's own | receiver |
+| `setEdges` | yes | `vrx`, `lowHz`, `highHz` | receiver |
+| `setSquelch` | yes | `vrx`, `dbfs`, -200 for open | receiver |
+| `setAgc` | yes | `vrx`, `on`, `attackMs`?, `decayMs`? | receiver |
+| `setMix` | yes | `vrx`, `gainDb`?, `muted`?, `solo`?, `spatial`?; or `voiceGainDb` alone | `{items, voiceGainDb}`, as the `mix` event |
+| `passband` | yes | `vrx`, `on`, `raw`?, `audio`?, `symbols`? | `{vrx, on}`, then passband frames and `passbandInfo` |
+| `setNoise` | planned | `vrx`, then any of `blanker`, `blankerDb`, `notches` (`[{offsetHz, widthHz, depthDb, on}]`, 4 at most), `autoNotch`, `reduction`, `reductionStrength`, `profile`, `profileDb`, `profileAutoLearn`, `profileLearn`, `profileReset`, `split` | receiver |
+| `setAft` | planned | `vrx`, `on` | receiver |
+| `setAutoFilter` | planned | `vrx`, `on` | receiver |
+| `setVrxTranscribe` | planned | `vrx`, `choice` (`auto`, `on`, `off`) | receiver |
+
+Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
+
+`setNoise` is planned, and the `noise` argument of `addVrx` is served.
+
+### Sound, speech and decoders
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `audio` | yes | `on`, `vrx`? (the one being listened to most), `stereo`? | `{on, vrx, stereo}` |
+| `setTranscription` | planned | `on` | S. the `transcriptionStatus` fields |
+| `listDecoders` | planned | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}` |
+| `setDecoders` | planned | `vrx`, `names` | `{vrx, decoders}` |
+| `widebandDecode` | planned | `decoder`, `on`, `hz`? | S. `{decoder, tap, hz, rateHz}` |
+| `setRdsRegion` | planned | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}` |
+| `listImages` | planned | none | `{items: [{image, vrx, decoder, mode, width, height, colour, atMs, complete}]}` |
+| `getImage` | planned | `image` | `{image}`, then its rows as image frames |
+| `clearImages` | planned | none | `{}` |
+
+### Digital voice and trunking
+
+All planned.
+
+| op | args | result |
+| --- | --- | --- |
+| `autoDv` | `on` | `{on, follow}`; turning it on ends following |
+| `autoVoice` | `on` | `{on}` |
+| `trunkFollow` | `vrx`, `on`, `maxFollowers`? (1 to 16) | `{vrx, on, maxFollowers, autoDv}`; turning it on ends Auto DV |
+| `setTrunkRules` | `allow`?, `deny`?, `priority`?, `solo`? (one talkgroup, or null) | `{allow, deny, priority, solo, skipped}` |
+| `setTrunkAliases` | `items`: `[{system, talkgroup, alias}]`; none to read | `{items}` |
+| `clearCalls` | none | `{}` |
+
+### Library
+
+All planned.
+
+| op | args | result |
+| --- | --- | --- |
+| `listRecordings` | `filter`? | S. `{folder, items: [{uri, name, bytes, centerHz, sampleRate, format, durationNs, notes, refusal?, lastOpened?}], recent}` |
+| `captureCatalog` | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], capturedNs, bytes, rootBytes, inProgress, problems}` |
+| `captureSearch` | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded, replayUri}], matched, skipped}` |
+| `captureOccupancy` | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
+| `captureSettings` | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | the values, `problems` for each field, `needsRestart` |
+| `setTimeShift` | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
+| `startReplay` | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
+| `stopReplay` | none | as `timeShift` |
+| `listMemories` | none | `{revision, items, scanLists, presets, path, writable, fault?}` |
+| `saveMemory` | `item`, `revision`; an `id` in it replaces that one | `{revision, item}` |
+| `deleteMemory` | `ids`, `revision` | `{revision, items}`, the ones removed |
+| `importMemories` | `name`, `data` (base64), `commit` | `{revision, added, skipped, problems, preview}`; nothing is written while `commit` is false |
+| `exportMemories` | `format` (`json`, `chirp`), `ids`? | `{name, data}` |
+
+### Settings and plugins
+
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `setSetting` | yes | `name`, `value`, or null to follow the desktop | `{name, value, source, needsRestart}` |
+| `listVocoders` | planned | none | S. `{directory, status, files: [{file, loaded, refusal, offers}]}` |
+| `listPlugins` | planned | none | S. `{directory, disabled, status, files: [{file, name, version, loaded, running, refusal}]}` |
+| `setPluginReceivers` | planned | `allowed` | S. `{allowed}` |
+
+Settings start as the desktop's own. `setSetting` keeps this client's value in
+the gateway, beside its key, and never writes to the desktop's. `source` says
+which one is in force, `desktop` or `client`.
+
+`setSetting` serves `waterfallTheme`, `waterfallContrast`, `spectrumRangeFit`,
+`spectrumSmoothing` and `voiceGainDb` now. Any other name is refused, though the
+`settings` event may show its value. `spectrumSmoothing` is in seconds, 0 for
+none.
+
+## Events
+
+| event | served | fields | sent |
+| --- | --- | --- | --- |
+| `hello` | yes | `v`, `min`, `nonce` | first on every connection |
+| `bye` | yes | `reason` (`revoked`, `replaced`, `stopping`, `silent`, `flood`) | before the gateway closes |
+| `ping` | yes | none | every 15 s, or 5 s after silence when `foreground` turns on |
+| `lease` | yes | `state` (`held`, `inUse`, `lost`), `holder`?, `since`? | after opening, and on every change |
+| `engine` | yes | `state` (`starting`, `up`, `down`), `detail`?, `exitReason`? | when it changes |
+| `source` | yes | `open`; when open `uri`, `name`, `backend`, `centerHz`, `rateHz`, `lowHz`, `highHz`, `canRetune`, `live`, `running`, `epoch`, `pace`, `loop`, `realtimeFactor`, `gains: [{stage, inForceDb, auto}]`, `nativeFormat`?, `lengthSamples`? | after opening and when it changes; `inForceDb` is null when it is not known |
+| `sourceStats` | yes | `samplesDelivered`, `samplesLost`, `overrunEvents`, `directSampling`, `frontEnd: {state, slope, floorLiftDb}`, `impulse: {on, excised}`, `comb: {on, lock, lines, suppressionDb}`, `spur: {on}`, `peakDbfs`?, `capture: {on, segmentsWritten, bytesWritten, blocksDropped, retainedBytes, lastError}` | each second when changed |
+| `vrx` | yes | a receiver | for every receiver after opening, and when one changes |
+| `vrxRemoved` | yes | `vrx`, `hz`, `cause` (`client`, `outsideSpan`, `callEnded`, `engine`, `sourceClosed`), `reason` | when one goes |
+| `vrxStatus` | yes | `vrx`, `audioError`? | when sound fails, and without `audioError` when it recovers; `decoder`? and `decoderError`? are planned |
+| `meter` | yes | `items: [{vrx, levelDbfs, squelchOpen, dropped}]` | 10 a second for the lead, 4 for the rest, while in the foreground |
+| `mix` | yes | `items: [{vrx, gainDb, muted, solo, spatial}]`, `voiceGainDb` | when it changes |
+| `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb}]`, `audioBinHz`? | with the first passband frame, then 4 a second at most; `symbols`? and `eye`? are planned |
+| `detections` | yes | `items: [{id, centerHz, bandwidthHz, snrDb, confidence, marginConfidence, concentration, state, label, labelKind, labelConfidence, mayDrive, symbolRateHz?, hd?, firstSeenNs, lastSeenNs}]`, `thresholdDb`, `noiseFloorDbfs`, `total`, `decisions`; or an empty `items` and `error` | every 500 ms while in the foreground |
+| `settings` | yes | `items: [{name, value, source, scope}]`, `themes` | after opening and when one changes |
+| `calibration` | planned | as `getCalibration` | when it changes |
+| `aft` | planned | `vrx`, `state`, `errorHz` | when it changes, 4 a second at most |
+| `autoFilter` | planned | `vrx`, `state`, `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
+| `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
+| `rds` | planned | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty`, `ptyn`?, `tp`, `ta`, `music`, `region`, `health: {lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, `af`, `clock`?, `eon`?, `oda`?, `tmc`?, `ews`?, `refusal`? | when it changes, each second at most |
+| `decoded` | planned | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate` | per message |
+| `widebandEnded` | planned | `decoder`, `tap`, `reason` | when one ends |
+| `transcript` | planned | `vrx`, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
+| `transcriptionStatus` | planned | `enabled`, `state`, `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes |
+| `image` | planned | `image`, `state` (`open`, `close`), `vrx`, `decoder`, `mode`, `width`, `colour`, `complete`? | when a picture starts or ends |
+| `calls` | planned | `items: [{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}]`, newest first, 500 at most | after opening whole, then changed rows only |
+| `talkgroups` | planned | the same shape, one per talkgroup or station | the same |
+| `trunk` | planned | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{talkgroup, alias?, vrx, startMs, endMs?, skip?, endReason?}]`, `rules` | when it changes, each second at most |
+| `dv` | planned | `autoDv`, `autoVoice`, `follow`, `maxFollowers` | when it changes |
+| `timeShift` | planned | `available`, `oldestNs`, `newestNs`, `capacitySeconds`, `capacityBytes`, `replaying`, `replayNs`?, `speed`?, `limits` | when it changes, and 4 a second during a replay |
+| `memories` | planned | `revision` | when the file changes, whoever changed it |
+
+`themes` is `[{id, name, colours}]`, the desktop's waterfall themes. `colours`
+is one string of 1536 hexadecimal digits: 256 colours of six digits, RRGGBB,
+from the weakest level to the strongest.
+
+`labelKind` is `analog`, `digital`, `protocol` or `unknown`. `comb.lock` is
+`none`, `acquiring` or `locked`.
+
+After opening, the gateway sends `lease`, `engine` and, once the lease is held,
+`source`, `settings`, `vrx` for each receiver and `mix`. The planned state
+events, `dv`, `trunk`, `calls`, `talkgroups`, `timeShift`,
+`transcriptionStatus` and `rds`, join that list when they are served. A resumed
+session gets the same list, so a client never has to guess what it missed.
+
+While the gateway is still starting an engine, a client sees `engine` with
+`starting` first, and `lease` when it is known.
+
+## Binary frames
+
+Offsets are from the frame's body, after the type byte. The gateway sends these;
+it closes a connection that sends it one.
+
+### Type 1: spectrum row
+
+| offset | type | meaning |
+| --- | --- | --- |
+| 0 | u8 | view: 0 `main`, 1 `lens` |
+| 1 | u8 | flags: 1 a trace follows, 2 this row is from a replay, 4 from `history`, 8 rows are missing before it |
+| 2 | u16 | 0 |
+| 4 | u32 | sequence, counted per view, `history` rows included |
+| 8 | i64 | time, Unix nanoseconds |
+| 16 | f64 | first pixel's left edge, Hz |
+| 24 | f64 | span, Hz |
+| 32 | f32, f32 | level of 0 and level per step, dB, for the row |
+| 40 | f32, f32 | the same for the trace |
+| 48 | u32 | width in pixels |
+| 52 | u8[width] | the row: the greatest bin under each pixel |
+| 52 + width | u8[width] | the trace, with flag 1: the mean power under each pixel |
+
+A pixel outside the source's span is 0 and carries no signal. A pixel with
+signal is 1 to 255, and its level is `zero + value * step` in dBFS. The gateway
+picks `zero` and `step` for each row, so 8 bits cover the levels that row holds.
+Rows carry measured levels: colour, contrast, smoothing and scale are the
+client's work.
+
+A row from `history` has the time it was received, not the time it was sent, and
+has no trace. Replay rows and live rows of one view are told apart by flag 2 and
+never mixed in one picture. Replay is planned, so flag 2 comes only with it.
+
+### Type 2: sound
+
+| offset | type | meaning |
+| --- | --- | --- |
+| 0 | u32 | sequence, from 0 at each `audio` on |
+| 4 | i64 | time of the first sample, Unix nanoseconds |
+| 12 | u8 | channels, 1 or 2 |
+| 13 | bytes | one Opus packet, 48 kHz, 20 ms |
+
+One stream carries the mix of every receiver. Mono is 32 kbit/s, stereo 64.
+
+### Type 3: passband row
+
+| offset | type | meaning |
+| --- | --- | --- |
+| 0 | u32 | `vrx` |
+| 4 | u32 | sequence |
+| 8 | i64 | time, Unix nanoseconds |
+| 16 | f64 | frequency of the first bin, Hz |
+| 24 | f64 | bin width, Hz |
+| 32 | f32, f32 | level of 0 and level per step, dB |
+| 40 | f32, f32 | the same for the sound's spectrum |
+| 48 | u16, u16 | bins, and bins of the sound's spectrum or 0 |
+| 52 | u8 | flags: 1 the row before noise processing follows |
+| 53 | u8[bins] | the row |
+| | u8[bins] | the row before processing, with flag 1 |
+| | u8[audio bins] | the sound's spectrum |
+
+The row before processing uses the same level of 0 and step as the row. Here 0
+is a level like any other.
+
+On `cw` the first bin does not follow from the receiver's `hz`: the two differ
+by the pitch. Use the field.
+
+### Type 4: image rows
+
+Planned: the format is fixed and in the fixtures, and none is sent yet.
+
+| offset | type | meaning |
+| --- | --- | --- |
+| 0 | u32 | `image` |
+| 4 | u32 | first row |
+| 8 | u16 | rows in this frame |
+| 10 | u16 | 0 |
+| 12 | u32 | width |
+| 16 | u8 | colour: 0 grey, 1 RGB |
+| 17 | bytes | rows, `width` or `3 * width` bytes each |
+
+A row sent again replaces the earlier one. The height is not known until the
+picture closes.
+
+## Queues and priority
+
+One connection carries everything, so what waits in the gateway decides what is
+late. The gateway has three queues and always sends from the first that is not
+empty:
+
+1. Sound, 25 packets. Past that the oldest are dropped.
+2. JSON. More than 2000 messages or 4 MiB waiting closes the connection with
+   `flood`.
+3. Pictures: one row waiting for each view and each passband, a newer row
+   replacing it, views and passbands by turns; then image rows and `history`,
+   which are never dropped to make room.
+
+About 64 KiB at most sits in the socket at once: the gateway stops writing while
+more than that is unacknowledged by the peer's TCP. A picture row can therefore
+delay sound by the time 64 KiB takes, 26 ms at 20 Mbit/s. When rows are replaced
+throughout a second the gateway halves its row rate, 60 to 30 to 15, and raises
+it a step after 5 s without a loss. A client may ask for less with `maxRate`.
+
+A gateway that has heard nothing for 45 s closes with `silent`. A client that
+has heard nothing for 30 s reconnects.
+
+## Limits and rules
+
+**Lease.** One client or desktop holds the engine. Before a client holds it only
+`takeOver`, `unpair`, `rename`, `pong` and `foreground` work; the rest answer
+`no_lease`. Opening asks for the engine and never takes it from anybody.
+`takeOver` does, and the one that had it gets `lost` with the new holder's name.
+
+`inUse` names the `holder`, and `since` when it is known. `inUse` without a
+`holder` means nobody holds the engine now and `takeOver` would get it at once.
+The gateway keeps a client that is `inUse` told of changes. `lost` without a
+`holder` follows the client's own `release`.
+
+**Linger.** When a connection drops, its session keeps the engine for 30 s, or
+60 s if sound was on. `resume` within that time continues it: same receivers,
+same ids, same settings. After it, the receivers go and the engine is free.
+
+A client that connects again within the linger without its token, or with an old
+one, still finds its receivers. `resumed` is then false, and its views and sound
+start off. When another paired client takes over, the receivers, their modes and
+their levels pass to it.
+
+**Engine.** When no engine runs, the gateway starts one for the first client that
+holds the lease and stops it 10 s after the lease is free. It never stops an
+engine it did not start.
+
+**Sources.** `openSource` accepts the uris `listSources` names, and the synthetic
+scenes. Every file or capture address is refused for now, whatever folder it
+names. Labels from `labelSource` and what `saved` reports are kept for each
+client in the gateway and never written to the desktop's settings. A radio this
+client has not named shows the desktop's label.
+
+**Tuning.** A client sends `tune` and `setCenter` at most 20 times a second and
+always sends the last value. A new `tune` for a receiver replaces one still
+waiting, and a new `setCenter` replaces a waiting `setCenter`. Every replaced
+command still gets a reply, with the value that came into force. `setCenter`
+waits for the one already running. A radio loses about 330 ms of samples when
+its centre moves.
+
+**Edges.** `lowHz` is below `highHz`, and the two go together. Both are held to
+`edgeLimitHz`. `setBandwidth` puts the edges where the mode has them for that
+width.
+
+**Noise.** Blanker 3 to 40 dB. Notch 10 to 2000 Hz wide and 3 to 80 dB deep, 4
+at most. Reduction 0 to 1. Profile 0 to 20 dB. The planned `setRadioNoise` acts
+on the whole radio. The engine does not report the spur canceller, so its value
+is the last one the gateway sent.
+
+**Detection.** The gateway sends the 200 strongest tracks in and near the views
+and says how many there are in `total`. For the planned `setDetection`,
+`thresholdDb` is -60 to 120, in 2500 Hz, and confidence bars are 0 to below 1.
+
+**Mix.** `gainDb` is -60 to 12. `solo` on any receiver silences those without
+it, and `muted` wins over `solo`. `voiceGainDb` is 0 to 30 and applies to
+digital voice only. A soft limiter holds the sum under -1 dBFS.
+
+The rest of this section is about planned ops.
+
+**Auto DV and following** exclude each other: the reply of each says what became
+of the other.
+
+**Replay.** Time shift needs a filled buffer and there is no pause. Changing the
+centre empties the buffer. During a replay the client's own receivers move to
+the replay and return to live afterwards, under the same ids; receivers of
+others stay live.
+
+**Recordings.** A client can search and replay what the engine captured. No
+command starts or stops a recording by hand. `captureSettings` changes the
+engine's rolling capture, takes effect after `restartEngine`, and is the only
+settings change that also applies to the desktop. Opening a `replayUri` closes
+the radio.
+
+**Memories.** The file belongs to the desktop and the gateway together.
+`revision` must be the current one or the command is refused, so two writers
+cannot overwrite each other. The gateway writes a new file and renames it.
+
+**Files.** `listRecordings`, `captureSettings` and, once it opens files,
+`openSource` accept only folders the desktop has allowed. A client cannot name
+any other path.
+
+## Versions
+
+`v` counts breaking changes. Fields, ops, events and frame types may be added
+without raising it. The gateway speaks its newest version and the one before;
+version 1 is the first, so today it speaks only that. The client offers its
+newest in `args.v`; the reply's `v` is the lower of the two. With nothing in
+common the opening fails with `version` and neither side guesses.
+
+An op the gateway does not know answers `unknown_op`. A client treats that as a
+feature this gateway lacks and says so where the feature is.
+
+## Test fixtures
+
+`tests/gateway/fixtures/` holds examples both ends can test against. The gateway's
+own code writes them and `test_gateway_core` compares them byte for byte, so they
+are what the gateway does. Every key, code, address and name in them is invented.
+
+- `opening.json`: a certificate and its fingerprint, a client key, a device id, a
+  code and its URL. `signatures` has signed messages for `pair` and `auth`.
+  `cases` has one message each, the state of the code and the pairing before it,
+  whether it opens and the error if not; `error` is null with `opens` false where
+  the gateway closes without a word. `replies` has the successful reply.
+- `commands.json`: `valid` has examples of the served commands with their
+  results, `result` null for `pong`, which has no reply. `invalid` has commands
+  with the error `code` each gets, planned ops among them.
+- `events.json`: `valid` has examples of the served events. `skipped` has an
+  event from a later version and `tolerated` one with an unknown field: a client
+  ignores the first and reads the second.
+- `frames/*.bin` with `frames/frames.json`: each binary frame as it is on the
+  wire, header included, and the values inside it. `refused` lists frames a
+  reader must reject and `skipped` one of an unknown type.
+- `sessions/*.jsonl`: recorded exchanges with a real engine on a synthetic
+  source, one message a line: `t` in milliseconds, `from` as `client` or
+  `gateway`, `type` as the frame type, and `json`, or `bytes`, the length of a
+  binary frame. What belongs to one pairing is replaced, as in `<nonce>`. The
+  times and numbers are of one run and are not to be compared with.
+- `version.txt`: the protocol version and a revision. A gateway change that
+  alters a fixture raises the revision in the same commit.

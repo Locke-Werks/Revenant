@@ -58,6 +58,10 @@ namespace revenant::gateway {
 
 inline constexpr std::uint16_t kGatewayPort = 17702;
 
+// The value under the user's own Run key that starts the gateway at sign-in. The
+// desktop's switch writes it and `revenant-gateway sign-in off` removes it.
+inline constexpr wchar_t kRunValue[] = L"Revenant gateway";
+
 inline constexpr std::size_t kMaxAdminLine = 256 * 1024;
 
 // The longest device name kept, in bytes of UTF-8. Longer is cut at a character.

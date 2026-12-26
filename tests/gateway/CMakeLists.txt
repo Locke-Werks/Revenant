@@ -9,8 +9,7 @@ function(revenant_gateway_test name)
     target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}")
     target_compile_definitions(${name} PRIVATE REVENANT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     revenant_apply_warnings(${name})
-    # Plain discovery, for the reason tests/webgate/CMakeLists.txt gives:
-    # nothing here opens the dongle.
+    # Plain discovery and no resource lock: nothing here opens the dongle.
     catch_discover_tests(${name} PROPERTIES LABELS "gateway" TIMEOUT 300)
 endfunction()
 
@@ -41,3 +40,17 @@ revenant_apply_warnings(gateway_test_client)
 
 revenant_gateway_test(test_gateway_tls test_tls.cpp)
 target_link_libraries(test_gateway_tls PRIVATE revenant_gateway_tls gateway_test_client)
+
+# Rows of the spectrum, and the mix with its Opus packets.
+revenant_gateway_test(test_gateway_media test_pictures.cpp test_sound.cpp)
+target_link_libraries(test_gateway_media PRIVATE revenant_gateway_session gateway_test_client)
+
+# A real gateway in front of a real engine on a synthetic source. No case may ask
+# for listSources: the engine opens every RTL-SDR it finds to describe it.
+revenant_gateway_test(test_gateway_session test_session.cpp)
+target_link_libraries(test_gateway_session PRIVATE
+    revenant_gateway_session gateway_test_client)
+target_compile_definitions(test_gateway_session PRIVATE
+    REVENANT_ENGINE_EXE="$<TARGET_FILE:revenant-engine>"
+    REVENANT_GATEWAY_EXE="$<TARGET_FILE:revenant-gateway>")
+add_dependencies(test_gateway_session revenant-engine revenant-gateway)

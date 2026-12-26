@@ -79,6 +79,10 @@ struct ParsedCommand {
 // closes. A command with an id and any other fault comes back with a refusal.
 [[nodiscard]] Expected<ParsedCommand> parse_client_message(std::string_view json);
 
+// A JSON object that is not a command, to read its members with a command's
+// getters. Nothing when it is not an object.
+[[nodiscard]] std::optional<webgate::Command> as_args(std::string_view json);
+
 [[nodiscard]] std::string ok_reply(std::uint64_t id, std::string_view result_json = "{}");
 [[nodiscard]] std::string error_reply(std::uint64_t id, const Refusal& refusal);
 

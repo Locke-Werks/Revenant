@@ -52,6 +52,32 @@ TEST_CASE("The published fixtures are what this code makes", "[gateway][fixtures
     }
 }
 
+TEST_CASE("Every command in a published session is one this code reads", "[gateway][fixtures]")
+{
+    int files = 0;
+    int commands = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(fixture_dir() / "sessions")) {
+        ++files;
+        std::ifstream in(entry.path());
+        for (std::string line; std::getline(in, line);) {
+            INFO(entry.path().filename().string() << ": " << line);
+            const auto message = as_args(line);
+            REQUIRE(message.has_value());
+            const auto json = line.find(R"("json":)");
+            if (json == std::string::npos || message->get_string("from").value_or("") != "client") {
+                continue;
+            }
+            const auto command = parse_client_message(
+                std::string_view(line).substr(json + 7, line.size() - json - 8));
+            REQUIRE(command.has_value());
+            CHECK_FALSE(command->refusal.has_value());
+            ++commands;
+        }
+    }
+    CHECK(files == 3);
+    CHECK(commands == 10);
+}
+
 TEST_CASE("Write the fixtures", "[.write-fixtures]")
 {
     for (const auto& [name, contents] : fixtures::all_files()) {

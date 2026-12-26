@@ -1,0 +1,1361 @@
+#include "tools/gateway/radio.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <format>
+#include <mutex>
+#include <thread>
+#include <utility>
+
+#include "models/radio_memory.h"
+#include "models/receiver_rack.h"
+#include "tools/gateway/commands.h"
+#include "tools/gateway/sound.h"
+#include "tools/gateway/worker.h"
+#include "tools/webgate/spectrum_reducer.h"
+
+namespace revenant::gateway {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+using webgate::Command;
+
+// What the protocol gives an ordinary command.
+constexpr std::chrono::milliseconds kFastDeadline{2'000};
+constexpr double kMostFrames = 60.0;
+// Until the first frames say how many samples each one covers.
+constexpr double kAssumedBlock = 65'536.0;
+
+// The newest of what an engine thread hands over faster than the loop may take
+// it.
+template <class T>
+struct Newest {
+    std::mutex mutex;
+    std::shared_ptr<const T> value;
+
+    // Whether the loop has to be woken for it.
+    [[nodiscard]] bool put(const T& next)
+    {
+        auto copy = std::make_shared<const T>(next);
+        const std::lock_guard lock(mutex);
+        const bool waiting = value != nullptr;
+        value = std::move(copy);
+        return !waiting;
+    }
+    [[nodiscard]] std::shared_ptr<const T> take()
+    {
+        const std::lock_guard lock(mutex);
+        return std::exchange(value, nullptr);
+    }
+};
+
+[[nodiscard]] std::string opened_by(rpc::VrxOwnerKind kind, const std::string& name)
+{
+    switch (kind) {
+    case rpc::VrxOwnerKind::ThisSession:
+        return "client";
+    case rpc::VrxOwnerKind::OtherSession:
+        return "other";
+    case rpc::VrxOwnerKind::Plugin:
+        return name.empty() ? "plugin" : name;
+    case rpc::VrxOwnerKind::Engine:
+        break;
+    }
+    return "engine";
+}
+
+[[nodiscard]] std::string megahertz(std::int64_t hz)
+{
+    return std::format("{:.6g} MHz", static_cast<double>(hz) / 1e6);
+}
+
+[[nodiscard]] bool same_filter(const rpc::VrxParams& a, const rpc::VrxParams& b)
+{
+    return a.demod == b.demod && a.bandwidth == b.bandwidth && a.passband_low == b.passband_low &&
+           a.passband_high == b.passband_high && a.audio_rate == b.audio_rate;
+}
+
+template <class T>
+[[nodiscard]] std::unexpected<Refusal> refused(const Expected<T>& failed)
+{
+    return std::unexpected(engine_refusal(failed.error()));
+}
+
+}  // namespace
+
+std::optional<InUse> parse_in_use(std::string_view message)
+{
+    constexpr std::string_view kMark = "in use: ";
+    constexpr std::string_view kSince = " since ";
+    const auto at = message.find(kMark);
+    if (at == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::string_view rest = message.substr(at + kMark.size());
+    // The last one, because a holder's own name may have the word in it.
+    const auto since = rest.rfind(kSince);
+    if (since == std::string_view::npos) {
+        return std::nullopt;
+    }
+    return InUse{std::string(rest.substr(0, since)), std::string(rest.substr(since + kSince.size()))};
+}
+
+std::optional<Refusal> check_source_uri(std::string_view uri)
+{
+    constexpr std::string_view kAllowed[] = {"rtlsdr", "hackrf", "synthetic"};
+    const std::string_view scheme = uri.substr(0, uri.find(':'));
+    if (scheme.size() < uri.size() && std::ranges::find(kAllowed, scheme) != std::end(kAllowed)) {
+        return std::nullopt;
+    }
+    return Refusal{code::kRefused, "Only a radio from the list can be opened from here."};
+}
+
+// ---- The lane ------------------------------------------------------------------------
+
+struct Radio::Impl {
+    struct Held {
+        Receiver r;
+        std::uint64_t engine = 0;  // 0 while the engine has none
+        bool hearing = false;
+        std::string fault;
+        std::optional<PassbandWish> showing;
+        std::shared_ptr<Newest<rpc::PassbandFrame>> frames;
+    };
+
+    // Numbers the claims, so what an earlier one still says after a later one
+    // was made is dropped.
+    struct Ticket {
+        std::uint64_t now = 0;
+        bool alive = true;
+    };
+
+    RadioConfig config;
+    Post post;
+    RadioEvents& events;
+
+    // Loop only.
+    std::shared_ptr<Ticket> ticket = std::make_shared<Ticket>();
+    bool looking = false;
+    std::shared_ptr<std::atomic<bool>> ticking = std::make_shared<std::atomic<bool>>(false);
+    // Commands not started yet that a newer one may replace, by what they act
+    // on.
+    struct Waiting {
+        Command command;
+        std::vector<Reply> replies;
+    };
+    std::mutex waiting_mutex;
+    std::map<std::string, std::shared_ptr<Waiting>> waiting;
+
+    // The lane only, from here on.
+    std::uint64_t claim = 0;
+    std::string holder;
+    ClientPtr client;
+    SourceState source;
+    EngineSummary engine;
+    std::string source_sent;
+    std::map<std::uint32_t, Held> receivers;
+    std::string receivers_sent;
+    std::uint32_t next_vrx = 1;
+    bool closing = false;
+    std::vector<std::function<void()>> after_reply;
+    Interest interest;
+    Rings rings;
+    PassbandWishes wishes;
+    std::uint32_t every_nth = 0;  // 0 while not subscribed
+    std::shared_ptr<Newest<rpc::SpectrumFrame>> frames;
+    std::shared_ptr<std::atomic<double>> frame_samples;
+    Clock::time_point meters_due{};
+    Clock::time_point detections_due{};
+    Clock::time_point second_due{};
+
+    // Read on the loop for each frame: what its bins are counted from, and the
+    // first sample that is true for.
+    struct Tuning {
+        std::atomic<std::int64_t> center_hz{0};
+        std::atomic<std::uint64_t> from{0};
+        std::atomic<bool> moving{false};
+    };
+    std::shared_ptr<Tuning> tuning = std::make_shared<Tuning>();
+
+    // What to open on an engine that has nothing open.
+    std::mutex last_mutex;
+    std::optional<std::string> last_uri;
+
+    // The slow thread only.
+    ClientPtr slow_client;
+
+    Worker lane;
+    Worker slow;
+
+    Impl(RadioConfig c, Post p, RadioEvents& e)
+        : config(std::move(c)), post(std::move(p)), events(e)
+    {
+    }
+
+    // The threads first, while everything they use is here, and the
+    // connections after them: a connection's own thread may still be posting to
+    // the lane, which is stopped by then but has not gone.
+    ~Impl()
+    {
+        lane.stop();
+        slow.stop();
+        slow_client.reset();
+        client.reset();
+    }
+
+    // From the lane to the loop, unless a later claim has been made since.
+    void emit(std::function<void(RadioEvents&)> what)
+    {
+        post([this, t = ticket, at = claim, what = std::move(what)] {
+            if (t->alive && t->now == at) {
+                what(events);
+            }
+        });
+    }
+
+    void answer(const Reply& reply, Answer<Outcome> outcome)
+    {
+        post([t = ticket, reply, outcome = std::move(outcome)] {
+            if (t->alive) {
+                reply(outcome);
+            }
+        });
+    }
+
+    // ---- Connecting
+
+    void drop_client()
+    {
+        client.reset();
+        every_nth = 0;
+        frames.reset();
+        for (auto& [vrx, held] : receivers) {
+            held.engine = 0;
+            held.hearing = false;
+            held.showing.reset();
+            held.frames.reset();
+        }
+        slow.post([this] { slow_client.reset(); });
+    }
+
+    void do_claim(std::uint64_t number, rpc::LoginMode mode, std::string who, bool keep)
+    {
+        claim = number;
+        holder = std::move(who);
+        source_sent.clear();
+        receivers_sent.clear();
+        if (!keep) {
+            receivers.clear();
+        }
+        // The next holder opens these again under its own name. Left to the
+        // engine they would be there twice for as long as it takes to close
+        // this connection.
+        if (client) {
+            const rpc::CallDeadline deadline(kFastDeadline, true);
+            for (const auto& [vrx, held] : receivers) {
+                if (held.engine != 0 && held.r.opened_by == "client") {
+                    static_cast<void>(client->remove_vrx(held.engine));
+                }
+            }
+        }
+        std::erase_if(receivers,
+                      [](const auto& entry) { return entry.second.r.opened_by != "client"; });
+        // Not closed first: the engine would be free for anybody in between.
+        const ClientPtr before = std::move(client);
+        drop_client();
+
+        auto made = config.connect(mode, holder);
+        if (!made) {
+            if (const auto held_by = parse_in_use(made.error().message)) {
+                emit([held_by](RadioEvents& e) { e.on_in_use(held_by->holder, held_by->since); });
+            } else {
+                emit([why = made.error().message](RadioEvents& e) { e.on_down(why); });
+            }
+            return;
+        }
+        client = std::move(*made);
+        client->on_lease_lost([this, number](const std::string& by) {
+            lane.post([this, number, by] {
+                if (claim == number && client) {
+                    drop_client();
+                    emit([by](RadioEvents& e) { e.on_lost(by); });
+                }
+            });
+        });
+        static_cast<void>(client->subscribe_vrx_events(
+            [this, number](const rpc::VrxEvent& event) {
+                lane.post([this, number, event] {
+                    if (claim == number && client) {
+                        on_engine_event(event);
+                    }
+                });
+            },
+            {}));
+        const rpc::CallDeadline deadline(rpc::kPollDeadline);
+        read_source();
+        emit([](RadioEvents& e) { e.on_held(); });
+        send_source();
+        put_back();
+        send_receivers();
+        apply_sound();
+        apply_passbands();
+        flush_after();
+    }
+
+    // The receivers there were, on an engine that has none of them.
+    void put_back()
+    {
+        std::vector<std::uint32_t> gone;
+        for (auto& [vrx, held] : receivers) {
+            rpc::VrxParams params = held.r.params;
+            params.center = held.r.hz - source.center_hz;
+            const auto id = source.open ? add(params) : fail("no radio is open");
+            if (!id) {
+                gone.push_back(vrx);
+                const bool outside =
+                    source.open && std::abs(params.center) * 2 > std::int64_t{source.rate_hz};
+                removed_later(vrx, held.r.hz, outside ? "outsideSpan" : "engine",
+                              id.error().message);
+                continue;
+            }
+            held.engine = *id;
+            held.r.params = params;
+            refill(held);
+        }
+        for (const std::uint32_t vrx : gone) {
+            receivers.erase(vrx);
+        }
+    }
+
+    // The engine stopped answering for good.
+    void on_gone()
+    {
+        drop_client();
+        source = {};
+        source_sent.clear();
+        emit([](RadioEvents& e) { e.on_down("The engine stopped."); });
+    }
+
+    // ---- The source
+
+    void read_source()
+    {
+        const auto info = client->info();
+        if (!info) {
+            return;
+        }
+        const auto descriptor = client->source_descriptor();
+        const auto running = client->running();
+        const auto can = client->source_can_retune();
+        engine.running = true;
+        engine.started_by_gateway = config.owns_engine && config.owns_engine();
+        engine.info = *info;
+
+        SourceState now;
+        if (descriptor && descriptor->has_value()) {
+            const rpc::SourceDescriptor& d = **descriptor;
+            now.open = true;
+            now.uri = d.uri;
+            now.name = d.display_name;
+            now.backend = d.backend;
+            now.live = d.flow == rpc::FlowControl::Paced;
+            now.gains = d.gain_stages;
+            now.native_format = rpc::sample_format_name(d.native_format);
+            now.length_samples = d.length_samples;
+            now.center_hz = info->source_center;
+            now.rate_hz = info->source_rate;
+            now.epoch = info->source_epoch;
+            now.pace = info->source_paced_by;
+            now.running = running.value_or(false);
+            if (can) {
+                now.can_retune = can->can_retune;
+                now.low_hz = can->low_hz;
+                now.high_hz = can->high_hz;
+            }
+            // It moves in the third decimal all the time, which is no change.
+            const double factor = std::round(info->realtime_factor * 100.0) / 100.0;
+            now.realtime_factor = std::abs(factor - source.realtime_factor) < 0.05
+                                      ? source.realtime_factor
+                                      : factor;
+        }
+        if (now.epoch != source.epoch) {
+            tuning->from = 0;
+        }
+        tuning->center_hz = now.center_hz;
+        source = std::move(now);
+        if (source.open) {
+            const std::lock_guard lock(last_mutex);
+            last_uri = address_of(source);
+        }
+    }
+
+    void send_source()
+    {
+        std::string key = source_event(source);
+        if (key == source_sent) {
+            return;
+        }
+        source_sent = std::move(key);
+        emit([s = source, e2 = engine](RadioEvents& e) { e.on_source(s, e2); });
+    }
+
+    // ---- Receivers
+
+    // A receiver on the engine. Wide FM is asked for as the whole multiplex, so
+    // that the mix can decode stereo, and as plain sound where the channel is
+    // too narrow for that.
+    [[nodiscard]] Expected<std::uint64_t> add(rpc::VrxParams& params)
+    {
+        if (params.demod != rpc::Demod::Wfm) {
+            params.audio_rate = 0;
+            return client->add_vrx(params);
+        }
+        params.audio_rate = kMultiplexAudioRate;
+        auto id = client->add_vrx(params);
+        if (!id && id.error().category == ErrorCategory::Unclassified) {
+            params.audio_rate = 0;
+            id = client->add_vrx(params);
+        }
+        return id;
+    }
+
+    void fill(Held& held, const rpc::VrxStatus& s)
+    {
+        held.r.params = s.params;
+        held.r.hz = source.center_hz + s.params.center;
+        held.r.placement = s.placement;
+        held.r.demod_rate = s.demod_rate;
+        held.r.audio_rate = s.resolved_audio_rate;
+        held.r.transcribe = s.transcribe;
+        held.r.transcribing = s.transcribing;
+    }
+
+    // From the engine. A read that fails leaves what was asked for, because the
+    // change itself is done.
+    void refill(Held& held)
+    {
+        if (const auto status = client->vrx_status(held.engine)) {
+            fill(held, *status);
+        } else {
+            held.r.hz = source.center_hz + held.r.params.center;
+        }
+    }
+
+    [[nodiscard]] Held* find(std::uint32_t vrx)
+    {
+        const auto it = receivers.find(vrx);
+        return it == receivers.end() || it->second.engine == 0 ? nullptr : &it->second;
+    }
+    [[nodiscard]] Held* by_engine(std::uint64_t id)
+    {
+        const auto it = std::ranges::find_if(
+            receivers, [id](const auto& entry) { return entry.second.engine == id; });
+        return it == receivers.end() ? nullptr : &it->second;
+    }
+
+    [[nodiscard]] std::uint32_t free_number(std::optional<std::uint32_t> wanted) const
+    {
+        const auto taken = [this](std::uint32_t n) {
+            return std::ranges::any_of(receivers,
+                                       [n](const auto& entry) { return entry.second.r.n == n; });
+        };
+        if (wanted && *wanted != 0 && !taken(*wanted)) {
+            return *wanted;
+        }
+        std::uint32_t n = 1;
+        while (taken(n)) {
+            ++n;
+        }
+        return n;
+    }
+
+    [[nodiscard]] Held& learn(std::uint64_t id, std::string by, std::optional<std::uint32_t> n)
+    {
+        Held held;
+        held.engine = id;
+        held.r.vrx = next_vrx++;
+        held.r.n = free_number(n);
+        held.r.opened_by = std::move(by);
+        return receivers.emplace(held.r.vrx, std::move(held)).first->second;
+    }
+
+    void send_receivers()
+    {
+        std::vector<Receiver> list;
+        std::string key;
+        for (const auto& [vrx, held] : receivers) {
+            list.push_back(held.r);
+            key += receiver_fields(held.r).str();
+        }
+        if (key == receivers_sent && !receivers_sent.empty()) {
+            return;
+        }
+        receivers_sent = std::move(key);
+        emit([list = std::move(list)](RadioEvents& e) { e.on_receivers(list); });
+    }
+
+    // Said after the reply of the command that did it, so a client reads the
+    // whole receiver in the reply before it hears that it is gone.
+    void removed_later(std::uint32_t vrx, std::int64_t hz, std::string_view cause,
+                       std::string reason)
+    {
+        after_reply.push_back([this, vrx, hz, cause, reason = std::move(reason)] {
+            emit([vrx, hz, cause, reason](RadioEvents& e) { e.on_removed(vrx, hz, cause, reason); });
+        });
+    }
+    void flush_after()
+    {
+        for (const auto& task : std::exchange(after_reply, {})) {
+            task();
+        }
+    }
+
+    void on_engine_event(const rpc::VrxEvent& event)
+    {
+        const rpc::CallDeadline deadline(rpc::kPollDeadline);
+        Held* held = by_engine(event.vrx);
+        if (event.kind == rpc::VrxEventKind::Removed) {
+            // One this gateway took away itself is unknown here already.
+            if (held != nullptr) {
+                const std::uint32_t vrx = held->r.vrx;
+                const bool of_a_call =
+                    held->r.opened_by != "client" && held->r.opened_by != "other";
+                removed_later(vrx, held->r.hz,
+                              closing || !source.open ? "sourceClosed"
+                              : of_a_call             ? "callEnded"
+                                                      : "engine",
+                              event.reason);
+                receivers.erase(vrx);
+            }
+        } else {
+            if (held == nullptr) {
+                held = &learn(event.vrx, opened_by(event.owner, event.owner_name), {});
+            }
+            if (event.status) {
+                fill(*held, *event.status);
+            } else {
+                refill(*held);
+            }
+        }
+        send_receivers();
+        flush_after();
+    }
+
+    // Changes what the engine can change in place.
+    template <class Edit>
+    [[nodiscard]] Answer<Outcome> change(Held& held, Edit&& edit)
+    {
+        rpc::VrxParams params = held.r.params;
+        edit(params);
+        if (const auto set = client->set_vrx_params(held.engine, params); !set) {
+            return std::unexpected(engine_refusal(set.error()));
+        }
+        held.r.params = params;
+        refill(held);
+        return Outcome{.receiver = held.r};
+    }
+
+    // Changes what it cannot. The new one goes in first: if the engine refuses
+    // it, the old one is still there and still heard.
+    [[nodiscard]] Answer<Outcome> recreate(Held& held, rpc::VrxParams params)
+    {
+        if (same_filter(params, held.r.params)) {
+            return Outcome{.receiver = held.r};
+        }
+        const auto id = add(params);
+        if (!id) {
+            return refused(id);
+        }
+        const auto undo = [&](const Error& why) -> Answer<Outcome> {
+            static_cast<void>(client->remove_vrx(*id));
+            return std::unexpected(engine_refusal(why));
+        };
+        if (held.r.transcribe != rpc::TranscribeChoice::Auto) {
+            if (const auto set = client->set_vrx_transcribe(*id, held.r.transcribe); !set) {
+                return undo(set.error());
+            }
+        }
+        if (const auto removed = client->remove_vrx(held.engine); !removed) {
+            return undo(removed.error());
+        }
+        held.engine = *id;
+        held.hearing = false;
+        held.showing.reset();
+        held.r.params = params;
+        // Whoever opened it, it is this session's now.
+        held.r.opened_by = "client";
+        refill(held);
+        apply_sound();
+        apply_passbands();
+        return Outcome{.receiver = held.r};
+    }
+
+    // ---- Sound and pictures
+
+    void apply_sound()
+    {
+        if (!client) {
+            return;
+        }
+        for (auto& [vrx, held] : receivers) {
+            if (held.engine == 0) {
+                continue;
+            }
+            const auto ring = rings.find(vrx);
+            if (ring == rings.end()) {
+                if (held.hearing) {
+                    client->unsubscribe_audio(held.engine);
+                    held.hearing = false;
+                }
+                continue;
+            }
+            if (held.hearing) {
+                continue;
+            }
+            const auto granted = client->subscribe_audio(
+                held.engine, 0,
+                [to = ring->second](const rpc::AudioChunk& chunk) {
+                    to->write(chunk, std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         Clock::now().time_since_epoch())
+                                         .count());
+                },
+                [this, id = held.engine, number = claim](const std::string& why) {
+                    lane.post([this, id, number, why] {
+                        if (Held* ended = claim == number ? by_engine(id) : nullptr) {
+                            ended->hearing = false;
+                            sound_fault(*ended, why);
+                        }
+                    });
+                });
+            held.hearing = granted.has_value();
+            sound_fault(held, granted ? std::string() : granted.error().message);
+        }
+    }
+
+    void sound_fault(Held& held, const std::string& fault)
+    {
+        if (held.fault != fault) {
+            held.fault = fault;
+            emit([vrx = held.r.vrx, fault](RadioEvents& e) { e.on_sound_fault(vrx, fault); });
+        }
+    }
+
+    [[nodiscard]] std::uint32_t wanted_every_nth() const
+    {
+        const double samples = frame_samples ? frame_samples->load() : 0.0;
+        return webgate::every_nth_at_most(
+            static_cast<double>(source.rate_hz) / (samples > 0.0 ? samples : kAssumedBlock),
+            kMostFrames);
+    }
+
+    void apply_spectrum()
+    {
+        if (!client) {
+            return;
+        }
+        if (!interest.spectrum || !source.open) {
+            if (every_nth != 0) {
+                client->unsubscribe_spectrum();
+                every_nth = 0;
+            }
+            return;
+        }
+        const std::uint32_t wanted = wanted_every_nth();
+        if (wanted == every_nth) {
+            return;
+        }
+        if (!frames) {
+            frames = std::make_shared<Newest<rpc::SpectrumFrame>>();
+            frame_samples = std::make_shared<std::atomic<double>>(0.0);
+        }
+        struct Mark {
+            std::uint64_t sequence = 0;
+            std::uint64_t start = 0;
+        };
+        const auto subscribed = client->subscribe_spectrum(
+            wanted, [this, t = ticket, at = claim, box = frames, samples = frame_samples,
+                     tuned = tuning, mark = Mark{}](const rpc::SpectrumFrame& frame) mutable {
+                if (mark.sequence != 0 && frame.sequence > mark.sequence &&
+                    frame.start > mark.start) {
+                    *samples = static_cast<double>(frame.start - mark.start) /
+                               static_cast<double>(frame.sequence - mark.sequence);
+                }
+                mark = {frame.sequence, frame.start};
+                if (!box->put(frame)) {
+                    return;
+                }
+                post([this, t, at, box, tuned] {
+                    const auto newest = box->take();
+                    // A frame from before the centre moved, or while nobody
+                    // knows where it is, would be drawn in the wrong place.
+                    if (newest && t->alive && t->now == at && !tuned->moving &&
+                        newest->start >= tuned->from) {
+                        events.on_frame(newest, tuned->center_hz);
+                    }
+                });
+            });
+        every_nth = subscribed ? wanted : 0;
+    }
+
+    void apply_passbands()
+    {
+        if (!client) {
+            return;
+        }
+        for (auto& [vrx, held] : receivers) {
+            if (held.engine == 0) {
+                continue;
+            }
+            const auto wish = wishes.find(vrx);
+            if (wish == wishes.end()) {
+                if (held.showing) {
+                    client->unsubscribe_passband(held.engine);
+                    held.showing.reset();
+                    held.frames.reset();
+                }
+                continue;
+            }
+            // The engine makes both of these only for a receiver that asks.
+            if ((wish->second.raw && !held.r.params.display_split) ||
+                (wish->second.audio && !held.r.params.display_audio_spectrum)) {
+                static_cast<void>(change(held, [&](rpc::VrxParams& p) {
+                    p.display_split = p.display_split || wish->second.raw;
+                    p.display_audio_spectrum = p.display_audio_spectrum || wish->second.audio;
+                }));
+            }
+            if (held.showing) {
+                held.showing = wish->second;
+                continue;
+            }
+            auto box = std::make_shared<Newest<rpc::PassbandFrame>>();
+            const auto subscribed = client->subscribe_passband(
+                held.engine, wanted_every_nth(),
+                [this, t = ticket, at = claim, box, tuned = tuning,
+                 vrx](const rpc::PassbandFrame& frame) {
+                    if (!box->put(frame)) {
+                        return;
+                    }
+                    post([this, t, at, box, tuned, vrx] {
+                        const auto newest = box->take();
+                        if (newest && t->alive && t->now == at && !tuned->moving &&
+                            newest->start >= tuned->from) {
+                            events.on_passband(vrx, newest, tuned->center_hz);
+                        }
+                    });
+                });
+            if (subscribed) {
+                held.showing = wish->second;
+                held.frames = std::move(box);
+            }
+        }
+    }
+
+    // ---- Commands
+
+    [[nodiscard]] Answer<Outcome> run(const Command& c)
+    {
+        const std::string& op = c.op;
+        if (!client) {
+            return refuse(code::kNoEngine, "The engine is not running.");
+        }
+        if (op == "engineInfo") {
+            if (const auto info = client->info()) {
+                engine.info = *info;
+            } else {
+                return refused(info);
+            }
+            return Outcome{.json = engine_info_json(engine)};
+        }
+        if (!source.open) {
+            return refuse(code::kNoSource, "No radio is open.");
+        }
+        if (op == "setCenter") {
+            return set_center(*c.get_i64("hz"));
+        }
+        if (op == "setGain") {
+            const std::string stage = *c.get_string("stage");
+            const auto granted = client->set_source_gain(stage, *c.get_double("db"));
+            if (!granted) {
+                return refused(granted);
+            }
+            read_source();
+            return Outcome{.json = JsonObject()
+                                       .add_string("stage", stage)
+                                       .add_double("grantedDb", *granted)
+                                       .str()};
+        }
+        if (op == "setGainAuto") {
+            const std::string stage = *c.get_string("stage");
+            const bool on = *c.get_bool("on");
+            if (const auto set = client->set_source_gain_auto(stage, on); !set) {
+                return std::unexpected(engine_refusal(set.error()));
+            }
+            read_source();
+            return Outcome{
+                .json = JsonObject().add_string("stage", stage).add_bool("on", on).str()};
+        }
+        if (op == "addVrx") {
+            return add_receiver(c);
+        }
+
+        const auto vrx = static_cast<std::uint32_t>(*c.get_i64("vrx"));
+        Held* held = find(vrx);
+        if (held == nullptr) {
+            return refuse(code::kGone, "That receiver is gone.");
+        }
+        if (op == "removeVrx") {
+            if (const auto removed = client->remove_vrx(held->engine); !removed) {
+                return std::unexpected(engine_refusal(removed.error()));
+            }
+            Outcome out{.receiver = held->r};
+            removed_later(vrx, held->r.hz, "client", {});
+            receivers.erase(vrx);
+            return out;
+        }
+        if (op == "tune") {
+            const std::int64_t hz = *c.get_i64("hz");
+            return change(*held,
+                          [&](rpc::VrxParams& p) { p.center = hz - source.center_hz; });
+        }
+        if (op == "setSquelch") {
+            const double dbfs = *c.get_double("dbfs");
+            return change(*held, [&](rpc::VrxParams& p) { p.squelch_dbfs = dbfs; });
+        }
+        if (op == "setAgc") {
+            return change(*held, [&](rpc::VrxParams& p) {
+                p.agc_enabled = *c.get_bool("on");
+                p.agc_attack_ms =
+                    given(c, "attackMs") ? *c.get_double("attackMs") : p.agc_attack_ms;
+                p.agc_decay_ms = given(c, "decayMs") ? *c.get_double("decayMs") : p.agc_decay_ms;
+            });
+        }
+        rpc::VrxParams params = held->r.params;
+        if (op == "setMode") {
+            const rpc::Demod mode = *mode_from(*c.get_string("mode"));
+            if (mode != params.demod) {
+                params.demod = mode;
+                params.bandwidth = 0;
+                params.passband_low = params.passband_high = 0;
+            }
+            return recreate(*held, params);
+        }
+        if (op == "setBandwidth") {
+            params.bandwidth = *c.get_i64("hz");
+            params.passband_low = params.passband_high = 0;
+            return recreate(*held, params);
+        }
+        if (op == "setEdges") {
+            params.passband_low = *c.get_i64("lowHz");
+            params.passband_high = *c.get_i64("highHz");
+            return recreate(*held, params);
+        }
+        return refuse(code::kUnknownOp, "This gateway does not know that command.");
+    }
+
+    [[nodiscard]] Answer<Outcome> add_receiver(const Command& c)
+    {
+        if (given(c, "replay") && *c.get_bool("replay")) {
+            return refuse(code::kRefused, "No replay is running.");
+        }
+        if (receivers.size() >= ui::kMaxReceivers) {
+            return refuse(code::kRefused,
+                          std::format("There are {} receivers, which is the most there can be.",
+                                      receivers.size()));
+        }
+        const std::int64_t hz = *c.get_i64("hz");
+        rpc::VrxParams params;
+        params.center = hz - source.center_hz;
+        params.bandwidth = 0;
+        if (given(c, "mode")) {
+            params.demod = *mode_from(*c.get_string("mode"));
+        }
+        if (given(c, "bandwidthHz")) {
+            params.bandwidth = *c.get_i64("bandwidthHz");
+        }
+        if (given(c, "lowHz") && given(c, "highHz")) {
+            params.passband_low = *c.get_i64("lowHz");
+            params.passband_high = *c.get_i64("highHz");
+        }
+        if (given(c, "squelchDbfs")) {
+            params.squelch_dbfs = *c.get_double("squelchDbfs");
+        }
+        if (const auto noise = object_arg(c, "noise")) {
+            if (auto wrong = apply_noise(*noise, params)) {
+                return std::unexpected(std::move(*wrong));
+            }
+        }
+        const auto id = add(params);
+        if (!id) {
+            return refused(id);
+        }
+        std::optional<std::uint32_t> n;
+        if (given(c, "n")) {
+            n = static_cast<std::uint32_t>(*c.get_i64("n"));
+        }
+        Held& held = learn(*id, "client", n);
+        held.r.params = params;
+        refill(held);
+        return Outcome{.receiver = held.r};
+    }
+
+    [[nodiscard]] Answer<Outcome> set_center(std::int64_t hz)
+    {
+        if (!source.can_retune) {
+            return refuse(code::kRefused, "This source cannot be tuned.");
+        }
+        if (source.high_hz > source.low_hz && (hz < source.low_hz || hz > source.high_hz)) {
+            return refuse(code::kRefused,
+                          std::format("The tuner goes from {} to {}.", megahertz(source.low_hz),
+                                      megahertz(source.high_hz)));
+        }
+        tuning->moving = true;
+        const auto moved = client->retune_source(hz);
+        // Asked after the move, so everything from this sample on was received
+        // at the new centre.
+        if (const auto stats = client->source_stats()) {
+            tuning->from = stats->write_index;
+        }
+        read_source();
+        tuning->moving = false;
+        if (!moved) {
+            return refused(moved);
+        }
+
+        Outcome out;
+        out.granted_hz = moved->granted_hz;
+        for (const rpc::RetuneRemoval& r : moved->removed) {
+            if (Held* held = by_engine(r.id)) {
+                out.removed.push_back(held->r);
+                removed_later(held->r.vrx, held->r.hz,
+                              r.cause == rpc::RetuneCause::OutsideSpan ? "outsideSpan" : "engine",
+                              r.reason);
+                receivers.erase(held->r.vrx);
+            }
+        }
+        // The rest kept their frequency, so their offsets are new.
+        for (auto& [vrx, held] : receivers) {
+            if (held.engine != 0) {
+                refill(held);
+            }
+        }
+        return out;
+    }
+
+    void do_command(const Command& c, const std::vector<Reply>& replies)
+    {
+        const rpc::CallDeadline deadline(kFastDeadline);
+        auto outcome = run(c);
+        if (client) {
+            send_source();
+            send_receivers();
+        }
+        for (const Reply& reply : replies) {
+            answer(reply, outcome);
+        }
+        flush_after();
+        if (client && client->disconnected()) {
+            on_gone();
+        }
+    }
+
+    // ---- Polling
+
+    void do_tick()
+    {
+        if (!client) {
+            return;
+        }
+        if (client->disconnected()) {
+            on_gone();
+            return;
+        }
+        // One stalled call costs one deadline, not one for each thing asked.
+        const rpc::CallDeadline deadline(rpc::kPollDeadline, true);
+        const auto now = Clock::now();
+        const auto due = [now](Clock::time_point& next, std::chrono::milliseconds every) {
+            if (now < next) {
+                return false;
+            }
+            next = now + every - 20ms;  // the ticks are not exact
+            return true;
+        };
+
+        apply_spectrum();
+        const bool second = due(second_due, 1000ms);
+        if (interest.meter || second) {
+            const bool all = due(meters_due, 250ms) || second;
+            std::vector<MeterItem> items;
+            for (auto& [vrx, held] : receivers) {
+                if (held.engine == 0 || (!all && vrx != interest.lead)) {
+                    continue;
+                }
+                if (const auto s = client->vrx_status(held.engine)) {
+                    fill(held, *s);
+                    items.push_back({vrx, s->level_dbfs, s->squelch_open, s->audio_dropped});
+                }
+            }
+            if (interest.meter && !items.empty()) {
+                emit([items = std::move(items)](RadioEvents& e) { e.on_meter(items); });
+            }
+            send_receivers();
+        }
+        if (second) {
+            read_source();
+            send_source();
+            apply_sound();
+            apply_passbands();
+            if (source.open) {
+                if (const auto stats = client->source_stats()) {
+                    emit([s = *stats](RadioEvents& e) { e.on_stats(s); });
+                }
+            }
+        }
+        if (interest.detections && source.open && due(detections_due, 500ms)) {
+            const auto list = client->detections(0.0, 0.0);
+            const auto stats = client->source_stats();
+            if (list || !rpc::timed_out(list.error())) {
+                emit([list, at = stats ? stats->write_index : 0](RadioEvents& e) {
+                    e.on_detections(list, at);
+                });
+            }
+        }
+        flush_after();
+    }
+
+    // ---- The slow thread
+
+    // Its own connection, under the same name, so it is in the same lease and
+    // a call that takes a minute holds nobody up.
+    [[nodiscard]] Expected<rpc::Client*> slow_connection(const std::string& who)
+    {
+        if (!slow_client || slow_client->disconnected()) {
+            slow_client.reset();
+            auto made = config.connect(rpc::LoginMode::Claim, who);
+            if (!made) {
+                return std::unexpected(made.error());
+            }
+            slow_client = std::move(*made);
+        }
+        return slow_client.get();
+    }
+
+    // Closes what is open and opens uri, or nothing when it is empty.
+    void do_open(std::uint64_t number, const std::string& who, const std::string& uri,
+                 const Reply& reply)
+    {
+        Status done;
+        const auto connection = slow_connection(who);
+        if (!connection) {
+            done = std::unexpected(connection.error());
+        } else {
+            done = (*connection)->close_source();
+            if (done && !uri.empty()) {
+                done = (*connection)->open_source(uri);
+            }
+        }
+        lane.post([this, number, uri, done, reply] {
+            closing = false;
+            if (claim != number || !client) {
+                answer(reply, refuse(code::kNoEngine, "The engine is not running."));
+                return;
+            }
+            const rpc::CallDeadline deadline(kFastDeadline);
+            // The engine takes them all with the source, and says so in its own
+            // time.
+            for (const auto& [vrx, held] : receivers) {
+                removed_later(vrx, held.r.hz, "sourceClosed", "The radio was closed.");
+            }
+            receivers.clear();
+            read_source();
+            if (uri.empty() && done) {
+                const std::lock_guard lock(last_mutex);
+                last_uri = std::string();
+            }
+            // One the engine opened by itself while the source was new.
+            if (const auto ids = client->vrx_ids()) {
+                for (const std::uint64_t id : *ids) {
+                    if (const auto status = client->vrx_status(id)) {
+                        fill(learn(id, opened_by(status->owner_kind, status->owner_name), {}),
+                             *status);
+                    }
+                }
+            }
+            send_source();
+            send_receivers();
+            if (done) {
+                answer(reply,
+                       Outcome{.json = uri.empty() ? "{}" : source_fields(source).str()});
+            } else {
+                answer(reply, std::unexpected(engine_refusal(done.error())));
+            }
+            flush_after();
+        });
+    }
+};
+
+// ---- The loop's side ---------------------------------------------------------------------
+
+Radio::Radio(RadioConfig config, Post post, RadioEvents& events)
+    : impl_(std::make_unique<Impl>(std::move(config), std::move(post), events))
+{
+}
+
+Radio::~Radio()
+{
+    impl_->ticket->alive = false;
+}
+
+void Radio::claim(rpc::LoginMode mode, std::string holder, bool keep)
+{
+    const std::uint64_t number = ++impl_->ticket->now;
+    impl_->lane.post([i = impl_.get(), number, mode, who = std::move(holder), keep]() mutable {
+        i->do_claim(number, mode, std::move(who), keep);
+    });
+}
+
+void Radio::release()
+{
+    const std::uint64_t number = ++impl_->ticket->now;
+    impl_->lane.post([i = impl_.get(), number] {
+        i->claim = number;
+        i->receivers.clear();
+        i->rings.clear();
+        i->wishes.clear();
+        i->interest = {};
+        i->drop_client();
+    });
+}
+
+void Radio::look()
+{
+    if (std::exchange(impl_->looking, true)) {
+        return;
+    }
+    impl_->slow.post([i = impl_.get()] {
+        rpc::LeaseStatus status;
+        {
+            const rpc::CallDeadline deadline(rpc::kPollDeadline);
+            if (const auto observer = i->config.observe()) {
+                status = (*observer)->lease_status().value_or(status);
+            }
+        }
+        i->post([i, t = i->ticket, status] {
+            if (t->alive) {
+                i->looking = false;
+                i->events.on_seen(status);
+            }
+        });
+    });
+}
+
+void Radio::command(webgate::Command command, Reply reply)
+{
+    Impl& i = *impl_;
+    if (command.op == "openSource" || command.op == "closeSource") {
+        std::string uri;
+        if (command.op == "openSource") {
+            uri = *command.get_string("uri");
+            if (auto wrong = check_source_uri(uri)) {
+                reply(std::unexpected(std::move(*wrong)));
+                return;
+            }
+        }
+        i.lane.post([&i, uri, reply] {
+            i.closing = true;
+            i.slow.post([&i, number = i.claim, who = i.holder, uri, reply] {
+                i.do_open(number, who, uri, reply);
+            });
+        });
+        return;
+    }
+
+    std::string key;
+    if (command.op == "tune") {
+        key = "tune " + std::to_string(*command.get_i64("vrx"));
+    } else if (command.op == "setCenter") {
+        key = "center";
+    }
+    auto entry = std::make_shared<Impl::Waiting>();
+    {
+        const std::lock_guard lock(i.waiting_mutex);
+        if (!key.empty()) {
+            if (const auto it = i.waiting.find(key); it != i.waiting.end()) {
+                it->second->command = std::move(command);
+                it->second->replies.push_back(std::move(reply));
+                return;
+            }
+        }
+        // A tune does not move past any other command, nor one centre past the
+        // tunes sent before it.
+        std::erase_if(i.waiting, [&](const auto& w) {
+            return key.empty() || (key == "center") != (w.first == "center");
+        });
+        entry->command = std::move(command);
+        entry->replies.push_back(std::move(reply));
+        if (!key.empty()) {
+            i.waiting[key] = entry;
+        }
+    }
+    i.lane.post([&i, key, entry] {
+        {
+            const std::lock_guard lock(i.waiting_mutex);
+            if (const auto it = i.waiting.find(key);
+                it != i.waiting.end() && it->second == entry) {
+                i.waiting.erase(it);
+            }
+        }
+        i.do_command(entry->command, entry->replies);
+    });
+}
+
+void Radio::list_sources(
+    std::function<void(Answer<std::vector<rpc::SourceDescriptor>>)> reply)
+{
+    Impl& i = *impl_;
+    i.lane.post([&i, reply = std::move(reply)] {
+        i.slow.post([&i, who = i.holder, reply] {
+            Answer<std::vector<rpc::SourceDescriptor>> out;
+            if (const auto connection = i.slow_connection(who); !connection) {
+                out = std::unexpected(engine_refusal(connection.error()));
+            } else if (auto list = (*connection)->list_sources()) {
+                out = std::move(*list);
+            } else {
+                out = std::unexpected(engine_refusal(list.error()));
+            }
+            i.post([t = i.ticket, reply, out = std::move(out)] {
+                if (t->alive) {
+                    reply(out);
+                }
+            });
+        });
+    });
+}
+
+void Radio::restart_engine(Reply reply)
+{
+    Impl& i = *impl_;
+    if (!i.config.owns_engine || !i.config.owns_engine()) {
+        reply(refuse(code::kRefused, "The engine was started by something else."));
+        return;
+    }
+    i.slow.post([&i, reply = std::move(reply)] {
+        i.slow_client.reset();
+        i.config.restart_engine();
+        i.answer(reply, Outcome{});
+    });
+}
+
+void Radio::stream_stats(Reply reply)
+{
+    Impl& i = *impl_;
+    i.lane.post([&i, reply = std::move(reply)] {
+        const rpc::CallDeadline deadline(kFastDeadline, true);
+        std::vector<std::string> audio;
+        for (const auto& [vrx, held] : i.receivers) {
+            if (!i.client || !held.hearing) {
+                continue;
+            }
+            if (const auto s = i.client->audio_stats(held.engine)) {
+                audio.push_back(JsonObject()
+                                    .add_u64("vrx", vrx)
+                                    .add_u64("framesDropped", s->frames_dropped)
+                                    .add_u64("dropEvents", s->drop_events)
+                                    .add_u64("backlogFrames", s->backlog_frames)
+                                    .str());
+            }
+        }
+        i.answer(reply, Outcome{.json = json_list(audio)});
+    });
+}
+
+void Radio::set_interest(const Interest& interest)
+{
+    impl_->lane.post([i = impl_.get(), interest] {
+        i->interest = interest;
+        const rpc::CallDeadline deadline(rpc::kPollDeadline);
+        i->apply_spectrum();
+    });
+}
+
+void Radio::set_sound(Rings rings)
+{
+    impl_->lane.post([i = impl_.get(), rings = std::move(rings)] {
+        // A receiver given another ring has to write into that one.
+        for (auto& [vrx, held] : i->receivers) {
+            const auto before = i->rings.find(vrx);
+            const auto after = rings.find(vrx);
+            if (i->client && held.hearing && before != i->rings.end() && after != rings.end() &&
+                before->second != after->second) {
+                i->client->unsubscribe_audio(held.engine);
+                held.hearing = false;
+            }
+        }
+        i->rings = rings;
+        const rpc::CallDeadline deadline(rpc::kPollDeadline);
+        i->apply_sound();
+    });
+}
+
+void Radio::set_passbands(PassbandWishes wishes)
+{
+    impl_->lane.post([i = impl_.get(), wishes = std::move(wishes)] {
+        i->wishes = wishes;
+        const rpc::CallDeadline deadline(rpc::kPollDeadline);
+        i->apply_passbands();
+        if (i->client) {
+            i->send_receivers();
+        }
+    });
+}
+
+void Radio::tick()
+{
+    if (impl_->ticking->exchange(true)) {
+        return;
+    }
+    impl_->lane.post([i = impl_.get()] {
+        i->do_tick();
+        *i->ticking = false;
+    });
+}
+
+std::string Radio::address_of(const SourceState& source)
+{
+    if (source.backend == "synthetic") {
+        return source.uri;
+    }
+    ui::RadioMemory memory;
+    memory.centre_hz = source.center_hz;
+    memory.rate = source.rate_hz;
+    if (!source.gains.empty()) {
+        memory.gain_auto = source.gains.front().in_force_auto;
+        memory.gain_db = source.gains.front().in_force_db;
+    }
+    return ui::restore_radio_uri(source.uri, memory, std::nullopt);
+}
+
+void Radio::reopen(rpc::Client& client)
+{
+    std::string uri;
+    {
+        const std::lock_guard lock(impl_->last_mutex);
+        if (impl_->last_uri) {
+            uri = *impl_->last_uri;
+        } else if (impl_->config.first_source) {
+            uri = impl_->config.first_source();
+        }
+    }
+    if (!uri.empty()) {
+        // Nothing to do about a radio that was unplugged: the client sees that
+        // none is open and can choose another.
+        static_cast<void>(client.open_source(uri));
+    }
+}
+
+}  // namespace revenant::gateway
