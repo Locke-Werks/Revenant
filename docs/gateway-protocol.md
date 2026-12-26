@@ -504,7 +504,7 @@ never mixed in one picture.
 
 | offset | type | meaning |
 | --- | --- | --- |
-| 0 | u32 | sequence, from 0 at each `audio` on |
+| 0 | u32 | sequence, from 0 at each `audio` on and at each change of `stereo` |
 | 4 | i64 | time of the first sample, Unix nanoseconds |
 | 12 | u8 | channels, 1 or 2 |
 | 13 | bytes | one Opus packet, 48 kHz, 20 ms |
@@ -697,6 +697,55 @@ same recording gets the client's pace and loop again.
 **Mix.** `gainDb` is -60 to 12. `solo` on any receiver silences those without
 it, and `muted` wins over `solo`. `voiceGainDb` is 0 to 30 and applies to
 digital voice only. A soft limiter holds the sum under -1 dBFS.
+
+**Stereo.** `audio` with `stereo` true turns the one stream into two channels,
+left first. A broadcast station on `wfm` keeps its left and right for as long as
+its pilot is received, and goes over to mono and back within a fade when that
+changes. Every other receiver is in the middle, at the level it has in mono.
+
+- Without `stereo` the last value of this client stands, and mono is what a
+  client that never sent it gets. The value is kept for each paired client and
+  not by the receivers, so one that takes over does not inherit it.
+- The reply has the form in force. What is heard follows a moment later: the
+  stream there was fades out over its last packet, and the next packet is
+  sequence 0 of a new stream in the other form. Nothing is left out between
+  them. A client starts a new decoder at a sequence of 0 and takes the number of
+  channels from the packet, not from the reply.
+- The names are as old as version 1. A gateway that serves this answers
+  `stereo` true and sends packets with 2 at offset 12. There is nothing else to
+  ask it.
+
+**Placing.** `spatial` on a receiver, set with `setMix`, puts it left or right
+by its frequency: the low edge of the source's span on the left, its middle
+ahead, the high edge on the right, and one outside the span at the nearer edge.
+It is meant for headphones, and is the desktop's own; docs/ui-spectrum.md has the
+model. It is heard in a stereo stream only. In a mono one it is kept and changes
+nothing.
+
+- While any receiver is placed, one that is not is ahead, and a stereo station is
+  folded to mono, since one receiver is one place.
+- While any is placed, the receiver named by `vrx` in `audio` plays at its full
+  level and the others 6 dB under it. When that one is muted, or silenced by
+  another's `solo`, or none is named, nothing is turned down.
+- Switching it, a retune and another `vrx` glide, within the same stream.
+
+**Trying stereo without a radio.** The engine has a source with a stereo station
+that can be tuned like one. With files and ports of its own it disturbs no other
+gateway:
+
+    revenant-engine "synthetic:wideband?rate=1200000&center=98000000&stations=wfm@98200000,am@97700000&retune_loss_ms=330"
+        --pace 1 --port 17790 --token-file D\token
+    revenant-gateway --port 17791 --listen-loopback --no-desktop --engine 127.0.0.1:17790
+        --token-file D\token --state-dir D\state --memories D\memories.json
+        --admin-pipe \\.\pipe\Revenant-gateway-test
+
+`--listen-loopback` serves the same computer only. A `wfm` receiver on 98200000
+has 1000 Hz on the left and 1700 Hz on the right. Decoded, each is more than
+20 dB weaker on the other side; in mono both are there. The `am` one on 97700000
+has 1000 Hz, the same on both sides, and is stronger on the left once `spatial` is
+on. `setCenter` moves the span under the two stations, losing 330 ms as an
+RTL-SDR does. `revenant-gateway --stop` ends every gateway on the computer, so
+these are better ended by themselves.
 
 **Automatic tuning.** `setAft` keeps a receiver on a drifting signal: the carrier
 on `am` and `cw`, the middle of the signal on `nfm` and `wfm`. Other modes have
