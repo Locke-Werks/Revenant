@@ -72,6 +72,9 @@
     {"name":"trunk refused by the engine","message":{"event":"trunk","on":false,"vrx":0,"maxFollowers":4,"tsbks":0,"grants":0,"fault":"receiver 7 is not a p25p1 receiver","calls":[],"rules":{"allow":"100, 200","deny":"300, dispatch","priority":"100=5","solo":null}}},
     {"name":"dv","message":{"event":"dv","autoDv":true,"autoVoice":false,"follow":null,"maxFollowers":2}},
     {"name":"dv following","message":{"event":"dv","autoDv":false,"autoVoice":true,"follow":{"vrx":3,"maxFollowers":4},"maxFollowers":4}},
+    {"name":"timeShift live","message":{"event":"timeShift","available":true,"oldestNs":"1767268680000000000","newestNs":"1767268800000000000","capacitySeconds":120,"capacityBytes":"576000000","replaying":false,"limits":{"seconds":120,"budgetBytes":"2147483648"}}},
+    {"name":"timeShift during a replay","message":{"event":"timeShift","available":true,"oldestNs":"1767268680000000000","newestNs":"1767268800000000000","capacitySeconds":120,"capacityBytes":"576000000","replaying":true,"replayNs":"1767268755000000000","speed":2,"limits":{"seconds":120,"budgetBytes":"2147483648"}}},
+    {"name":"timeShift with nothing held","message":{"event":"timeShift","available":false,"oldestNs":"0","newestNs":"0","capacitySeconds":300,"capacityBytes":"1440000000","replaying":false,"limits":{"seconds":300,"budgetBytes":"4294967296"}}},
     {"name":"memories","message":{"event":"memories","revision":"c3a5c85c97cb3127"}}
   ],
   "skipped": [

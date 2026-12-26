@@ -156,6 +156,90 @@ TEST_CASE("history is what was seen, at the view of now", "[pictures]")
     CHECK(views.history(kMainView, 10, queue) == 0);
 }
 
+TEST_CASE("a replay and the live band are never in one picture", "[pictures][replay]")
+{
+    Views views;
+    OutQueue queue;
+    auto now = Views::Clock::now();
+    constexpr std::int64_t kSecond = 1'000'000'000;
+    std::int64_t live_ns = 1'000 * kSecond;
+    views.set(kMainView, {.at = {.center_hz = 100e6, .span_hz = 1e6, .width_px = 100}});
+    std::vector<SpectrumRow> rows;
+    const auto take = [&](bool replay, std::int64_t at) {
+        auto f = frame(500);
+        f.timeshift_replay = replay;
+        views.take(f, kCenter, at, now, 60.0, queue);
+        while (auto row = next_row(queue)) {
+            rows.push_back(std::move(*row));
+        }
+    };
+    const auto live = [&] { take(false, live_ns += kSecond / 50); };
+    const auto history = [&] {
+        rows.clear();
+        views.history(kMainView, 1000, queue);
+        while (auto row = next_row(queue)) {
+            rows.push_back(std::move(*row));
+        }
+    };
+
+    for (int i = 0; i < 10; ++i, now += 20ms) {
+        live();
+    }
+    CHECK(rows.size() == 10);
+
+    // Both come now, and the live ones no less often. A few of the replay's are
+    // late, which does not bring the live ones back.
+    rows.clear();
+    std::int64_t then_ns = 900 * kSecond;
+    for (int i = 0; i < 50; ++i, now += 20ms) {
+        if (i < 20 || i > 24) {
+            take(true, then_ns += kSecond / 50);
+        }
+        live();
+    }
+    CHECK(rows.size() == 45);
+    for (const SpectrumRow& row : rows) {
+        CHECK((row.flags & kRowReplay) != 0);
+        CHECK(row.time_ns < 990 * kSecond);
+    }
+    history();
+    CHECK(rows.size() == 45);
+    for (const SpectrumRow& row : rows) {
+        CHECK(row.flags == (kRowReplay | kRowHistory));
+    }
+
+    // Moved back: what lies after the new place is not its past.
+    take(true, 890 * kSecond);
+    history();
+    CHECK(rows.size() == 1);
+
+    // It ends. The live rows come back, with all that was live meanwhile.
+    rows.clear();
+    for (int i = 0; i < 10; ++i, now += 20ms) {
+        live();
+    }
+    CHECK(rows.size() == 3);
+    CHECK((rows.front().flags & kRowReplay) == 0);
+    history();
+    CHECK(rows.size() == 70);
+    for (const SpectrumRow& row : rows) {
+        CHECK(row.flags == kRowHistory);
+    }
+
+    // Another replay does not begin with the last one's rows.
+    now += 20ms;
+    take(true, 950 * kSecond);
+    history();
+    CHECK(rows.size() == 1);
+
+    // Slow frames bring the live band back by the clock.
+    rows.clear();
+    now += 600ms;
+    live();
+    CHECK(rows.size() == 1);
+    CHECK((rows.front().flags & kRowReplay) == 0);
+}
+
 TEST_CASE("a passband has one scale for both of its rows", "[pictures]")
 {
     rpc::PassbandFrame f;

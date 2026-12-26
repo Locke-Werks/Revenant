@@ -378,9 +378,9 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `captureSearch` | yes | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`, 16 at most), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded: [{key, value}], replayUri}], matched, skipped}` |
 | `captureOccupancy` | yes | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
 | `captureSettings` | yes | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | `{on, folder, retainBytes?, maxAgeSeconds?, problems: {folder?, retainBytes?, maxAgeSeconds?}, needsRestart}` |
-| `setTimeShift` | planned | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
-| `startReplay` | planned | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
-| `stopReplay` | planned | none | as `timeShift` |
+| `setTimeShift` | yes | `seconds`? (0 to 600, 0 for off), `budgetBytes`? (decimal string, 512 MiB to 16 GiB); none to read | the `timeShift` event's fields; empties the buffer and ends a replay unless nothing changed |
+| `startReplay` | yes | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
+| `stopReplay` | yes | none | as `timeShift` |
 | `listMemories` | yes | none | `{revision, items, scanLists, presets, path, writable, fault?, unreadable?}` |
 | `saveMemory` | yes | `item`, `revision`; an `id` in it replaces that one | S. `{revision, item}` |
 | `deleteMemory` | yes | `ids` (1 to 1000), `revision` | S. `{revision, items}`, the ones removed, each with `scanLists`? |
@@ -439,7 +439,7 @@ none.
 | `talkgroups` | yes | the same shape, one per talkgroup or station | the same |
 | `trunk` | yes | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{id, talkgroup, alias?, source?, frequencyHz, encrypted, emergency, vrx, startMs, endMs?, skip?, endReason?}]`, 100 at most, `rules`?: `{allow, deny, priority, solo}` | when it changes; while following, each second at most, apart from the start and the end |
 | `dv` | yes | `autoDv`, `autoVoice`, `follow`: `{vrx, maxFollowers}` or null, `maxFollowers` | when it changes |
-| `timeShift` | planned | `available`, `oldestNs`, `newestNs`, `capacitySeconds`, `capacityBytes`, `replaying`, `replayNs`?, `speed`?, `limits` | when it changes, and 4 a second during a replay |
+| `timeShift` | yes | `available`, `oldestNs`, `newestNs`, `capacitySeconds`, `capacityBytes`, `replaying`, `replayNs`?, `speed`?, `limits: {seconds, budgetBytes}` | after opening and when it changes: each second at most while live, about 4 a second during a replay |
 | `memories` | yes | `revision` | when the file changes, whoever changed it |
 
 `themes` is `[{id, name, colours}]`, the desktop's waterfall themes. `colours`
@@ -796,10 +796,24 @@ number.
 silent between calls and for an encrypted call. A mode with no vocoder gives
 `audioError` in `vrxStatus`.
 
-**Replay.** Time shift needs a filled buffer and there is no pause. Changing the
-centre empties the buffer. During a replay the client's own receivers move to
-the replay and return to live afterwards, under the same ids; receivers of
-others stay live.
+**Replay.** Time shift needs a filled buffer and there is no pause. The limits are
+kept for each client; until it sets some, the engine's own stay. While nothing is
+`available`, `oldestNs` and `newestNs` are `"0"`. Changing the centre empties the
+buffer. `atNs` outside what is held means the nearest end. `startReplay` during a
+replay moves it, and without `speed` keeps its pace; otherwise `speed` is 1. The
+client's own receivers move to the replay and return to live afterwards, under
+the same ids; receivers of others stay live. If one cannot move, all stay live
+and the command is refused. One that cannot return is removed with cause
+`engine`. A receiver added during a replay goes there too, unless `replay` is
+given: the reply has it live, and a `vrx` event follows. Another centre, source
+or buffer size ends the replay, and so does giving up the radio. After an engine
+restart there is no replay. A `startReplay` overtaken by one of these or by
+`stopReplay` is `refused`.
+
+During a replay the views carry replay rows only, and `history` gives the
+replay's rows. After it, ask for `history` once a row without flag 2 has come: it
+holds the live rows of the meantime too. `detections` are always of the live
+band. The time in a passband row is when it was sent, in a replay too.
 
 **Recordings.** `listRecordings` lists the folder of the last recording the
 desktop opened, without its subfolders, and the recordings the desktop opened

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "tools/gateway/commands.h"
 
@@ -13,6 +14,13 @@ namespace {
 constexpr float kNothing = -std::numeric_limits<float>::infinity();
 // Rows kept a second. The client asks for at most this many of them.
 constexpr double kHistoryRate = 60.0;
+// A replay is over after this many live frames without one of its own, or this
+// long. Both streams come at the same rate, and a short stall is not the end.
+constexpr int kLiveAgain = 8;
+constexpr auto kReplayGone = std::chrono::milliseconds(500);
+// A replay that goes back further than this was moved. Less is the engine's own
+// inexactness, which is about a block.
+constexpr std::int64_t kMovedBackNs = 1'000'000'000;
 
 struct Range {
     float low = std::numeric_limits<float>::infinity();
@@ -177,6 +185,31 @@ bool Views::any() const
     return views_[kMainView].wanted || views_[kLensView].wanted;
 }
 
+void Views::drop_oldest(Stream& stream)
+{
+    past_bytes_ -= stream.past.front().bins.size();
+    stream.past.pop_front();
+}
+
+bool Views::follow(bool replay, Clock::time_point now)
+{
+    if (replay) {
+        if (!std::exchange(replaying_, true)) {
+            // What an earlier replay showed is not this one's past.
+            while (!streams_[1].past.empty()) {
+                drop_oldest(streams_[1]);
+            }
+        }
+        live_since_ = 0;
+        replay_at_ = now;
+        return true;
+    }
+    if (replaying_ && (++live_since_ >= kLiveAgain || now - replay_at_ >= kReplayGone)) {
+        replaying_ = false;
+    }
+    return !replaying_;
+}
+
 void Views::take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz,
                  std::int64_t time_ns, Clock::time_point now, double rate, OutQueue& out)
 {
@@ -199,21 +232,34 @@ void Views::take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz,
         return true;
     };
 
-    if (due(past_due_, kHistoryRate)) {
+    const bool shown_now = follow(frame.timeshift_replay, now);
+    Stream& stream = streams_[frame.timeshift_replay ? 1 : 0];
+    if (due(stream.due, kHistoryRate)) {
+        while (frame.timeshift_replay && !stream.past.empty() &&
+               stream.past.back().time_ns - time_ns > kMovedBackNs) {
+            // Newer than what comes now, so no longer before it.
+            past_bytes_ -= stream.past.back().bins.size();
+            stream.past.pop_back();
+        }
         Past past{.time_ns = time_ns,
                   .first_bin_hz = first_bin_hz,
                   .bin_hz = bin_hz,
-                  .replay = frame.timeshift_replay,
                   .bins = std::vector<std::uint8_t>(frame.power_db.size())};
         Range range;
         range.widen(frame.power_db);
         quantise(frame.power_db, range, 0, past.zero_db, past.step_db, past.bins);
         past_bytes_ += past.bins.size();
-        past_.push_back(std::move(past));
-        while (past_.size() > kMostHistoryRows || past_bytes_ > kHistoryBytes) {
-            past_bytes_ -= past_.front().bins.size();
-            past_.pop_front();
+        stream.past.push_back(std::move(past));
+        if (stream.past.size() > kMostHistoryRows) {
+            drop_oldest(stream);
         }
+        while (past_bytes_ > kHistoryBytes) {
+            const bool more_live = streams_[0].past.size() >= streams_[1].past.size();
+            drop_oldest(streams_[more_live ? 0 : 1]);
+        }
+    }
+    if (!shown_now) {
+        return;
     }
 
     for (std::uint8_t i = 0; i < views_.size(); ++i) {
@@ -237,17 +283,18 @@ std::uint32_t Views::history(std::uint8_t view, std::uint32_t rows, OutQueue& ou
     if (!shown.wanted) {
         return 0;
     }
-    const std::size_t count = std::min<std::size_t>(rows, past_.size());
+    const std::deque<Past>& kept = streams_[replaying_ ? 1 : 0].past;
+    const std::size_t count = std::min<std::size_t>(rows, kept.size());
     std::vector<float> db;
     for (std::size_t i = 0; i < count; ++i) {
-        const Past& past = past_[past_.size() - 1 - i];
+        const Past& past = kept[kept.size() - 1 - i];
         db.resize(past.bins.size());
         for (std::size_t b = 0; b < db.size(); ++b) {
             db[b] = past.zero_db + static_cast<float>(past.bins[b]) * past.step_db;
         }
         SpectrumRow row = make_row(db, past.first_bin_hz, past.bin_hz, shown.wanted->at, false);
         row.view = view;
-        row.flags = static_cast<std::uint8_t>(kRowHistory | (past.replay ? kRowReplay : 0));
+        row.flags = static_cast<std::uint8_t>(kRowHistory | (replaying_ ? kRowReplay : 0));
         row.sequence = shown.sequence++;
         row.time_ns = past.time_ns;
         out.history(std::move(row));
@@ -257,7 +304,9 @@ std::uint32_t Views::history(std::uint8_t view, std::uint32_t rows, OutQueue& ou
 
 void Views::forget_history()
 {
-    past_.clear();
+    for (Stream& stream : streams_) {
+        stream.past.clear();
+    }
     past_bytes_ = 0;
 }
 

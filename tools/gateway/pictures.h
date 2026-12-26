@@ -4,6 +4,10 @@
 // Levels go out as measured. Colour, contrast, smoothing and scale are the
 // client's work, so nothing here knows about any of them.
 //
+// During a replay the engine sends the frames of both, the band now and the band
+// then. The views show the replay alone, and what is live is only kept, so that
+// `history` can fill the picture again afterwards.
+//
 // Belongs to the gateway's loop.
 
 #pragma once
@@ -66,8 +70,9 @@ public:
     void take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz, std::int64_t time_ns,
               Clock::time_point now, double rate, OutQueue& out);
 
-    // The last rows again at this view's place and width, oldest last. Returns
-    // how many there were.
+    // The last rows again at this view's place and width, oldest last: of the
+    // replay while one is shown, else of what was live. Returns how many there
+    // were.
     std::uint32_t history(std::uint8_t view, std::uint32_t rows, OutQueue& out);
     // For a new source, whose past is not this one's.
     void forget_history();
@@ -85,14 +90,25 @@ private:
         double bin_hz = 0.0;
         float zero_db = 0.0F;
         float step_db = 1.0F;
-        bool replay = false;
         std::vector<std::uint8_t> bins;
     };
+    // One stream of frames, live or replay.
+    struct Stream {
+        std::deque<Past> past;
+        Clock::time_point due{};
+    };
+
+    // Whether the frame is of the stream the views show.
+    [[nodiscard]] bool follow(bool replay, Clock::time_point now);
+    void drop_oldest(Stream& stream);
 
     std::array<Shown, 2> views_;
-    std::deque<Past> past_;
+    std::array<Stream, 2> streams_;  // live, then replay
     std::size_t past_bytes_ = 0;
-    Clock::time_point past_due_{};
+    bool replaying_ = false;
+    // Live frames since the last one of the replay, and when that was.
+    int live_since_ = 0;
+    Clock::time_point replay_at_{};
 };
 
 }  // namespace revenant::gateway
