@@ -20,6 +20,22 @@
 // rather than replacing it: members this version does not know stay where they
 // are, and so do entries that memories.h passes over.
 //
+// OLDER DESKTOPS KNOW NONE OF THIS. Up to v0.11.0 a desktop reads the file once,
+// at its start, and rewrites it whole from what it read then. It builds the
+// document anew, so a member it does not know is gone afterwards. Every file
+// written here has `"shared": true` at its top, and a file without it was last
+// written by such a desktop. A person with a text editor leaves it in place. A
+// hash of the content would tell the editor from us as well, but nobody may
+// undo what a person wrote, so there is nothing to do with that answer.
+//
+// COPIES. memories.before-gateway.json is the file as it was when the gateway
+// first wrote to it, made ONCE PER FILE and never replaced: a gateway starts
+// with the machine, and a copy made at every start would soon be a copy of what
+// it is there to undo. Delete it and the next write makes another.
+// memories.before-import.json is the file before the last import. A copy has
+// the bytes of the file and the mark above, without which a copy that is put
+// back would be taken for an older desktop's work. No copy, no write.
+//
 // No Qt, on the rule models/memories.h states.
 
 #pragma once
@@ -29,6 +45,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -79,10 +96,20 @@ struct MemoryFile {
     // before any desktop made the file. The desktop brings the list across when
     // there is no file, and must still do it when there is one with this.
     bool bookmarks_pending = false;
+    // Last written by a desktop up to v0.11.0, from what it read at its start.
+    bool older_writer = false;
 };
 [[nodiscard]] Expected<MemoryFile> parse_memory_file(const MemoryFileText& content);
 [[nodiscard]] Expected<MemoryFile> read_memory_file(const std::filesystem::path& path,
                                                     std::size_t most = kMostMemoryFileBytes);
+
+// memories.before-gateway.json and memories.before-import.json, for
+// memories.json.
+[[nodiscard]] std::filesystem::path before_gateway_path(const std::filesystem::path& path);
+[[nodiscard]] std::filesystem::path before_import_path(const std::filesystem::path& path);
+
+// Whether Windows has the file marked read-only, which no writer here overrides.
+[[nodiscard]] bool memory_file_read_only(const std::filesystem::path& path);
 
 struct MemoryWriteError {
     // The file is not the revision expected. Any other failure is the disk's or
@@ -91,19 +118,40 @@ struct MemoryWriteError {
     std::string message;
 };
 
+// Where a write can be cut short. Each is announced before it is done.
+enum class MemoryWriteStep : std::uint8_t {
+    HalfNew,     // the new file has half of its content
+    HalfCopy,    // the same of a copy, when the new file is complete
+    PlaceCopy,   // the copy is complete and not yet under its name
+    PlaceNew,    // everything is ready but the last rename
+    Tidy,        // the new file is in place, what the copy replaced is not gone
+};
+// Another answer than 0 is the Windows error the step fails with. For tests.
+using MemoryWriteHook = std::function<unsigned long(MemoryWriteStep)>;
+
 struct MemoryWriteOptions {
     // How long to wait for another writer, and for a reader that is in the way
     // of the rename.
     std::chrono::milliseconds wait{1000};
     // Left as it is in the file when absent.
     std::optional<bool> bookmarks_pending;
+    // See COPIES above. The gateway's copy waits until a desktop has written:
+    // before that there is nothing of a person's in the file.
+    bool by_gateway = false;
+    bool importing = false;
+    MemoryWriteHook step;
 };
 
 // Makes `book` the content of the file, if the file is still `expected`, and
 // answers the new revision. Makes the folder when it is not there. A book the
-// file already holds is not written again.
+// file already holds is not written again. A write that fails leaves the file
+// and the copies as they were, and one that is killed leaves nothing the next
+// write does not put right.
 [[nodiscard]] std::expected<std::string, MemoryWriteError> write_memory_file(
     const std::filesystem::path& path, const MemoryBook& book, std::string_view expected,
     const MemoryWriteOptions& options = {});
+
+// The same way of writing for a small file only one program uses.
+[[nodiscard]] Status replace_file(const std::filesystem::path& path, std::string_view text);
 
 }  // namespace revenant::ui

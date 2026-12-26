@@ -16,6 +16,8 @@ struct MemoriesConfig {
     // ui::default_memory_path() is the desktop's. Empty shares nothing: the list
     // is empty, cannot be written and says so.
     std::filesystem::path path;
+    // For tests: makes a write fail.
+    ui::MemoryWriteHook step;
 };
 
 [[nodiscard]] std::span<const Operation> memories_operations();

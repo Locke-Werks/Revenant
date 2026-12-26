@@ -112,8 +112,11 @@ TEST_CASE("a file that is not there is an empty book that can be written", "[mem
     const auto written = write_memory_file(path, book, kNoMemoryFile);
     REQUIRE(written);
 
-    // A new file is what the desktop has always written, to the byte.
-    CHECK(contents(path) == memory_book_to_json(book));
+    // A new file is what the desktop has always written, and the mark.
+    auto expected = json::parse(memory_book_to_json(book));
+    REQUIRE(expected);
+    expected->set("shared", json::boolean(true));
+    CHECK(contents(path) == json::write(*expected));
     const auto again = read_memory_file(path);
     REQUIRE(again);
     CHECK(again->revision == *written);

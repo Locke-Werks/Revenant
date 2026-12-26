@@ -315,13 +315,15 @@ FrequencyManager::Renumbered FrequencyManager::save()
     std::string why = "it keeps changing";
     for (int attempt = 0; attempt < 5; ++attempt) {
         const auto written =
-            write_memory_file(file(), book_, file_revision_, {.bookmarks_pending = false});
+            write_memory_file(file(), book_, file_revision_,
+                              {.bookmarks_pending = false, .importing = import_unsaved_});
         if (written) {
             // seen_ stays, so that look() reads the file once more: another
             // writer may have followed at once.
             base_ = book_;
             file_revision_ = *written;
             changed_meanwhile_ = false;
+            import_unsaved_ = false;
             set_fault({}, true);
             return out;
         }
@@ -1012,6 +1014,9 @@ void FrequencyManager::commitImport()
     }
     PendingImport pending = std::move(*pending_import_);
     pending_import_.reset();
+    // Until a write has succeeded, so that a later save cannot carry the import
+    // into the file without the copy that this one could not make.
+    import_unsaved_ = true;
     const std::size_t added = apply_import(book_, std::move(pending.plan), now());
     say(QStringLiteral("imported %1 from %2").arg(added).arg(pending.source));
     emit importChanged();

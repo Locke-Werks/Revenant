@@ -856,7 +856,24 @@ it only for equality. It is `0` while there is no file and `unreadable` while th
 file cannot be opened. `saveMemory` and `deleteMemory` need the current one;
 otherwise they are `refused`, and the `memories` event with the new one comes
 first. The gateway looks at the file about once a second. `unreadable` in
-`listMemories` counts entries nobody can read, which stay in the file.
+`listMemories` counts entries nobody can read, which stay in the file. `writable`
+is false, with the reason in `fault`, when the file is read-only, does not parse
+or was written by a newer version; every change is then `refused`. The items are
+still listed when the file is only read-only.
+
+A memory deleted on one side and changed on the other is kept: a delete with an
+old `revision` is `refused`, and a changed item whose memory is gone is saved as
+a new one with a new `id` when it is sent whole with the current `revision`.
+
+Before its first write to a file a desktop has written, the gateway keeps it as
+`memories.before-gateway.json`, and before each import as
+`memories.before-import.json`. A write whose copy cannot be made is `refused`.
+The message of a refused write names the reason, such as a full disk.
+
+A desktop up to v0.11.0 that is left running writes the file from what it read at
+its start. The gateway then lays the clients' changes over it again, usually
+within a second or two, and the `memories` event follows. Where both changed the
+same field, the desktop's value stays.
 
 An item is `{id, name, hz, mode, lowHz, highHz, tags, notes, group, notch?,
 createdNs?, usedNs?}`. `id` is a decimal string. `lowHz` and `highHz` are

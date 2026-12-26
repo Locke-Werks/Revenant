@@ -835,6 +835,7 @@ if(REVENANT_UI_TESTS)
             tests/test_memory_file.cpp
             tests/test_memory_import.cpp
             tests/test_memory_merge.cpp
+            tests/test_memory_safety.cpp
             tests/test_label_tune.cpp
             tests/test_level_scale.cpp
             tests/test_mode_choice.cpp

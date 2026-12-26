@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -13,6 +15,7 @@
 
 #include "models/memory_import.h"
 #include "tools/gateway/crypto.h"
+#include "tools/gateway/parts/memories/changes.h"
 #include "tools/gateway/parts/memories/wire.h"
 
 namespace revenant::gateway {
@@ -25,6 +28,7 @@ using namespace std::chrono_literals;
 constexpr std::size_t kMostFile = 16 * 1024 * 1024;
 constexpr auto kLookEvery = 1s;
 constexpr auto kLookAgain = 5s;
+constexpr std::size_t kMostLaid = 5;
 // An id has to fit in a JSON number of any client that reads the file.
 constexpr std::uint64_t kLastId = 9'007'199'254'740'992;
 
@@ -105,35 +109,65 @@ constexpr Operation kOperations[] = {
     return {code::kRefused, std::format("The memories cannot be read: {}.", why)};
 }
 
+// What a job has of the part, which it must not touch.
+struct Store {
+    std::filesystem::path path;
+    ui::MemoryWriteHook step;
+    std::shared_ptr<ChangesFile> changes;
+};
+
+// Brings the changes and the file together, whoever wrote it. Whether the book
+// is another one than the file's now.
+bool put_back(ClientChanges& changes, ui::MemoryFile& file)
+{
+    if (file.exists && file.older_writer) {
+        return lay_changes(changes, file.book);
+    }
+    follow_changes(changes, file.book);
+    return false;
+}
+
 // Reads the file, lets `change` at the book and writes it. `change` answers what
 // makes the reply out of the new revision. With `expected` the file must be at
 // that revision; without it the change is made on whatever is there, again when
 // somebody else was quicker.
 template <class Change>
-[[nodiscard]] Answer<std::string> edited(const std::filesystem::path& path,
-                                         const std::optional<std::string>& expected, bool grows,
-                                         const Change& change)
+[[nodiscard]] Answer<std::string> edited(const Store& store,
+                                         const std::optional<std::string>& expected, bool import,
+                                         bool grows, const Change& change)
 {
+    const std::scoped_lock held(store.changes->mutex);
     for (int attempt = 0; attempt < 5; ++attempt) {
-        auto file = ui::read_memory_file(path, kMostFile);
+        auto file = ui::read_memory_file(store.path, kMostFile);
         if (!file) {
             return std::unexpected(unreadable(file.error().message));
         }
         if (expected && *expected != file->revision) {
             break;
         }
+        // This write hides that an older desktop made the last one, so what that
+        // took away goes back in now.
+        ClientChanges changes = store.changes->changes();
+        put_back(changes, *file);
+        const ui::MemoryBook before = file->book;
         auto reply = change(file->book);
         if (!reply) {
             return std::unexpected(reply.error());
         }
+        note_changes(changes, before, file->book, now_seconds());
         if (grows && (file->book.next_id > kLastId ||
                       memory_list_json({.book = file->book}).size() > kMostMemoryReply - 4096)) {
             return refuse(code::kRefused, "The list of memories would be too long.");
         }
         const auto written = ui::write_memory_file(
-            path, file->book, file->revision,
-            {.wait = 5s, .bookmarks_pending = file->exists ? std::nullopt : std::optional(true)});
+            store.path, file->book, file->revision,
+            {.wait = 5s,
+             .bookmarks_pending = file->exists ? std::nullopt : std::optional(true),
+             .by_gateway = true,
+             .importing = import,
+             .step = store.step});
         if (written) {
+            store.changes->keep(std::move(changes), now_seconds());
             return (*reply)(*written);
         }
         if (!written.error().conflict) {
@@ -147,10 +181,10 @@ template <class Change>
     return refuse(code::kRefused, "The memories have been changed elsewhere. Load them again.");
 }
 
-[[nodiscard]] Answer<std::string> save(const std::filesystem::path& path,
-                                       const std::string& revision, const MemoryItem& item)
+[[nodiscard]] Answer<std::string> save(const Store& store, const std::string& revision,
+                                       const MemoryItem& item)
 {
-    return edited(path, revision, true, [&](ui::MemoryBook& book) {
+    return edited(store, revision, false, true, [&](ui::MemoryBook& book) {
         std::uint64_t id = item.id;
         using Reply = std::function<std::string(std::string_view)>;
         if (ui::Memory* held = item.id != 0 ? ui::find_memory(book, item.id) : nullptr) {
@@ -182,11 +216,10 @@ template <class Change>
     });
 }
 
-[[nodiscard]] Answer<std::string> remove(const std::filesystem::path& path,
-                                         const std::string& revision,
+[[nodiscard]] Answer<std::string> remove(const Store& store, const std::string& revision,
                                          const std::vector<std::uint64_t>& ids)
 {
-    return edited(path, revision, false, [&](ui::MemoryBook& book) {
+    return edited(store, revision, false, false, [&](ui::MemoryBook& book) {
         using Reply = std::function<std::string(std::string_view)>;
         std::vector<RemovedMemory> removed;
         for (const std::uint64_t id : ids) {
@@ -235,7 +268,7 @@ template <class Change>
             }));
 }
 
-[[nodiscard]] Answer<std::string> import(const std::filesystem::path& path, const std::string& bytes,
+[[nodiscard]] Answer<std::string> import(const Store& store, const std::string& bytes,
                                          const std::string& name, bool commit)
 {
     if (crowded(bytes, name)) {
@@ -268,7 +301,7 @@ template <class Change>
         return out;
     };
     if (!commit) {
-        const auto file = ui::read_memory_file(path, kMostFile);
+        const auto file = ui::read_memory_file(store.path, kMostFile);
         if (!file) {
             return std::unexpected(unreadable(file.error().message));
         }
@@ -279,7 +312,7 @@ template <class Change>
     }
     // No revision: an import only adds, and what is there already is looked for
     // in the file as it is now.
-    return edited(path, std::nullopt, true, [&](ui::MemoryBook& book) {
+    return edited(store, std::nullopt, true, true, [&](ui::MemoryBook& book) {
         using Reply = std::function<std::string(std::string_view)>;
         ui::ImportPlan plan;
         ImportedMemories out = plan_on(book, plan);
@@ -296,7 +329,11 @@ template <class Change>
 
 class Memories final : public Part {
 public:
-    explicit Memories(MemoriesConfig config) : path_(std::move(config.path)) {}
+    explicit Memories(MemoriesConfig config)
+        : path_(config.path),
+          store_{config.path, std::move(config.step), std::make_shared<ChangesFile>(config.path)}
+    {
+    }
 
     std::string_view name() const override { return "memories"; }
     std::span<const Operation> operations() const override { return kOperations; }
@@ -313,6 +350,9 @@ public:
             return;
         }
         look(false);
+        if (unsettled_ && !path_.empty()) {
+            settle(now);
+        }
         next_look_ = now + (open_fault_.empty() ? Clock::duration(kLookEvery) : kLookAgain);
         tell(bench);
     }
@@ -323,11 +363,16 @@ public:
         tell(bench);
         const ui::MemoryFile& file = parsed();
         if (command.op == "listMemories") {
+            // Not in fault_: it stands beside a list that reads, and comes and
+            // goes without a change of the file's content.
+            const std::string fault = fault_.empty() && ui::memory_file_read_only(path_)
+                                          ? "The memories file is read-only."
+                                          : fault_;
             std::string json = memory_list_json({.revision = revision(),
                                                  .book = file.book,
                                                  .path = utf8(path_),
-                                                 .writable = fault_.empty(),
-                                                 .fault = fault_,
+                                                 .writable = fault.empty(),
+                                                 .fault = fault,
                                                  .unreadable = file.skipped.size()});
             if (json.size() > kMostMemoryReply) {
                 return refuse(code::kRefused, "The list of memories is too long to send.");
@@ -351,20 +396,20 @@ public:
             if (!item) {
                 return std::unexpected(item.error());
             }
-            job.work = [path = path_, revision = *command.get_string("revision"),
+            job.work = [store = store_, revision = *command.get_string("revision"),
                         item = std::move(*item)](rpc::Client&) {
-                return save(path, revision, item);
+                return save(store, revision, item);
             };
         } else if (command.op == "deleteMemory") {
-            job.work = [path = path_, revision = *command.get_string("revision"),
+            job.work = [store = store_, revision = *command.get_string("revision"),
                         ids = memory_ids(command).value_or(std::vector<std::uint64_t>())](
-                           rpc::Client&) { return remove(path, revision, ids); };
+                           rpc::Client&) { return remove(store, revision, ids); };
         } else if (command.op == "importMemories") {
             const Bytes data = from_base64(*command.get_string("data")).value_or(Bytes());
-            job.work = [path = path_, bytes = std::string(data.begin(), data.end()),
+            job.work = [store = store_, bytes = std::string(data.begin(), data.end()),
                         name = *command.get_string("name"),
                         commit = *command.get_bool("commit")](rpc::Client&) {
-                return import(path, bytes, name, commit);
+                return import(store, bytes, name, commit);
             };
         } else {
             return Part::begin(command, bench);
@@ -410,6 +455,49 @@ private:
         if (text->revision != text_.revision || text->exists != text_.exists) {
             text_ = std::move(*text);
             parsed_.reset();
+            unsettled_ = true;
+        }
+    }
+
+    // After somebody else's write: puts back what an older desktop has written
+    // over, or learns what a newer one made of it. Here on the lane it neither
+    // waits for a job nor for another writer, but tries again at the next look.
+    void settle(Clock::time_point now)
+    {
+        const std::unique_lock held(store_.changes->mutex, std::try_to_lock);
+        if (!held) {
+            return;
+        }
+        ClientChanges changes = store_.changes->changes();
+        if (changes.empty()) {
+            unsettled_ = false;
+            return;
+        }
+        // The file as it is now, not as last looked at: a job may have written
+        // since, and its changes are not in what was there before.
+        auto file = ui::read_memory_file(path_, kMostFile);
+        if (!file) {
+            return;
+        }
+        const bool changed = put_back(changes, *file);
+        if (changed) {
+            // A program that answers each of these writes with the old file
+            // again gets one a minute after the first few.
+            std::erase_if(laid_, [&](Clock::time_point at) { return now - at > 1min; });
+            if (laid_.size() >= kMostLaid) {
+                return;
+            }
+            laid_.push_back(now);
+            if (!ui::write_memory_file(path_, file->book, file->revision,
+                                       {.wait = 20ms, .by_gateway = true, .step = store_.step})) {
+                return;
+            }
+        }
+        store_.changes->keep(std::move(changes), now_seconds());
+        unsettled_ = false;
+        if (changed) {
+            look(true);
+            unsettled_ = false;
         }
     }
 
@@ -478,6 +566,9 @@ private:
     }
 
     const std::filesystem::path path_;
+    const Store store_;
+    bool unsettled_ = true;
+    std::vector<Clock::time_point> laid_;
     ui::MemoryFileStamp seen_;
     bool looked_ = false;
     std::string open_fault_;

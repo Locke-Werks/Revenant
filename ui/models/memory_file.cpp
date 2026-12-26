@@ -26,6 +26,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view kPendingKey = "bookmarks_pending";
+constexpr std::string_view kSharedKey = "shared";
 
 class Handle {
 public:
@@ -49,8 +50,21 @@ private:
 };
 
 // The number and not Windows' sentence, which is in the system's language and
-// code page.
-[[nodiscard]] std::string windows_says(DWORD code) { return std::format("Windows error {}", code); }
+// code page. What a person can do something about is said in words.
+[[nodiscard]] std::string windows_says(DWORD code)
+{
+    switch (code) {
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+        return "the disk is full";
+    case ERROR_WRITE_PROTECT:
+        return "the disk is write-protected";
+    case ERROR_ACCESS_DENIED:
+        return "access is denied";
+    default:
+        return std::format("Windows error {}", code);
+    }
+}
 
 [[nodiscard]] bool in_use(DWORD code)
 {
@@ -106,23 +120,128 @@ private:
     return Handle(lock);
 }
 
-[[nodiscard]] DWORD write_whole(const std::filesystem::path& path, std::string_view text)
+[[nodiscard]] DWORD announce(const MemoryWriteHook& hook, MemoryWriteStep step)
+{
+    return hook ? static_cast<DWORD>(hook(step)) : ERROR_SUCCESS;
+}
+
+[[nodiscard]] DWORD write_whole(const std::filesystem::path& path, std::string_view text,
+                                const MemoryWriteHook& hook, MemoryWriteStep half)
 {
     const Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!file) {
         return GetLastError();
     }
-    while (!text.empty()) {
-        const auto part = static_cast<DWORD>(std::min<std::size_t>(text.size(), 1U << 20));
-        DWORD done = 0;
-        if (!WriteFile(file.get(), text.data(), part, &done, nullptr)) {
-            return GetLastError();
+    const auto put = [&](std::string_view some) -> DWORD {
+        while (!some.empty()) {
+            const auto part = static_cast<DWORD>(std::min<std::size_t>(some.size(), 1U << 20));
+            DWORD done = 0;
+            if (!WriteFile(file.get(), some.data(), part, &done, nullptr)) {
+                return GetLastError();
+            }
+            some.remove_prefix(done);
         }
-        text.remove_prefix(done);
+        return ERROR_SUCCESS;
+    };
+    if (const DWORD code = put(text.substr(0, text.size() / 2)); code != ERROR_SUCCESS) {
+        return code;
+    }
+    if (const DWORD code = announce(hook, half); code != ERROR_SUCCESS) {
+        return code;
+    }
+    if (const DWORD code = put(text.substr(text.size() / 2)); code != ERROR_SUCCESS) {
+        return code;
     }
     // The rename must not reach the disk before what it names does.
     return FlushFileBuffers(file.get()) ? ERROR_SUCCESS : GetLastError();
+}
+
+[[nodiscard]] DWORD renamed(const std::filesystem::path& from, const std::filesystem::path& to,
+                            Clock::time_point until)
+{
+    return insist(until, [&]() -> DWORD {
+        return MoveFileExW(from.c_str(), to.c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                   ? ERROR_SUCCESS
+                   : GetLastError();
+    });
+}
+
+[[nodiscard]] bool there(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    return std::filesystem::exists(path, ec);
+}
+
+void discard(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+[[nodiscard]] std::filesystem::path sibling(const std::filesystem::path& path,
+                                            std::wstring_view what)
+{
+    std::filesystem::path name = path.stem();
+    name += what;
+    name += path.extension();
+    return path.parent_path() / name;
+}
+
+// ---- Copies -----------------------------------------------------------------
+
+// One copy on its way. A copy that is already there steps aside under another
+// name until the file itself has been replaced, and comes back if it is not.
+struct Copy {
+    std::filesystem::path path;
+    [[nodiscard]] std::filesystem::path fresh() const { return beside(path, L".new"); }
+    [[nodiscard]] std::filesystem::path aside() const { return beside(path, L".old"); }
+
+    void take_back() const
+    {
+        if (there(aside())) {
+            (void)renamed(aside(), path, Clock::now() + std::chrono::milliseconds(200));
+        } else {
+            discard(path);
+        }
+    }
+};
+
+// The content of a copy: the file's bytes with the mark put in at the front.
+[[nodiscard]] std::string copy_of(const MemoryFile& file, const std::string& text)
+{
+    const std::size_t open = text.find('{');
+    if (!file.older_writer || open == std::string::npos) {
+        return text;
+    }
+    return text.substr(0, open + 1) + std::format("\"{}\": true,", kSharedKey) +
+           text.substr(open + 1);
+}
+
+// Puts right what a writer that was killed has left. The lock is held.
+void tidy(const std::filesystem::path& file, const MemoryFileText& current)
+{
+    discard(beside(file, L".new"));
+    for (const Copy& copy : {Copy{before_gateway_path(file)}, Copy{before_import_path(file)}}) {
+        discard(copy.fresh());
+        if (!there(copy.aside())) {
+            continue;
+        }
+        // Whether the write the new copy was made for has happened. It has not
+        // if the file is still what the copy is of.
+        const auto held = read_memory_text(copy.path);
+        const auto parsed = parse_memory_file(current);
+        if (held && !held->exists) {
+            copy.take_back();
+        } else if (held && parsed) {
+            if (held->text == copy_of(*parsed, current.text)) {
+                copy.take_back();
+            } else {
+                discard(copy.aside());
+            }
+        }
+    }
 }
 
 // ---- The document ---------------------------------------------------------
@@ -267,7 +386,8 @@ private:
     return out;
 }
 
-// The file's new text: `book` put into the document that is there.
+// The file's new text: `book` put into the document that is there. The old text
+// when that says the same, however it is laid out and whoever wrote it.
 [[nodiscard]] Expected<std::string> text_with(const MemoryFileText& current, const MemoryBook& book,
                                               std::optional<bool> bookmarks_pending)
 {
@@ -276,6 +396,12 @@ private:
         return std::unexpected(fresh.error());
     }
     json::Value root = std::move(*fresh);
+    const auto mark = [](json::Value& document) {
+        if (document.find(kSharedKey) == nullptr) {
+            document.set(std::string(kSharedKey), json::boolean(true));
+        }
+    };
+    std::string held_text;
     if (current.exists) {
         // The checks that keep a newer version's file, or another program's,
         // from being written over.
@@ -283,10 +409,12 @@ private:
         if (!held) {
             return std::unexpected(held.error());
         }
-        const auto old_root = json::parse(current.text);
+        auto old_root = json::parse(current.text);
         if (!old_root) {
             return std::unexpected(old_root.error());
         }
+        mark(*old_root);
+        held_text = json::write(*old_root, 0);
         json::Value next = json::object();
         for (const json::Member& member : root.members) {
             if (member.key == "memories") {
@@ -309,7 +437,8 @@ private:
             root.set(std::string(kPendingKey), json::boolean(true));
         }
     }
-    return json::write(root);
+    mark(root);
+    return current.exists && json::write(root, 0) == held_text ? current.text : json::write(root);
 }
 
 }  // namespace
@@ -325,6 +454,23 @@ std::filesystem::path default_memory_path()
     }
     CoTaskMemFree(roaming);
     return out;
+}
+
+std::filesystem::path before_gateway_path(const std::filesystem::path& path)
+{
+    return sibling(path, L".before-gateway");
+}
+
+std::filesystem::path before_import_path(const std::filesystem::path& path)
+{
+    return sibling(path, L".before-import");
+}
+
+bool memory_file_read_only(const std::filesystem::path& path)
+{
+    const DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES
+                                          : GetFileAttributesW(followed(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0;
 }
 
 std::string memory_revision(std::string_view content)
@@ -414,12 +560,10 @@ Expected<MemoryFile> parse_memory_file(const MemoryFileText& content)
     out.book = std::move(loaded->book);
     out.skipped = std::move(loaded->skipped);
     out.revision = content.revision;
-    // Only a file that has the word is read a second time for it.
-    if (content.text.find(kPendingKey) != std::string::npos) {
-        if (const auto root = json::parse(content.text)) {
-            const json::Value* pending = root->find(kPendingKey);
-            out.bookmarks_pending = pending != nullptr && pending->is_bool() && pending->boolean;
-        }
+    if (const auto root = json::parse(content.text)) {
+        const json::Value* pending = root->find(kPendingKey);
+        out.bookmarks_pending = pending != nullptr && pending->is_bool() && pending->boolean;
+        out.older_writer = root->find(kSharedKey) == nullptr;
     }
     return out;
 }
@@ -450,6 +594,9 @@ std::expected<std::string, MemoryWriteError> write_memory_file(const std::filesy
                                   windows_says(static_cast<DWORD>(ec.value()))));
     }
 
+    if (memory_file_read_only(file)) {
+        return failed("the file is read-only");
+    }
     const auto lock = take_lock(file, until);
     if (!lock) {
         return failed(std::format("another program is writing the file, or its folder allows no "
@@ -460,6 +607,7 @@ std::expected<std::string, MemoryWriteError> write_memory_file(const std::filesy
     if (!current) {
         return failed(current.error().message);
     }
+    tidy(file, *current);
     if (current->revision != expected) {
         return std::unexpected(
             MemoryWriteError{.conflict = true, .message = "the file has changed since it was read"});
@@ -472,25 +620,92 @@ std::expected<std::string, MemoryWriteError> write_memory_file(const std::filesy
         return current->revision;
     }
 
-    // One name is enough: only the holder of the lock writes it, and what a
-    // writer that died left there is written over.
+    // One name is enough: only the holder of the lock writes it.
     const std::filesystem::path fresh = beside(file, L".new");
-    if (const DWORD code = write_whole(fresh, *text); code != ERROR_SUCCESS) {
-        std::filesystem::remove(fresh, ec);
+    if (const DWORD code = write_whole(fresh, *text, options.step, MemoryWriteStep::HalfNew);
+        code != ERROR_SUCCESS) {
+        discard(fresh);
         return failed(std::format("the new file could not be written ({})", windows_says(code)));
     }
-    const DWORD moved = insist(until, [&]() -> DWORD {
-        return MoveFileExW(fresh.c_str(), file.c_str(),
-                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-                   ? ERROR_SUCCESS
-                   : GetLastError();
-    });
+
+    // The copies come after everything about the write that is likely to fail.
+    std::vector<Copy> copies;
+    std::string copied;
+    if (current->exists && (options.by_gateway || options.importing)) {
+        const auto held = parse_memory_file(*current);
+        if (!held) {
+            discard(fresh);
+            return failed(held.error().message);
+        }
+        copied = copy_of(*held, current->text);
+        if (options.by_gateway && !held->bookmarks_pending && !there(before_gateway_path(file))) {
+            copies.push_back({before_gateway_path(file)});
+        }
+        if (options.importing) {
+            copies.push_back({before_import_path(file)});
+        }
+    }
+    std::size_t placed = 0;
+    const auto take_back = [&] {
+        for (std::size_t i = 0; i < copies.size(); ++i) {
+            discard(copies[i].fresh());
+            if (i < placed) {
+                copies[i].take_back();
+            }
+        }
+        discard(fresh);
+    };
+    for (const Copy& copy : copies) {
+        DWORD code = write_whole(copy.fresh(), copied, options.step, MemoryWriteStep::HalfCopy);
+        if (code == ERROR_SUCCESS) {
+            code = announce(options.step, MemoryWriteStep::PlaceCopy);
+        }
+        if (code == ERROR_SUCCESS && there(copy.path)) {
+            code = renamed(copy.path, copy.aside(), until);
+        }
+        if (code == ERROR_SUCCESS) {
+            code = renamed(copy.fresh(), copy.path, until);
+            if (code != ERROR_SUCCESS && there(copy.aside())) {
+                copy.take_back();
+            }
+        }
+        if (code != ERROR_SUCCESS) {
+            take_back();
+            const std::u8string name = copy.path.filename().u8string();
+            return failed(std::format("the copy {} could not be made ({})",
+                                      std::string(name.begin(), name.end()), windows_says(code)));
+        }
+        ++placed;
+    }
+
+    DWORD moved = announce(options.step, MemoryWriteStep::PlaceNew);
+    if (moved == ERROR_SUCCESS) {
+        moved = renamed(fresh, file, until);
+    }
     if (moved != ERROR_SUCCESS) {
-        std::filesystem::remove(fresh, ec);
+        take_back();
         return failed(
             std::format("the new file could not take the old one's place ({})", windows_says(moved)));
     }
+    (void)announce(options.step, MemoryWriteStep::Tidy);
+    for (const Copy& copy : copies) {
+        discard(copy.aside());
+    }
     return memory_revision(*text);
+}
+
+Status replace_file(const std::filesystem::path& path, std::string_view text)
+{
+    const std::filesystem::path fresh = beside(path, L".new");
+    DWORD code = write_whole(fresh, text, {}, MemoryWriteStep::HalfNew);
+    if (code == ERROR_SUCCESS) {
+        code = renamed(fresh, path, Clock::now() + std::chrono::milliseconds(200));
+    }
+    if (code != ERROR_SUCCESS) {
+        discard(fresh);
+        return fail(windows_says(code));
+    }
+    return {};
 }
 
 }  // namespace revenant::ui

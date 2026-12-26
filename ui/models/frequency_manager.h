@@ -293,7 +293,11 @@ private:
 
     // Indices into book_.memories, in list order. kGone for one that has left
     // the book and is about to leave the list.
-    static constexpr std::size_t kGone = static_cast<std::size_t>(-1);
+    // An import is in the book and not in the file: the write that takes it
+    // there keeps memories.before-import.json.
+    bool import_unsaved_ = false;
+
+    static constexpr std::size_t kGone= static_cast<std::size_t>(-1);
     std::vector<std::size_t> rows_;
     // The ids of the rows as the panel was last told them.
     std::vector<std::uint64_t> listed_;

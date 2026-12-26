@@ -1,5 +1,6 @@
 # The file, its lock and its format are the desktop's own code, which holds no Qt.
 add_library(revenant_gateway_memories STATIC
+    changes.cpp
     part.cpp
     wire.cpp
     "${CMAKE_SOURCE_DIR}/ui/models/memory_file.cpp"
