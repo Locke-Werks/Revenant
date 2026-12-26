@@ -239,6 +239,7 @@ qt_add_executable(revenant_ui
     models/trunk_link.cpp
     models/auto_filter.h
     models/auto_filter_link.cpp
+    models/receiver_tuning.h
     models/noise_controls.h
     models/noise_link.cpp
     models/noise_profile_link.cpp
@@ -797,6 +798,7 @@ if(REVENANT_UI_TESTS)
             tests/test_dv_spawn.cpp
             tests/test_voice_spawn.cpp
             tests/test_auto_filter.cpp
+            tests/test_receiver_tuning.cpp
             tests/test_band_bar.cpp
             tests/test_band_plan.cpp
             tests/test_bookmarks.cpp

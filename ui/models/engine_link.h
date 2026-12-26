@@ -178,6 +178,7 @@
 #include "models/receiver_marker.h"
 #include "models/receiver_rack.h"
 #include "models/receiver_scroll.h"
+#include "models/receiver_tuning.h"
 #include "models/scroll_tune.h"
 #include "models/span_view.h"
 #include "models/capture_note.h"
@@ -445,21 +446,6 @@ static_assert(confidence_fixed_point(0.5) == 1.0,
 static_assert(confidence_fixed_point(1.0) == 1.0,
               "confidence_fixed_point disagrees with the measured map at rise 1.0, the top of "
               "the range the detector accepts");
-
-// The narrowest passband a drag will produce, in hertz.
-//
-// A display-side stop and not the engine's floor, which the engine does not
-// publish and could not: the real limit is wherever design_fine_taps and the
-// tap cap refuse, and that depends on the channel rate, so there is no
-// constant a client can hold. Fifty hertz is narrower than any filter a
-// receiver ships and wide enough that the engine builds it on every grid
-// this project uses, so the drag stops somewhere honest rather than handing
-// the operator a refusal they cannot act on.
-//
-// The alternative, letting the drag go narrower and showing the engine's
-// refusal, is more truthful and feels broken: the handle keeps moving and
-// nothing happens.
-inline constexpr int kMinPassbandWidthHz = 50;
 
 // How far a keystroke moves an edge. Ten hertz plain, a hundred with shift,
 // one with control, which is the ordinary three-speed a tuning control has.
@@ -2510,9 +2496,9 @@ public:
     void setAftEnabled(bool on);
     [[nodiscard]] bool aftOffered() const;
     [[nodiscard]] QString aftState() const;
-    [[nodiscard]] double aftErrorHz() const { return aft_step_.error_hz; }
-    [[nodiscard]] bool aftHasError() const { return aft_step_.have_error; }
-    [[nodiscard]] bool autoFilterEnabled() const { return auto_filter_enabled_; }
+    [[nodiscard]] double aftErrorHz() const { return aft_.last().error_hz; }
+    [[nodiscard]] bool aftHasError() const { return aft_.last().have_error; }
+    [[nodiscard]] bool autoFilterEnabled() const { return auto_filter_.enabled(); }
     void setAutoFilterEnabled(bool on);
     [[nodiscard]] bool autoFilterOffered() const;
     [[nodiscard]] QString autoFilterState() const;
@@ -3945,31 +3931,20 @@ private:
     QTimer receiver_scroll_flush_;
 
     // Automatic frequency tracking, run once per passband frame on the Qt
-    // thread; see models/aft_link.cpp. aft_vrx_ is the receiver the loop's
-    // measurements came from, so a rebuilt receiver starts it afresh.
-    AftLoop aft_;
-    AftStep aft_step_;
-    std::uint64_t aft_vrx_ = 0;
+    // thread; see models/aft_link.cpp.
+    AftDriver aft_;
     void run_aft();
+
+    // The pane's receiver as both loops need it. `mode` has to outlive it.
+    [[nodiscard]] TunedReceiver tuned_receiver(std::string_view mode) const;
 
     // The operator touched the receiver: the loop holds, then reacquires.
     void aft_yield();
 
     // The auto filter, run once per passband frame on the Qt thread while a
-    // fit is due; see models/auto_filter_link.cpp. auto_filter_due_ is set by
-    // a click-to-tune and by switching it on, and cleared by the fit, by a
-    // drag, and by any tuning by hand.
-    bool auto_filter_enabled_ = false;
-    bool auto_filter_due_ = false;
-
-    // Set when a labelled click armed a fit the toggle did not ask for, so
-    // run_auto_filter makes that one fit with the toggle off. See
-    // arm_auto_filter.
-    bool auto_filter_once_ = false;
-
-    AutoFilterAverage auto_filter_average_;
-    AutoFilterFit auto_filter_last_{};
-    std::uint64_t auto_filter_vrx_ = 0;
+    // fit is due; see models/auto_filter_link.cpp, and AutoFilterDriver for
+    // what makes one due and what drops it.
+    AutoFilterDriver auto_filter_;
     void run_auto_filter();
     void arm_auto_filter(bool labelled = false);
     void cancel_auto_filter(AutoFilterOutcome why);
