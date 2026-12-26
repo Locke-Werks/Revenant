@@ -293,7 +293,7 @@ TEST_CASE("only a loopback engine is taken to share this disk", "[recording]")
     CHECK(revenant::ui::engine_is_local("::1"));
     CHECK(revenant::ui::engine_is_local("[::1]"));
     CHECK_FALSE(revenant::ui::engine_is_local("192.168.1.20"));
-    CHECK_FALSE(revenant::ui::engine_is_local("172.22.77.44"));
+    CHECK_FALSE(revenant::ui::engine_is_local("192.0.2.10"));
     CHECK_FALSE(revenant::ui::engine_is_local(""));
 }
 
