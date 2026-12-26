@@ -339,7 +339,7 @@ which are actions and have no value to report. `openedBy` is `client`, `other`,
 | `setNoise` | yes | `vrx`, then any of `blanker`, `blankerDb`, `notches` (`[{offsetHz, widthHz, depthDb, on}]`, 4 at most), `autoNotch`, `reduction`, `reductionStrength`, `profile`, `profileDb`, `profileAutoLearn`, `profileLearn`, `profileReset`, `split` | receiver |
 | `setAft` | yes | `vrx`, `on` | receiver |
 | `setAutoFilter` | yes | `vrx`, `on` | receiver |
-| `setVrxTranscribe` | planned | `vrx`, `choice` (`auto`, `on`, `off`) | receiver |
+| `setVrxTranscribe` | yes | `vrx`, `choice` (`auto`, `on`, `off`) | receiver |
 
 Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
@@ -348,7 +348,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | op | served | args | result |
 | --- | --- | --- | --- |
 | `audio` | yes | `on`, `vrx`? (the one being listened to most), `stereo`? | `{on, vrx, stereo}` |
-| `setTranscription` | planned | `on` | S. the `transcriptionStatus` fields |
+| `setTranscription` | yes | `on` | S. the `transcriptionStatus` fields |
 | `listDecoders` | yes | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}`; `input` is `realAudio` or `complexBaseband`, `voiceModes` is null when the engine does not say |
 | `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
 | `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
@@ -431,8 +431,8 @@ none.
 | `decoded` | yes | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields: [{key, value}]`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate`, `truncated`? | per message |
 | `wideband` | yes | `items: [{decoder, tap, hz, rateHz}]` | after opening whole, and when it changes |
 | `widebandEnded` | yes | `decoder`, `tap`, `reason` | when one ends that the client did not stop |
-| `transcript` | planned | `vrx`, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
-| `transcriptionStatus` | planned | `enabled`, `state`, `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes |
+| `transcript` | yes | `vrx`?, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
+| `transcriptionStatus` | yes | `enabled`, `state` (`absent`, `downloading`, `verifying`, `loading`, `ready`, `failed`), `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes, each second at most, or twice a second while the model is on its way |
 | `image` | planned | `image`, `state` (`open`, `close`), `vrx`, `decoder`, `mode`, `width`, `colour`, `complete`? | when a picture starts or ends |
 | `calls` | yes | `whole`, `items: [{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}]`, newest first, 500 at most | after opening whole, then changed rows only, 2 a second at most |
 | `talkgroups` | yes | the same shape, one per talkgroup or station | the same |
@@ -696,6 +696,24 @@ comes.
 
 Both work while the client is in the background, stay on through a change of mode
 and an engine restart, and end with their receiver.
+
+**Speech to text.** One switch for the whole engine. Until a client has used
+`setTranscription` the desktop's own setting applies, and when there is none
+either the engine is left as it is. The choice is kept for each client and made
+again after an engine restart; when the client gives the radio up the switch
+goes back to what it was. The first time it is on the engine downloads its
+model, and `setTranscription` answers without waiting for that:
+`transcriptionStatus` follows it. `auto` takes every mode with speech but `wfm`.
+A choice stays with its receiver through `setMode` and an engine restart, and is
+not kept beyond the session. `fault` is why speech to text does not work, or the
+recogniser's latest error. If the engine ends the transcripts, turning the
+switch on again asks for them anew.
+
+A `transcript` comes a second or two after the speech, so its `vrx` may name a
+receiver that went up to 30 s ago, and is left out when the receiver is not
+known. `startNs` and `endNs` are when it was on the air, during a replay too.
+`fields` is what the call's protocol said, such as `nac`, `talkgroup` and
+`source`, in the form `decoded` has them.
 
 **Decoders.** `setDecoders` gives the whole list for a receiver. When one cannot
 be started, nothing changes and the error is the engine's sentence. Naming one
