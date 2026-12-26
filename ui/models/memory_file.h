@@ -23,7 +23,7 @@
 // OLDER DESKTOPS KNOW NONE OF THIS. Up to v0.11.0 a desktop reads the file once,
 // at its start, and rewrites it whole from what it read then. It builds the
 // document anew, so a member it does not know is gone afterwards. Every file
-// written here has `"shared": true` at its top, and a file without it was last
+// written here has `"shared": true` beside `version`, and a file without it was last
 // written by such a desktop. A person with a text editor leaves it in place. A
 // hash of the content would tell the editor from us as well, but nobody may
 // undo what a person wrote, so there is nothing to do with that answer.

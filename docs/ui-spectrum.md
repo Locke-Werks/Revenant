@@ -673,7 +673,7 @@ that will not parse, or that a newer client wrote, is read-only for the
 session with the reason on a chip: rewriting it from an empty list is the one
 way this could lose an operator's memories, so it is refused.
 
-Every write puts `"shared": true` at the top of the file. A file without it was
+Every write puts `"shared": true` into the file, beside `version`. A file without it was
 last written by a client up to v0.11.0, which rewrites the file from what it read
 at its start. Before an import is written, the file is kept as
 `memories.before-import.json`, replaced by the next import. The gateway keeps
