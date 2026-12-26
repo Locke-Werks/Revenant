@@ -352,7 +352,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `listDecoders` | yes | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}`; `input` is `realAudio` or `complexBaseband`, `voiceModes` is null when the engine does not say |
 | `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
 | `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
-| `setRdsRegion` | planned | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}` |
+| `setRdsRegion` | yes | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}`; `wfm` receivers only |
 | `listImages` | planned | none | `{items: [{image, vrx, decoder, mode, width, height, colour, atMs, complete}]}` |
 | `getImage` | planned | `image` | `{image}`, then its rows as image frames |
 | `clearImages` | planned | none | `{}` |
@@ -427,7 +427,7 @@ none.
 | `aft` | yes | `vrx`, `state` (`noRule`, `yielding`, `noSignal`, `acquiring`, `keyUp`, `averaging`, `jumped`, `locked`, `correcting`), `errorHz` or null | while it is on: after opening and when it changes, 4 a second at most |
 | `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
 | `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
-| `rds` | planned | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty`, `ptyn`?, `tp`, `ta`, `music`, `region`, `health: {lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, `af`, `clock`?, `eon`?, `oda`?, `tmc`?, `ews`?, `refusal`? | when it changes, each second at most |
+| `rds` | yes | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty: {code, name}`, `ptyn: {text, corrected}`?, `tp`, `ta`, `music`, `region`, `health: {state, lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, each `{received, total}`, `af: {hz, announced}`, `clock: {year, month, day, hour, minute, offsetMinutes}`?, `eon: [{pi, ps, tp, ta, ptyCode, af}]`?, `oda: [{group, aid, message}]`?, `tmc: {announced, groups, confirmed, heardOnce, payloads}`?, `ews: {groups, text}`?, `refusal`? | for each `wfm` receiver, when it changes, each second at most |
 | `decoded` | yes | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields: [{key, value}]`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate`, `truncated`? | per message |
 | `wideband` | yes | `items: [{decoder, tap, hz, rateHz}]` | after opening whole, and when it changes |
 | `widebandEnded` | yes | `decoder`, `tap`, `reason` | when one ends that the client did not stop |
@@ -795,6 +795,27 @@ cannot overwrite each other. The gateway writes a new file and renames it.
 **Files.** `listRecordings`, `captureSettings` and, once it opens files,
 `openSource` accept only folders the desktop has allowed. A client cannot name
 any other path.
+
+**RDS.** The gateway reads every `wfm` receiver about once a second, less often
+with more than ten, and one it cannot read every 10 s. `pi`, `callSign`, `ps`,
+`rt`, `pty`, `tp`, `ta` and `music` are null until received, and so are `ps`, `ta`
+and `ptyCode` in `eon`. A character of `ps`, `rt` or `ptyn` that has not arrived
+is `·` (U+00B7), which no station can send; `segments` counts the parts that have.
+`ptyn.corrected` says some of its characters came through a repaired block and
+may be wrong. `health.state` is `stopped`, `retuning`, `noSubcarrier`,
+`acquiring`, `syncing` or `decoding`; `lock` is `unlocked`, `acquiring` or
+`locked`; `sync` is `hunting`, `preSync` or `synced`; `quality` is 0 to 1.
+`af.hz` holds 128 frequencies at most, and `announced` is how many the station
+says there are. `clock` is the station's own, in UTC, with its local offset in
+minutes. `eon` and `oda` hold 32 at most; in `eon`, `af` is a plain list of
+hertz. `group` is a name such as `8A`. `payloads` are the 24 most received
+confirmed traffic messages at most, in hexadecimal and not decoded. `refusal`
+says why there is nothing to read. The state of a receiver that goes or leaves
+`wfm` is no longer valid, and no event says so.
+
+`setRdsRegion` clears what was read when it changes the region. The last choice
+is kept for the client and is what new receivers start with; without one it is
+`rbds`.
 
 ## Versions
 
