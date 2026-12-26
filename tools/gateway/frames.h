@@ -26,7 +26,9 @@ enum class FrameType : std::uint8_t { Json = 0, Spectrum = 1, Sound = 2, Passban
 // Largest `length` accepted, by direction and by whether the client has
 // authenticated.
 inline constexpr std::size_t kMaxOpeningFrame = 4 * 1024;
-inline constexpr std::size_t kMaxClientFrame = 256 * 1024;
+// Only importMemories may be longer than kMaxCommand.
+inline constexpr std::size_t kMaxClientFrame = 2 * 1024 * 1024;
+inline constexpr std::size_t kMaxCommand = 256 * 1024;
 inline constexpr std::size_t kMaxGatewayFrame = 8 * 1024 * 1024;
 
 struct Frame {
@@ -116,6 +118,11 @@ struct PassbandRow {
 
 // ---- Type 4: image rows -------------------------------------------------------
 
+// The picture lost rows on their way out since its last frame.
+inline constexpr std::uint16_t kImageLost = 1;
+
+// No rows at all is the end of the picture, or of one sent again: first_row is
+// then how many rows there are.
 struct ImageRows {
     std::uint32_t image = 0;
     std::uint32_t first_row = 0;
@@ -123,6 +130,10 @@ struct ImageRows {
     std::uint32_t width = 0;
     std::uint8_t colour = 0;  // 0 grey, 1 RGB
     Bytes px;
+    std::uint16_t flags = 0;
+    // Not sent: the picture starts over with this frame, so what was lost of it
+    // before no longer counts.
+    bool restart = false;
 };
 [[nodiscard]] Bytes encode_image(const ImageRows& rows);
 [[nodiscard]] Expected<ImageRows> decode_image(ByteView body);

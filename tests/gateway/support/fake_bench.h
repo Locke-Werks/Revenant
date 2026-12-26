@@ -42,6 +42,7 @@ public:
     std::map<std::string, std::string> states;     // the last of each key
     std::vector<std::string> said;
     std::vector<ImageRows> images;
+    std::size_t image_bytes_waiting = 0;
     std::vector<rpc::Transcript> passed;
     std::vector<std::pair<std::uint32_t, std::string>> closed;  // vrx and cause
     std::set<std::uint32_t> passbands;
@@ -93,6 +94,7 @@ public:
     void untell(std::string_view key) override { states.erase(std::string(key)); }
     void say(std::string event) override { said.push_back(std::move(event)); }
     void image(ImageRows rows) override { images.push_back(std::move(rows)); }
+    std::size_t images_waiting() const override { return image_bytes_waiting; }
     Later later() override;
     std::optional<std::string> kept(std::string_view name) const override;
     Status keep(std::string_view name, std::optional<std::string> json) override;

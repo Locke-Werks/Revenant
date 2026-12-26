@@ -144,6 +144,9 @@ public:
     };
     void stream_stats(std::function<void(Answer<StreamStats>)> reply);
 
+    // Bench::images_waiting().
+    void set_images_waiting(std::size_t bytes);
+
     // What the client in the foreground wants to see, taken up by the next
     // tick.
     struct Interest {

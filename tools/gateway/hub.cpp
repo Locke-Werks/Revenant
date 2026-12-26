@@ -814,6 +814,9 @@ bool Hub::message(LineId id, std::string_view json)
     if (!refusal) {
         refusal = check_args(command, radio_.operation(command.op));
     }
+    if (!refusal && json.size() > kMaxCommand && command.op != "importMemories") {
+        refusal = Refusal{code::kBadArgs, "This command is too long."};
+    }
     if (refusal) {
         send(*seat, error_reply(command.id, *refusal));
         return true;
@@ -1508,6 +1511,8 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
         claim(*seat, rpc::LoginMode::Claim, true);
     }
     if (held_ && due(radio_due_, 100ms)) {
+        const Seat* to = listener();
+        radio_.set_images_waiting(to != nullptr ? to->line->queue.image_bytes() : 0);
         radio_.tick();
     }
     Seat* seat = listener();

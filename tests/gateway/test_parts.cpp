@@ -1,0 +1,418 @@
+// What the hub and the radio do for a part, against a scripted engine: the
+// commands reach it, what it tells is kept for a client that comes back, and
+// what it wants from the engine outlives a receiver's mode and the engine.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "tests/gateway/support/fake_client.h"
+#include "tests/support/temp_path.h"
+#include "tools/gateway/hub.h"
+
+using namespace revenant;
+using namespace revenant::gateway;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr Argument kEcho[] = {{"text", Kind::Text, true, 0, 16}};
+constexpr Operation kOps[] = {{"echo", kEcho}, {"fetch", {}, true}, {"addOne"}};
+
+// Notes what it hears, and does on the lane what a test asks for.
+class Probe final : public Part {
+public:
+    std::vector<std::string> log;  // on the lane
+
+    std::string_view name() const override { return "probe"; }
+    std::span<const Operation> operations() const override { return kOps; }
+
+    Answer<Outcome> run(const webgate::Command& c, Bench& bench) override
+    {
+        if (c.op == "addOne") {
+            auto opened = bench.open({}, 100'250'000);
+            if (!opened) {
+                return std::unexpected(opened.error());
+            }
+            return Outcome{.receiver = *opened};
+        }
+        bench.tell("echo", std::format(R"({{"event":"echo","text":"{}"}})", *c.get_string("text")),
+                   R"({"event":"echo","changed":true})");
+        return Outcome{.json = R"({"done":true})"};
+    }
+    Answer<Job> begin(const webgate::Command&, Bench&) override
+    {
+        return Job{.work = [](rpc::Client& client) -> Answer<std::string> {
+                       return client.info() ? Answer<std::string>("fetched")
+                                            : refuse(code::kRefused, "no");
+                   },
+                   .after = [](Answer<std::string> got, Bench&) -> Answer<Outcome> {
+                       return Outcome{.json = std::format(R"({{"got":"{}"}})", *got)};
+                   }};
+    }
+    void started(Bench& bench) override
+    {
+        log.push_back("started");
+        bench.tell("greeting", R"({"event":"greeting"})");
+    }
+    void stopped() override { log.push_back("stopped"); }
+    void reset() override { log.push_back("reset"); }
+    void leaving(Bench&) override { log.push_back("leaving"); }
+    void receivers_changed(Bench&) override { log.push_back("receivers"); }
+    void source_changed(Bench&) override { log.push_back("source"); }
+    void receiver_gone(Bench&, std::uint32_t vrx, std::string_view cause) override
+    {
+        log.push_back(std::format("gone {} {}", vrx, cause));
+    }
+    void commanded(Bench&, const webgate::Command& c, const Outcome&) override
+    {
+        log.push_back("commanded " + c.op);
+    }
+    void decoded(Bench&, std::uint32_t vrx, const rpc::DecodedMessage& m, std::int64_t) override
+    {
+        log.push_back(std::format("decoded {} {} {}", vrx, m.text, m.dropped_before));
+    }
+    void decoder_ended(Bench&, std::uint32_t vrx, const std::string& d, const std::string&) override
+    {
+        log.push_back(std::format("ended {} {}", vrx, d));
+    }
+    void passband(Bench&, std::uint32_t vrx, const rpc::PassbandFrame&, std::int64_t) override
+    {
+        log.push_back(std::format("passband {}", vrx));
+    }
+    std::optional<Answer<std::string>> source_address(Bench&, const std::string& uri) override
+    {
+        if (uri == "file:known") {
+            return Answer<std::string>("file:C:/Recordings/known.cs16");
+        }
+        return std::nullopt;
+    }
+    bool detecting = false;
+    bool wants_detections() const override { return detecting; }
+    void detections(Bench&, const rpc::DetectionList& list, std::uint64_t) override
+    {
+        log.push_back(std::format("detections {}", list.detections.size()));
+    }
+    Clock::time_point ticked{};
+    std::function<void(Bench&)> todo;
+    void tick(Bench& bench, Clock::time_point) override
+    {
+        const std::unique_lock lock(mutex);
+        if (todo) {
+            todo(bench);
+            todo = nullptr;
+            finished.notify_all();
+        }
+    }
+    std::mutex mutex;
+    std::condition_variable finished;
+};
+
+struct PhoneLine final : Line {
+    void wake() override {}
+    void finish(std::string_view reason) override { ended = reason; }
+    std::string ended;
+};
+
+struct Rig {
+    std::filesystem::path folder = revenant::test::unique_temp_path("revenant-gateway-parts");
+    std::mutex mutex;
+    std::condition_variable posted;
+    std::deque<std::function<void()>> tasks;
+    std::vector<gateway::test::FakeClient*> clients;  // the lane's, newest last
+    std::unique_ptr<DeviceStore> devices;
+    Probe* probe = nullptr;
+    std::unique_ptr<Hub> hub;
+    std::vector<std::string> received;  // JSON the client got
+    std::vector<Device> paired;
+    std::uint64_t next_id = 100;
+
+    Rig()
+    {
+        std::filesystem::create_directories(folder);
+        devices = std::move(*DeviceStore::open(folder));
+        for (const char* name : {"One", "Two"}) {
+            paired.push_back(*devices->pair(SigningKey::generate().public_key(), name, 1));
+        }
+        RadioConfig config;
+        config.connect = [this](rpc::LoginMode, const std::string&) -> Expected<ClientPtr> {
+            auto client = std::make_unique<gateway::test::FakeClient>();
+            rpc::SourceDescriptor d;
+            d.uri = "synthetic:";
+            client->descriptor = d;
+            client->engine_info.source_center = 100'000'000;
+            client->engine_info.source_rate = 2'400'000;
+            client->engine_info.source_epoch = 1;
+            const std::lock_guard lock(mutex);
+            clients.push_back(client.get());
+            return ClientPtr(std::move(client));
+        };
+        config.observe = []() -> Expected<ClientPtr> { return fail("nothing to see"); };
+        const auto nothing = [](std::string_view) { return std::optional<std::string>(); };
+        auto part = std::make_unique<Probe>();
+        probe = part.get();
+        Parts parts;
+        parts.push_back(std::move(part));
+        hub = std::make_unique<Hub>(
+            std::move(config), HubTiming{}, *devices, DesktopReaders{nothing, nothing, {}},
+            [this](std::function<void()> task) {
+                {
+                    const std::lock_guard lock(mutex);
+                    tasks.push_back(std::move(task));
+                }
+                posted.notify_all();
+            },
+            std::move(parts));
+    }
+    ~Rig()
+    {
+        hub->stop();
+        hub->join();
+        hub.reset();
+        devices.reset();
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+    }
+
+    LineId attach(std::size_t who, PhoneLine& line, std::string resume = {})
+    {
+        Opened opened;
+        opened.device = paired[who];
+        opened.id = next_id++;
+        opened.resume = std::move(resume);
+        return hub->attach(opened, {}, line);
+    }
+
+    // The loop's own work until something is so, or not within 5 s.
+    [[nodiscard]] bool until(PhoneLine& line, const std::function<bool()>& so)
+    {
+        const auto end = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < end) {
+            std::deque<std::function<void()>> batch;
+            {
+                std::unique_lock lock(mutex);
+                posted.wait_for(lock, 10ms, [this] { return !tasks.empty(); });
+                batch.swap(tasks);
+            }
+            for (auto& task : batch) {
+                task();
+            }
+            hub->tick(Hub::Clock::now());
+            while (auto frame = line.queue.next()) {
+                if ((*frame)[4] == 0) {
+                    received.emplace_back(frame->begin() + 5, frame->end());
+                }
+            }
+            if (so()) {
+                return true;
+            }
+        }
+        return false;
+    }
+    [[nodiscard]] std::size_t count(std::string_view text) const
+    {
+        return static_cast<std::size_t>(std::ranges::count_if(
+            received, [&](const std::string& m) { return m.find(text) != std::string::npos; }));
+    }
+    [[nodiscard]] bool gets(PhoneLine& line, std::string_view text)
+    {
+        return until(line, [&] { return count(text) != 0; });
+    }
+    // The reply to one command.
+    std::string ask(LineId id, PhoneLine& line, std::string_view op, std::string_view args = "{}")
+    {
+        const std::uint64_t n = next_id++;
+        REQUIRE(hub->message(id, std::format(R"({{"id":{},"op":"{}","args":{}}})", n, op, args)));
+        const std::string start = std::format(R"({{"id":{},)", n);
+        std::string reply;
+        REQUIRE(until(line, [&] {
+            for (const std::string& m : received) {
+                if (m.starts_with(start)) {
+                    reply = m;
+                }
+            }
+            return !reply.empty();
+        }));
+        return reply;
+    }
+    // Something done on the lane, between two of its tasks.
+    void on_lane(PhoneLine& line, std::function<void(Bench&)> what)
+    {
+        {
+            const std::lock_guard lock(probe->mutex);
+            probe->todo = std::move(what);
+        }
+        REQUIRE(until(line, [&] {
+            const std::unique_lock lock(probe->mutex, std::try_to_lock);
+            return lock && !probe->todo;
+        }));
+    }
+    [[nodiscard]] bool heard(PhoneLine& line, const std::string& text)
+    {
+        for (int i = 0; i < 100; ++i) {
+            bool there = false;
+            on_lane(line, [&](Bench&) { there = std::ranges::find(probe->log, text) != probe->log.end(); });
+            if (there) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+[[nodiscard]] std::uint32_t vrx_in(const std::string& reply)
+{
+    const auto at = reply.find(R"("vrx":)");
+    REQUIRE(at != std::string::npos);
+    return static_cast<std::uint32_t>(std::stoul(reply.substr(at + 6)));
+}
+
+}  // namespace
+
+TEST_CASE("A part's commands and what it tells", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+
+    CHECK(rig.ask(id, line, "echo", R"({"text":""})").find("bad_args") != std::string::npos);
+    CHECK(rig.ask(id, line, "echo", R"({"text":"one"})").find(R"("done":true)") != std::string::npos);
+    CHECK(rig.ask(id, line, "fetch").find(R"("got":"fetched")") != std::string::npos);
+    CHECK(rig.count(R"("text":"one")") == 1);
+
+    // The same again is no news; another is told as the change it is.
+    static_cast<void>(rig.ask(id, line, "echo", R"({"text":"one"})"));
+    CHECK(rig.count(R"("changed":true)") == 0);
+    static_cast<void>(rig.ask(id, line, "echo", R"({"text":"two"})"));
+    CHECK(rig.count(R"("changed":true)") == 1);
+    CHECK(rig.count(R"("text":"two")") == 0);
+
+    // A new connection of the same client gets the whole of each.
+    rig.hub->detach(id);
+    rig.received.clear();
+    PhoneLine again;
+    const LineId next = rig.attach(0, again);
+    REQUIRE(rig.gets(again, R"("text":"two")"));
+    CHECK(rig.count(R"("event":"greeting")") == 1);
+    CHECK(rig.heard(again, "commanded echo"));
+
+    // Another client starts over, and the reply comes after its state.
+    rig.received.clear();
+    PhoneLine other;
+    const LineId second = rig.attach(1, other);
+    const std::string held = rig.ask(second, other, "takeOver");
+    CHECK(held.find(R"("held":true)") != std::string::npos);
+    CHECK(rig.count(R"("event":"greeting")") == 1);
+    CHECK(rig.count(R"("event":"echo")") == 0);
+    CHECK(rig.heard(other, "leaving"));
+    CHECK(rig.heard(other, "reset"));
+    rig.hub->detach(next);
+    rig.hub->detach(second);
+}
+
+TEST_CASE("What a part wants outlives the mode and the engine", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+    const std::uint32_t vrx =
+        vrx_in(rig.ask(id, line, "addVrx", R"({"hz":100500000,"mode":"nfm"})"));
+
+    std::uint64_t first = 0;
+    rig.on_lane(line, [&](Bench& bench) {
+        CHECK(bench.want_decoder("probe", vrx, "pocsag", true));
+        bench.want_passband("probe", vrx, true);
+        CHECK(bench.wanted_decoders("probe", vrx) == std::vector<std::string>{"pocsag"});
+        CHECK(bench.wanted_decoders("other", vrx).empty());
+        first = bench.receiver(vrx)->engine;
+        auto& fake = *rig.clients.back();
+        rpc::DecodedMessage m;
+        m.text = "hello";
+        fake.decoding.at({first, "pocsag"}).message(m);
+        fake.passbands.at(first)({});
+    });
+    CHECK(rig.heard(line, std::format("decoded {} hello 0", vrx)));
+    CHECK(rig.heard(line, std::format("passband {}", vrx)));
+
+    // Another engine receiver under the same number.
+    CHECK(vrx_in(rig.ask(id, line, "setMode", std::format(R"({{"vrx":{},"mode":"am"}})", vrx))) ==
+          vrx);
+    rig.on_lane(line, [&](Bench& bench) {
+        const std::uint64_t second = bench.receiver(vrx)->engine;
+        CHECK(second != first);
+        auto& fake = *rig.clients.back();
+        CHECK(fake.decoding.contains({second, "pocsag"}));
+        CHECK(fake.passbands.contains(second));
+        CHECK_FALSE(bench.vrx_of(first).has_value());
+        fake.decoding.at({second, "pocsag"}).ended("no signal");
+    });
+    CHECK(rig.heard(line, std::format("ended {} pocsag", vrx)));
+    CHECK(rig.gets(line, R"("decoderError":"no signal")"));
+
+    // The engine goes away and comes back with none of it.
+    rig.on_lane(line, [&](Bench&) { rig.clients.back()->gone = true; });
+    REQUIRE(rig.until(line, [&] { return rig.count(R"("event":"greeting")") == 2; }));
+    CHECK(rig.heard(line, "stopped"));
+    rig.on_lane(line, [&](Bench& bench) {
+        const auto at = bench.receiver(vrx);
+        REQUIRE(at.has_value());
+        CHECK(rig.clients.back()->decoding.contains({at->engine, "pocsag"}));
+        CHECK(rig.clients.back()->passbands.contains(at->engine));
+        CHECK(bench.want_decoder("probe", vrx, "pocsag", false));
+        bench.want_passband("probe", vrx, false);
+        CHECK(rig.clients.back()->decoding.empty());
+        CHECK(rig.clients.back()->passbands.empty());
+    });
+
+    static_cast<void>(rig.ask(id, line, "removeVrx", std::format(R"({{"vrx":{}}})", vrx)));
+    CHECK(rig.heard(line, std::format("gone {} client", vrx)));
+    rig.hub->detach(id);
+}
+
+TEST_CASE("Receivers a part opens, and addresses it knows", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+    const std::uint32_t vrx = vrx_in(rig.ask(id, line, "addOne"));
+    CHECK(rig.gets(line, R"("event":"vrx")"));
+    rig.on_lane(line, [&](Bench& bench) {
+        CHECK(bench.receiver(vrx)->receiver->hz == 100'250'000);
+        const auto moved = bench.change(vrx, [](rpc::VrxParams& p) { p.squelch_dbfs = -50.0; });
+        REQUIRE(moved.has_value());
+        CHECK(moved->params.squelch_dbfs == -50.0);
+        bench.mark(vrx, [](Receiver& r) { r.aft = true; });
+    });
+    CHECK(rig.gets(line, R"("aft":true)"));
+    rig.on_lane(line, [&](Bench& bench) { CHECK(bench.close(vrx, "callEnded", "It was over.")); });
+    CHECK(rig.gets(line, R"("cause":"callEnded")"));
+
+    CHECK(rig.ask(id, line, "openSource", R"({"uri":"file:C:/other.cs16"})").find("refused") !=
+          std::string::npos);
+    CHECK(rig.ask(id, line, "openSource", R"({"uri":"file:known"})").find(R"("ok":true)") !=
+          std::string::npos);
+
+    // Detections come with the client in the background too.
+    static_cast<void>(rig.ask(id, line, "foreground", R"({"on":false})"));
+    rig.on_lane(line, [&](Bench&) { rig.probe->detecting = true; });
+    CHECK(rig.heard(line, "detections 0"));
+    rig.on_lane(line, [&](Bench& bench) {
+        CHECK(bench.keep("probe:x", "7"));
+        CHECK(bench.kept("probe:x") == "7");
+        CHECK(bench.keep("probe:x", {}));
+        CHECK_FALSE(bench.kept("probe:x").has_value());
+    });
+    rig.hub->detach(id);
+}

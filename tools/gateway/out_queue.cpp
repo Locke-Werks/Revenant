@@ -54,9 +54,21 @@ void OutQueue::history(SpectrumRow row)
     ++history_waiting_;
 }
 
-void OutQueue::image(const ImageRows& rows)
+void OutQueue::image(ImageRows rows)
 {
-    pictures_.push_back({encode_frame(FrameType::Image, encode_image(rows)), false});
+    if (rows.restart) {
+        lossy_.erase(rows.image);
+    }
+    if (rows.rows != 0 && image_bytes_ + rows.px.size() > kMaxImageBytes) {
+        lossy_.insert(rows.image);
+        return;
+    }
+    if (lossy_.erase(rows.image) != 0) {
+        rows.flags |= kImageLost;
+    }
+    Bytes frame = encode_frame(FrameType::Image, encode_image(rows));
+    image_bytes_ += frame.size();
+    pictures_.push_back({std::move(frame), false});
 }
 
 void OutQueue::forget_view(std::uint8_t view) { rows_.erase(view); }
@@ -69,6 +81,8 @@ void OutQueue::forget_pictures()
     passbands_.clear();
     pictures_.clear();
     history_waiting_ = 0;
+    image_bytes_ = 0;
+    lossy_.clear();
 }
 
 bool OutQueue::empty() const
@@ -122,7 +136,11 @@ std::optional<Bytes> OutQueue::next()
     if (!pictures_.empty()) {
         Picture picture = std::move(pictures_.front());
         pictures_.pop_front();
-        history_waiting_ -= picture.history ? 1U : 0U;
+        if (picture.history) {
+            --history_waiting_;
+        } else {
+            image_bytes_ -= picture.frame.size();
+        }
         return std::move(picture.frame);
     }
     return std::nullopt;

@@ -268,7 +268,7 @@ Bytes encode_image(const ImageRows& rows)
     w.u32(rows.image);
     w.u32(rows.first_row);
     w.u16(rows.rows);
-    w.u16(0);
+    w.u16(rows.flags);
     w.u32(rows.width);
     w.u8(rows.colour);
     w.bytes(rows.px);
@@ -282,7 +282,7 @@ Expected<ImageRows> decode_image(ByteView body)
     rows.image = r.u32();
     rows.first_row = r.u32();
     rows.rows = r.u16();
-    static_cast<void>(r.u16());
+    rows.flags = r.u16();
     rows.width = r.u32();
     rows.colour = r.u8();
     const std::uint64_t each = std::uint64_t{rows.width} * (rows.colour == 1 ? 3U : 1U);

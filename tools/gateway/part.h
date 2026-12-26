@@ -133,6 +133,8 @@ public:
     // Rows of a picture, under the same rule, and none while the client is in
     // the background.
     virtual void image(ImageRows rows) = 0;
+    // Bytes of image rows the client had not taken a moment ago.
+    [[nodiscard]] virtual std::size_t images_waiting() const = 0;
 
     // ---- Time
     // Runs a task on the lane, from any thread, unless this session has ended

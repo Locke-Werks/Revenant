@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <string>
+#include <vector>
 
 #include "tools/gateway/out_queue.h"
 
@@ -127,6 +128,55 @@ TEST_CASE("A client that stops reading overflows by count or by bytes", "[gatewa
         bytes.json(large);
     }
     CHECK(bytes.overflowed());
+}
+
+TEST_CASE("Image rows wait up to a bound and then are dropped", "[gateway][queue]")
+{
+    OutQueue queue;
+    ImageRows rows;
+    rows.image = 1;
+    rows.width = 1024 * 1024;
+    rows.rows = 1;
+    rows.px.assign(1024 * 1024, 7);
+    for (int i = 0; i < 60; ++i) {
+        queue.image(rows);
+    }
+    // The end is told whatever waits, and that rows are missing.
+    ImageRows end;
+    end.image = 1;
+    end.first_row = 60;
+    end.width = rows.width;
+    queue.image(end);
+    std::size_t frames = 0;
+    std::vector<ImageRows> got;
+    while (const auto frame = queue.next()) {
+        got.push_back(*decode_image(ByteView(*frame).subspan(5)));
+        ++frames;
+    }
+    CHECK(frames == 48);
+    CHECK(got[46].flags == 0);
+    CHECK(got.back().rows == 0);
+    CHECK(got.back().first_row == 60);
+    CHECK(got.back().flags == kImageLost);
+    CHECK(queue.image_bytes() == 0);
+    // What was sent makes room again, and so does going to the background.
+    queue.image(rows);
+    CHECK(queue.next().has_value());
+    for (int i = 0; i < 60; ++i) {
+        queue.image(rows);
+    }
+    queue.forget_pictures();
+    queue.image(rows);
+    CHECK(queue.next().has_value());
+    // One that starts over has lost nothing yet.
+    for (int i = 0; i < 60; ++i) {
+        queue.image(rows);
+    }
+    while (queue.next()) {
+    }
+    rows.restart = true;
+    queue.image(rows);
+    CHECK(decode_image(ByteView(*queue.next()).subspan(5))->flags == 0);
 }
 
 TEST_CASE("The row rate halves under loss and comes back", "[gateway][queue]")

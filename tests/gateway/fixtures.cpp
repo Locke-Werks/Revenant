@@ -183,6 +183,28 @@ struct Member {
     return f;
 }
 
+[[nodiscard]] rpc::PassbandFrame example_symbols(rpc::SymbolKind kind)
+{
+    rpc::PassbandFrame f;
+    rpc::SymbolScope s;
+    s.kind = kind;
+    s.symbol_rate_hz = 4800.0;
+    s.error_rms = 0.045F;
+    s.timing_offset = -0.12F;
+    s.rate_error_ppm = 1.5F;
+    if (kind == rpc::SymbolKind::Levels) {
+        s.points = {2.94F, -1.02F, 0.98F, -3.05F};
+        s.ideal = {-3.0F, -1.0F, 1.0F, 3.0F};
+        s.eye_trace_length = 4;
+        s.eye = {2.9F, 2.1F, -0.4F, -1.0F, -1.0F, 0.2F, 0.7F, 1.0F};
+    } else {
+        s.points = {0.71F, 0.69F, -0.72F, 0.7F};
+        s.ideal = {0.707F, 0.707F, -0.707F, 0.707F, -0.707F, -0.707F, 0.707F, -0.707F};
+    }
+    f.symbols = s;
+    return f;
+}
+
 [[nodiscard]] rpc::DetectionList example_detections()
 {
     rpc::Detection station;
@@ -360,15 +382,22 @@ void add_frames(std::map<std::string, std::string>& files)
     band.audio_step_db = 0.25F;
     passband("passband-raw-audio", band);
 
-    const ImageRows image{5, 16, 2, 2, 1, {255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9}};
-    add("image", encode_frame(FrameType::Image, encode_image(image)),
-        JsonObject()
-            .add_u64("image", image.image)
-            .add_u64("firstRow", image.first_row)
-            .add_u64("rows", image.rows)
-            .add_u64("width", image.width)
-            .add_u64("colour", image.colour)
-            .add_raw("px", base64_field(image.px)));
+    const auto image_frame = [&](std::string_view name, const ImageRows& image) {
+        add(name, encode_frame(FrameType::Image, encode_image(image)),
+            JsonObject()
+                .add_u64("image", image.image)
+                .add_u64("firstRow", image.first_row)
+                .add_u64("rows", image.rows)
+                .add_u64("flags", image.flags)
+                .add_u64("width", image.width)
+                .add_u64("colour", image.colour)
+                .add_raw("px", base64_field(image.px)));
+    };
+    const Bytes four{255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9};
+    image_frame("image", {5, 16, 2, 2, 1, four});
+    image_frame("image-after-loss", {5, 40, 2, 2, 1, four, kImageLost});
+    image_frame("image-end", {5, 42, 0, 2, 1, {}});
+    image_frame("image-end-after-loss", {5, 42, 0, 2, 1, {}, kImageLost});
 
     refuse_frame("length-zero", {0, 0, 0, 0}, "a length of 0 closes the connection");
     refuse_frame("length-over-limit", {1, 0, 128, 0, 0},
@@ -504,7 +533,7 @@ std::vector<CommandCase> command_cases()
     valid("restartEngine", "");
     valid("streamStats", "",
           R"({"audio":[{"vrx":3,"framesDropped":0,"dropEvents":0,"backlogFrames":2}],)"
-          R"("decoders":[],"mix":{"lateFrames":0,"realigned":0},"rows":{"sent":600,"replaced":3}})");
+          R"("decoders":[{"vrx":3,"decoder":"pocsag","messagesDropped":0,"backlog":1}],"mix":{"lateFrames":0,"realigned":0},"rows":{"sent":600,"replaced":3}})");
     valid("listSources", "", example_sources());
     valid("labelSource", R"({"serial":"00000001","label":"Roof"})",
           R"({"serial":"00000001","label":"Roof"})");
@@ -624,9 +653,16 @@ std::vector<EventCase> event_cases()
                                               "99.5 MHz is outside the new span.")},
         {"vrxStatus with a fault", receiver_status_event(3, "The sound stopped.")},
         {"vrxStatus recovered", receiver_status_event(3, "")},
+        {"vrxStatus with a decoder that ended",
+         receiver_status_event(3, "", "pocsag", "The decoder stopped.")},
         {"meter", meter_event({{3, -41.25, true, 0}, {4, -97.5, false, 2}})},
         {"mix", mix_event({{3, example_receiver().mix}, {4, example_clamped().mix}}, 6.0)},
         {"passbandInfo", passband_info_event(4, example_passband())},
+        {"passbandInfo with nothing to mark", passband_info_event(4, {})},
+        {"passbandInfo with symbols and an eye",
+         passband_info_event(4, example_symbols(rpc::SymbolKind::Levels), true)},
+        {"passbandInfo with a constellation",
+         passband_info_event(4, example_symbols(rpc::SymbolKind::Constellation), true)},
         {"detections", detections_event(
                            detections, 200, [](const rpc::Detection&) { return true; }, to_ns)},
         {"detections with a fault", detections_error_event("The detector is off.")},

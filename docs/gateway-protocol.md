@@ -15,8 +15,7 @@ talks to the engine.
 **Status.** The page describes all of version 1, and the gateway serves part of
 it. In the tables, "yes" under "served" is what it answers or sends now.
 "planned" is not there yet: a planned op answers `unknown_op` and a planned
-event is never sent. `kServedOps` in `tools/gateway/wire.cpp` is the list of
-served ops. What is planned may still change before it is served.
+event is never sent. What is planned may still change before it is served.
 
 - [Transport](#transport)
 - [Opening](#opening): `hello`, `pair`, `auth`
@@ -72,11 +71,11 @@ lengths:
 
 | direction | before `auth` or `pair` succeeds | after |
 | --- | --- | --- |
-| client to gateway | 4 KiB | 256 KiB |
+| client to gateway | 4 KiB | 2 MiB |
 | gateway to client | 4 KiB | 8 MiB |
 
-A longer frame, or length 0, closes the connection. The planned
-`importMemories` needs a larger limit than 256 KiB, which will come with it.
+A longer frame, or length 0, closes the connection. Only `importMemories` may be
+longer than 256 KiB; any other command that is gets `bad_args`.
 
 ## Opening
 
@@ -210,7 +209,7 @@ out when there are none. The reply is one of:
 ```
 
 `message` is a sentence fit to show. After opening, `code` is one of `bad_args`,
-`unknown_op`, `no_lease`, `no_engine`, `no_source`, `gone` (no such receiver),
+`unknown_op`, `no_lease`, `no_engine`, `no_source`, `gone` (no such receiver or picture),
 `refused` (the engine or the radio said no), `timeout` and `busy`.
 
 The checks come in this order: `unknown_op`, `bad_args`, `no_lease`, then the
@@ -260,7 +259,7 @@ client can put either back.
 | `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
 | `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
 | `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
-| `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned}, rows: {sent, replaced}}`; `decoders` is empty for now |
+| `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned}, rows: {sent, replaced}}` |
 
 ### Radio
 
@@ -315,8 +314,8 @@ edgeLimitHz, clamped, clampReason?, squelchDbfs, agcEnabled, demodRateHz,
 audioRateHz, transcribe, transcribing, decoders, mix, noise, aft, autoFilter,
 replay, openedBy}`
 
-It always has all of these but `clampReason`. While the ops behind them are
-planned, `aft` and `autoFilter` are false and `decoders` is empty.
+It always has all of these but `clampReason`. `decoders` are the ones
+`setDecoders` turned on.
 
 `lowHz` and `highHz` are the edges asked for, signed offsets from `hz`. `mix` is
 `{gainDb, muted, solo, spatial}`. `noise` is `{blanker, blankerDb, notches,
@@ -344,8 +343,6 @@ which are actions and have no value to report. `openedBy` is `client`, `other`,
 
 Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
-`setNoise` is planned, and the `noise` argument of `addVrx` is served.
-
 ### Sound, speech and decoders
 
 | op | served | args | result |
@@ -362,36 +359,32 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
 ### Digital voice and trunking
 
-All planned.
-
-| op | args | result |
-| --- | --- | --- |
-| `autoDv` | `on` | `{on, follow}`; turning it on ends following |
-| `autoVoice` | `on` | `{on}` |
-| `trunkFollow` | `vrx`, `on`, `maxFollowers`? (1 to 16) | `{vrx, on, maxFollowers, autoDv}`; turning it on ends Auto DV |
-| `setTrunkRules` | `allow`?, `deny`?, `priority`?, `solo`? (one talkgroup, or null) | `{allow, deny, priority, solo, skipped}` |
-| `setTrunkAliases` | `items`: `[{system, talkgroup, alias}]`; none to read | `{items}` |
-| `clearCalls` | none | `{}` |
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `autoDv` | planned | `on` | `{on, follow}`; turning it on ends following |
+| `autoVoice` | planned | `on` | `{on}` |
+| `trunkFollow` | planned | `vrx`, `on`, `maxFollowers`? (1 to 16) | `{vrx, on, maxFollowers, autoDv}`; turning it on ends Auto DV |
+| `setTrunkRules` | planned | `allow`?, `deny`?, `priority`?, `solo`? (one talkgroup, or null) | `{allow, deny, priority, solo, skipped}` |
+| `setTrunkAliases` | planned | `items`: `[{system, talkgroup, alias}]`; none to read | `{items}` |
+| `clearCalls` | planned | none | `{}` |
 
 ### Library
 
-All planned.
-
-| op | args | result |
-| --- | --- | --- |
-| `listRecordings` | `filter`? | S. `{folder, items: [{uri, name, bytes, centerHz, sampleRate, format, durationNs, notes, refusal?, lastOpened?}], recent}` |
-| `captureCatalog` | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], capturedNs, bytes, rootBytes, inProgress, problems}` |
-| `captureSearch` | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded, replayUri}], matched, skipped}` |
-| `captureOccupancy` | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
-| `captureSettings` | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | the values, `problems` for each field, `needsRestart` |
-| `setTimeShift` | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
-| `startReplay` | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
-| `stopReplay` | none | as `timeShift` |
-| `listMemories` | none | `{revision, items, scanLists, presets, path, writable, fault?}` |
-| `saveMemory` | `item`, `revision`; an `id` in it replaces that one | `{revision, item}` |
-| `deleteMemory` | `ids`, `revision` | `{revision, items}`, the ones removed |
-| `importMemories` | `name`, `data` (base64), `commit` | `{revision, added, skipped, problems, preview}`; nothing is written while `commit` is false |
-| `exportMemories` | `format` (`json`, `chirp`), `ids`? | `{name, data}` |
+| op | served | args | result |
+| --- | --- | --- | --- |
+| `listRecordings` | planned | `filter`? | S. `{folder, items: [{uri, name, bytes, centerHz, sampleRate, format, durationNs, notes, refusal?, lastOpened?}], recent}` |
+| `captureCatalog` | planned | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], capturedNs, bytes, rootBytes, inProgress, problems}` |
+| `captureSearch` | planned | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded, replayUri}], matched, skipped}` |
+| `captureOccupancy` | planned | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
+| `captureSettings` | planned | `on`?, `folder`?, `retainBytes`?, `maxAgeSeconds`?, or none to read | the values, `problems` for each field, `needsRestart` |
+| `setTimeShift` | planned | `seconds`?, `budgetBytes`? | the `timeShift` event's fields; empties the buffer unless nothing changed |
+| `startReplay` | planned | `atNs`, `speed`? (1 to 16) | S. as `timeShift` |
+| `stopReplay` | planned | none | as `timeShift` |
+| `listMemories` | planned | none | `{revision, items, scanLists, presets, path, writable, fault?}` |
+| `saveMemory` | planned | `item`, `revision`; an `id` in it replaces that one | `{revision, item}` |
+| `deleteMemory` | planned | `ids`, `revision` | `{revision, items}`, the ones removed |
+| `importMemories` | planned | `name`, `data` (base64), `commit` | `{revision, added, skipped, problems, preview}`; nothing is written while `commit` is false |
+| `exportMemories` | planned | `format` (`json`, `chirp`), `ids`? | `{name, data}` |
 
 ### Settings and plugins
 
@@ -424,10 +417,10 @@ none.
 | `sourceStats` | yes | `samplesDelivered`, `samplesLost`, `overrunEvents`, `directSampling`, `frontEnd: {state, slope, floorLiftDb}`, `impulse: {on, excised}`, `comb: {on, lock, lines, suppressionDb}`, `spur: {on}`, `peakDbfs`?, `capture: {on, segmentsWritten, bytesWritten, blocksDropped, retainedBytes, lastError}` | each second when changed |
 | `vrx` | yes | a receiver | for every receiver after opening, and when one changes |
 | `vrxRemoved` | yes | `vrx`, `hz`, `cause` (`client`, `outsideSpan`, `callEnded`, `engine`, `sourceClosed`), `reason` | when one goes |
-| `vrxStatus` | yes | `vrx`, `audioError`? | when sound fails, and without `audioError` when it recovers; `decoder`? and `decoderError`? are planned |
+| `vrxStatus` | yes | `vrx`, `audioError`?, `decoder`?, `decoderError`? | when sound fails, and with neither `audioError` nor `decoder` when it recovers; when a decoder ends by itself, with `decoder` and `decoderError`, which says nothing about the sound |
 | `meter` | yes | `items: [{vrx, levelDbfs, squelchOpen, dropped}]` | 10 a second for the lead, 4 for the rest, while in the foreground |
 | `mix` | yes | `items: [{vrx, gainDb, muted, solo, spatial}]`, `voiceGainDb` | when it changes |
-| `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb}]`, `audioBinHz`? | with the first passband frame, then 4 a second at most; `symbols`? and `eye`? are planned |
+| `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb}]`, `audioBinHz`?, `symbols`?, `eye`? | with the first passband frame, then 4 a second at most |
 | `detections` | yes | `items: [{id, centerHz, bandwidthHz, snrDb, confidence, marginConfidence, concentration, state, label, labelKind, labelConfidence, mayDrive, symbolRateHz?, hd?, firstSeenNs, lastSeenNs}]`, `thresholdDb`, `noiseFloorDbfs`, `total`, `decisions`; or an empty `items` and `error` | every 500 ms while in the foreground |
 | `settings` | yes | `items: [{name, value, source, scope}]`, `themes` | after opening and when one changes |
 | `calibration` | planned | as `getCalibration` | when it changes |
@@ -451,14 +444,25 @@ none.
 is one string of 1536 hexadecimal digits: 256 colours of six digits, RRGGBB,
 from the weakest level to the strongest.
 
+`symbols` and `eye` come when `passband` asked for `symbols` and the receiver has
+a digital signal to show. `symbols` is `{kind, rateHz, points, ideal, errorRms,
+timingOffset, rateErrorPpm}`. `kind` is `levels`, one number in `points` for each
+symbol, or `constellation`, I and Q by turns. `ideal` holds the places the
+symbols should be at, in the same form. `errorRms` is a fraction of the outermost
+of them, `timingOffset` is in symbols, `rateErrorPpm` is the sender's clock
+against this one. `eye` is `{traceLength, values}`: traces of `traceLength`
+numbers each, one after the other, each two symbols long with the moment of
+decision in the middle. 1024 numbers at most in `points` and `ideal` and 4096 in
+`values`, to three decimals.
+
 `labelKind` is `analog`, `digital`, `protocol` or `unknown`. `comb.lock` is
 `none`, `acquiring` or `locked`.
 
 After opening, the gateway sends `lease`, `engine` and, once the lease is held,
-`source`, `settings`, `vrx` for each receiver and `mix`. The planned state
-events, `dv`, `trunk`, `calls`, `talkgroups`, `timeShift`,
-`transcriptionStatus` and `rds`, join that list when they are served. A resumed
-session gets the same list, so a client never has to guess what it missed.
+`source`, `settings`, `vrx` for each receiver, `mix`, and what there is of
+`calibration`, `aft`, `transcriptionStatus`, `wideband`, `rds`, `bursts`, `dv`,
+`trunk`, `calls`, `talkgroups`, `timeShift` and `memories`. The planned ones join when
+they are served. A resumed session gets the same list, so a client never has to guess what it missed.
 
 While the gateway is still starting an engine, a client sees `engine` with
 `starting` first, and `lease` when it is known.
@@ -493,7 +497,7 @@ client's work.
 
 A row from `history` has the time it was received, not the time it was sent, and
 has no trace. Replay rows and live rows of one view are told apart by flag 2 and
-never mixed in one picture. Replay is planned, so flag 2 comes only with it.
+never mixed in one picture.
 
 ### Type 2: sound
 
@@ -531,20 +535,53 @@ by the pitch. Use the field.
 
 ### Type 4: image rows
 
-Planned: the format is fixed and in the fixtures, and none is sent yet.
-
 | offset | type | meaning |
 | --- | --- | --- |
 | 0 | u32 | `image` |
 | 4 | u32 | first row |
 | 8 | u16 | rows in this frame |
-| 10 | u16 | 0 |
+| 10 | u16 | flags: 1 rows of this picture were lost before this frame |
 | 12 | u32 | width |
 | 16 | u8 | colour: 0 grey, 1 RGB |
 | 17 | bytes | rows, `width` or `3 * width` bytes each |
 
-A row sent again replaces the earlier one. The height is not known until the
-picture closes.
+A row sent again replaces the earlier one. A row the decoder never delivered is
+black once a later one has come.
+
+A frame with 0 rows is an end frame, and its first row is the number of rows
+there are. One comes after the last row of a picture, complete or not, and one
+after the last row of a `getImage`. A picture that closes while it is being sent
+again gets one end frame for both. JSON goes ahead of pictures, so the `close`
+event can come before the last rows.
+
+**Missing rows.** The gateway drops new image rows when 48 MiB of them wait for
+the client. The picture's next frame then has flag 1, at the latest its end
+frame, which is never dropped. This is the same while the picture still arrives
+and after it has closed. A client that sees flag 1 marks the picture as missing
+rows and sends `getImage`, at once or when it wants the picture whole.
+
+After an accepted `getImage`, frames from before it may still arrive, some with
+flag 1. The first frame after the reply whose first row is 0 starts the picture
+over: the client drops the mark, then sets it again if that frame or a later one
+has flag 1. It does not ask again while it waits for that frame. Rows that arrive
+during a `getImage` are part of it or come as live rows, so none is left out.
+
+A picture is whole when its `close` event has come, the last frame received for
+it is an end frame whose first row is the event's `height`, and it is not marked.
+An end frame with fewer rows is no reason to ask by itself: more follows, or it
+has flag 1.
+
+`busy` means an earlier `getImage` has not been handed over yet: ask again after
+the next end frame, or after a second. `gone` means the picture is no longer
+kept, and the client keeps what it has. A picture that is cleared or pushed out
+during a `getImage` ends with an end frame with flag 1, and the next `getImage`
+is `gone`.
+
+**After the background or a new connection.** Rows that were waiting or came
+meanwhile are not sent and no flag tells of them. The client forgets any
+`getImage` it waits for, calls `listImages`, marks every picture in it that it
+does not have whole, and asks for them one after another. For a picture that
+closed meanwhile, `height` and `complete` are in `listImages`.
 
 ## Queues and priority
 
@@ -556,8 +593,9 @@ empty:
 2. JSON. More than 2000 messages or 4 MiB waiting closes the connection with
    `flood`.
 3. Pictures: one row waiting for each view and each passband, a newer row
-   replacing it, views and passbands by turns; then image rows and `history`,
-   which are never dropped to make room.
+   replacing it, views and passbands by turns; then image rows and `history`.
+   `history` is never dropped. With 48 MiB of image rows waiting new ones are
+   dropped, and the picture's next frame says so.
 
 About 64 KiB at most sits in the socket at once: the gateway stops writing while
 more than that is unacknowledged by the peer's TCP. A picture row can therefore
@@ -623,8 +661,6 @@ and says how many there are in `total`. For the planned `setDetection`,
 it, and `muted` wins over `solo`. `voiceGainDb` is 0 to 30 and applies to
 digital voice only. A soft limiter holds the sum under -1 dBFS.
 
-The rest of this section is about planned ops.
-
 **Auto DV and following** exclude each other: the reply of each says what became
 of the other.
 
@@ -671,7 +707,7 @@ are what the gateway does. Every key, code, address and name in them is invented
   the gateway closes without a word. `replies` has the successful reply.
 - `commands.json`: `valid` has examples of the served commands with their
   results, `result` null for `pong`, which has no reply. `invalid` has commands
-  with the error `code` each gets, planned ops among them.
+  with the error `code` each gets.
 - `events.json`: `valid` has examples of the served events. `skipped` has an
   event from a later version and `tolerated` one with an unknown field: a client
   ignores the first and reads the second.

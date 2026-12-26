@@ -8,7 +8,9 @@
 //      stopped reading: overflowed() turns true and the connection closes with
 //      "flood".
 //   3. Pictures. One row waiting for each view and each passband, a newer one
-//      taking its place; then image rows and history, which are never dropped.
+//      taking its place; then image rows and history. Neither is replaced, and
+//      past kMaxImageBytes waiting new image rows are dropped; the picture's
+//      next frame says so, and the frame that ends it is never dropped.
 //
 // A row that took another's place is flagged as following a gap, so the
 // client's picture shows the hole instead of closing it up.
@@ -24,6 +26,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 
 #include "tools/gateway/frames.h"
@@ -33,6 +36,8 @@ namespace revenant::gateway {
 inline constexpr std::size_t kMaxSoundQueued = 25;
 inline constexpr std::size_t kMaxJsonQueued = 2000;
 inline constexpr std::size_t kMaxJsonBytes = 4 * 1024 * 1024;
+// Room for the largest picture the gateway keeps, and what comes in beside it.
+inline constexpr std::size_t kMaxImageBytes = 48 * 1024 * 1024;
 
 class OutQueue {
 public:
@@ -41,7 +46,8 @@ public:
     void row(SpectrumRow row);
     void passband(const PassbandRow& row);
     void history(SpectrumRow row);
-    void image(const ImageRows& rows);
+    void image(ImageRows rows);
+    [[nodiscard]] std::size_t image_bytes() const { return image_bytes_; }
     // Rows from history() that have not gone yet. They are never dropped and
     // there can be megabytes, so nobody asks for more until this is false.
     [[nodiscard]] bool sending_history() const { return history_waiting_ != 0; }
@@ -78,6 +84,8 @@ private:
     };
     std::deque<Picture> pictures_;
     std::size_t history_waiting_ = 0;
+    std::size_t image_bytes_ = 0;
+    std::set<std::uint32_t> lossy_;  // pictures whose loss has not been told
     // The view served last, so two views share the line turn by turn.
     std::uint8_t last_view_ = 1;
     bool passband_turn_ = false;

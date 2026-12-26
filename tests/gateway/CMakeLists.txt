@@ -57,6 +57,10 @@ target_link_libraries(test_gateway_tls PRIVATE revenant_gateway_tls gateway_test
 revenant_gateway_test(test_gateway_media test_pictures.cpp test_sound.cpp)
 target_link_libraries(test_gateway_media PRIVATE revenant_gateway_session gateway_test_client)
 
+# What the hub and the radio do for a part, on a scripted engine.
+revenant_gateway_test(test_gateway_parts test_parts.cpp)
+target_link_libraries(test_gateway_parts PRIVATE revenant_gateway_session gateway_test_support)
+
 # A real gateway in front of a real engine on a synthetic source. No case may ask
 # for listSources: the engine opens every RTL-SDR it finds to describe it.
 revenant_gateway_test(test_gateway_session test_session.cpp)

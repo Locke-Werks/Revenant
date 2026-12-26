@@ -253,6 +253,7 @@ struct Radio::Impl final : Bench {
         std::make_shared<Newest<PassbandWishes>>();
     // Replies owed.
     std::atomic<std::size_t> owed = 0;
+    std::atomic<std::size_t> image_bytes = 0;
     // Commands not started yet that a newer one may replace, by what they act
     // on.
     struct Waiting {
@@ -286,6 +287,8 @@ struct Radio::Impl final : Bench {
     bool settling = false;
     // What the parts have still to hear.
     bool receivers_new = false;
+    bool decoders_due = false;
+    bool importing = false;  // on the loop
     bool receivers_dirty = false;
     std::string source_seen;
     std::vector<std::pair<std::uint32_t, std::string>> gone;
@@ -541,6 +544,7 @@ struct Radio::Impl final : Bench {
         for (auto& [vrx, held] : receivers) {
             rpc::VrxParams params = held.r.params;
             params.center = held.r.hz - source.center_hz;
+            params.timeshift_replay = false;  // this engine has nothing to replay
             const auto id = source.open ? add(params) : fail("no radio is open");
             if (!id) {
                 lost.push_back(vrx);
@@ -794,6 +798,9 @@ struct Radio::Impl final : Bench {
                 }
             }
         }
+        if (std::exchange(decoders_due, false)) {
+            apply_decoders();
+        }
         settling = false;
     }
 
@@ -868,7 +875,10 @@ struct Radio::Impl final : Bench {
                 return undo(set.error());
             }
         }
-        if (const auto removed = connection->remove_vrx(held.engine); !removed) {
+        // One on a replay that ended is gone already.
+        const bool was_replay = held.r.params.timeshift_replay && !params.timeshift_replay;
+        if (const auto removed = connection->remove_vrx(held.engine);
+            !removed && (!was_replay || rpc::timed_out(removed.error()))) {
             return undo(removed.error());
         }
         dropped.insert(held.engine);
@@ -883,7 +893,9 @@ struct Radio::Impl final : Bench {
         refill(held);
         apply_sound();
         apply_passbands();
-        apply_decoders();
+        // Not before the parts have seen the new mode: they may no longer want
+        // a decoder that cannot read it.
+        decoders_due = true;
         receivers_dirty = true;
         return Outcome{.receiver = held.r};
     }
@@ -971,23 +983,30 @@ struct Radio::Impl final : Bench {
             std::uint64_t start = 0;
         };
         const auto subscribed = connection->subscribe_spectrum(
-            wanted, [this, t = ticket, at = claim, box = frames, samples = frame_samples,
-                     tuned = tuning, mark = Mark{}](const rpc::SpectrumFrame& frame) mutable {
-                if (mark.sequence != 0 && frame.sequence > mark.sequence &&
+            wanted, [this, t = ticket, at = claim, live = frames,
+                     // Beside the live ones, which go on: neither may replace the other.
+                     replay = std::make_shared<Newest<rpc::SpectrumFrame>>(),
+                     samples = frame_samples, tuned = tuning,
+                     mark = Mark{}](const rpc::SpectrumFrame& frame) mutable {
+                const auto& box = frame.timeshift_replay ? replay : live;
+                if (!frame.timeshift_replay && mark.sequence != 0 && frame.sequence > mark.sequence &&
                     frame.start > mark.start) {
                     *samples = static_cast<double>(frame.start - mark.start) /
                                static_cast<double>(frame.sequence - mark.sequence);
                 }
-                mark = {frame.sequence, frame.start};
+                if (!frame.timeshift_replay) {
+                    mark = {frame.sequence, frame.start};
+                }
                 if (!box->put(frame)) {
                     return;
                 }
                 post([this, t, at, box, tuned] {
                     const auto newest = box->take();
                     // A frame from before the centre moved, or while nobody
-                    // knows where it is, would be drawn in the wrong place.
+                    // knows where it is, would be drawn in the wrong place. A
+                    // replay counts its samples from 0 and ends when it moves.
                     if (newest && t->alive && t->now == at && !tuned->moving &&
-                        newest->start >= tuned->from) {
+                        (newest->timeshift_replay || newest->start >= tuned->from)) {
                         events.on_frame(newest, tuned->center_hz);
                     }
                 });
@@ -1032,6 +1051,7 @@ struct Radio::Impl final : Bench {
             const auto subscribed = connection->subscribe_passband(
                 held.engine, wanted_every_nth(),
                 [this, t = ticket, at = claim, box, tuned = tuning, vrx,
+                 replay = held.r.params.timeshift_replay,
                  aside = std::make_shared<Newest<rpc::PassbandFrame>>(),
                  id = held.engine](const rpc::PassbandFrame& frame) {
                     if (aside->put(frame)) {
@@ -1045,10 +1065,10 @@ struct Radio::Impl final : Bench {
                     if (!box->put(frame)) {
                         return;
                     }
-                    post([this, t, at, box, tuned, vrx] {
+                    post([this, t, at, box, tuned, vrx, replay] {
                         const auto newest = box->take();
                         if (newest && t->alive && t->now == at && !tuned->moving &&
-                            newest->start >= tuned->from) {
+                            (replay || newest->start >= tuned->from)) {
                             events.on_passband(vrx, newest, tuned->center_hz);
                         }
                     });
@@ -1064,7 +1084,7 @@ struct Radio::Impl final : Bench {
     {
         const Held* held = find(vrx);
         if (!started || held == nullptr || held->engine != id || !passband_wanted.contains(vrx) ||
-            frame.start < tuning->from) {
+            (!held->r.params.timeshift_replay && frame.start < tuning->from)) {
             return;
         }
         const rpc::CallDeadline deadline(rpc::kPollDeadline, true);
@@ -1356,6 +1376,7 @@ struct Radio::Impl final : Bench {
     {
         emit([r = std::move(rows)](RadioEvents& e) { e.on_image(r); });
     }
+    std::size_t images_waiting() const override { return image_bytes; }
     Later later() override
     {
         return [this, number = claim](std::function<void()> task) {
@@ -1589,6 +1610,15 @@ struct Radio::Impl final : Bench {
         std::optional<std::uint32_t> n;
         if (given(c, "n")) {
             n = static_cast<std::uint32_t>(*c.get_i64("n"));
+        }
+        if (params.timeshift_replay && source.open) {
+            const auto shift = connection->timeshift(std::nullopt);
+            if (!shift) {
+                return refused(shift);
+            }
+            if (!shift->replaying) {
+                return refuse(code::kRefused, "There is no replay to put a receiver on.");
+            }
         }
         return add_receiver(params, n);
     }
@@ -1963,6 +1993,18 @@ void Radio::look()
 void Radio::command(webgate::Command command, Reply reply)
 {
     Impl& i = *impl_;
+    // The one command that can be megabytes, so only one waits at a time.
+    if (command.op == "importMemories") {
+        if (i.importing) {
+            reply(refuse(code::kBusy, "The last import is still running."));
+            return;
+        }
+        i.importing = true;
+        reply = [&i, to = std::move(reply)](Answer<Outcome> outcome) {
+            i.importing = false;
+            to(std::move(outcome));
+        };
+    }
     if (!i.owe(reply)) {
         return;
     }
@@ -2130,6 +2172,8 @@ void Radio::stream_stats(std::function<void(Answer<StreamStats>)> reply)
         });
     });
 }
+
+void Radio::set_images_waiting(std::size_t bytes) { impl_->image_bytes = bytes; }
 
 void Radio::set_interest(const Interest& interest)
 {

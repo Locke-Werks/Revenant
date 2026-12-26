@@ -8,7 +8,10 @@
     {"file":"sound-stereo.bin","type":2,"values":{"sequence":51,"timeNs":"1767268801020000000","channels":2,"opus":"/P/+"}},
     {"file":"passband.bin","type":3,"values":{"vrx":3,"sequence":19,"timeNs":"1767268800000000000","firstBinHz":99350000,"binHz":292.96875,"zeroDb":-120,"stepDb":0.5,"audioZeroDb":0,"audioStepDb":1,"bins":"AECA/w==","rawBins":"","audioBins":""}},
     {"file":"passband-raw-audio.bin","type":3,"values":{"vrx":3,"sequence":19,"timeNs":"1767268800000000000","firstBinHz":99350000,"binHz":292.96875,"zeroDb":-120,"stepDb":0.5,"audioZeroDb":-90,"audioStepDb":0.25,"bins":"AECA/w==","rawBins":"AUGB/w==","audioBins":"CQgH"}},
-    {"file":"image.bin","type":4,"values":{"image":5,"firstRow":16,"rows":2,"width":2,"colour":1,"px":"/wAAAP8AAAD/CQkJ"}}
+    {"file":"image.bin","type":4,"values":{"image":5,"firstRow":16,"rows":2,"flags":0,"width":2,"colour":1,"px":"/wAAAP8AAAD/CQkJ"}},
+    {"file":"image-after-loss.bin","type":4,"values":{"image":5,"firstRow":40,"rows":2,"flags":1,"width":2,"colour":1,"px":"/wAAAP8AAAD/CQkJ"}},
+    {"file":"image-end.bin","type":4,"values":{"image":5,"firstRow":42,"rows":0,"flags":0,"width":2,"colour":1,"px":""}},
+    {"file":"image-end-after-loss.bin","type":4,"values":{"image":5,"firstRow":42,"rows":0,"flags":1,"width":2,"colour":1,"px":""}}
   ],
   "refused": [
     {"file":"bad-length-zero.bin","why":"a length of 0 closes the connection"},
