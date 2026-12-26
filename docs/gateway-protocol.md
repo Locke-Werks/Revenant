@@ -349,9 +349,9 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | --- | --- | --- | --- |
 | `audio` | yes | `on`, `vrx`? (the one being listened to most), `stereo`? | `{on, vrx, stereo}` |
 | `setTranscription` | planned | `on` | S. the `transcriptionStatus` fields |
-| `listDecoders` | planned | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}` |
-| `setDecoders` | planned | `vrx`, `names` | `{vrx, decoders}` |
-| `widebandDecode` | planned | `decoder`, `on`, `hz`? | S. `{decoder, tap, hz, rateHz}` |
+| `listDecoders` | yes | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}`; `input` is `realAudio` or `complexBaseband`, `voiceModes` is null when the engine does not say |
+| `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
+| `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
 | `setRdsRegion` | planned | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}` |
 | `listImages` | planned | none | `{items: [{image, vrx, decoder, mode, width, height, colour, atMs, complete}]}` |
 | `getImage` | planned | `image` | `{image}`, then its rows as image frames |
@@ -428,8 +428,9 @@ none.
 | `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
 | `bursts` | planned | `items: [{id, hz, mode, startNs, endNs?, onAir, snrDb, text?, transcript?, heard?}]`, `total` | when a burst starts, ends or gains text |
 | `rds` | planned | `vrx`, `pi`, `callSign`, `ps`, `rt`, `pty`, `ptyn`?, `tp`, `ta`, `music`, `region`, `health: {lock, sync, quality, blocksGood, blocksCorrected, blocksDropped}`, `segments: {ps, rt}`, `af`, `clock`?, `eon`?, `oda`?, `tmc`?, `ews`?, `refusal`? | when it changes, each second at most |
-| `decoded` | planned | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate` | per message |
-| `widebandEnded` | planned | `decoder`, `tap`, `reason` | when one ends |
+| `decoded` | yes | `vrx` or `tap`, `decoder`, `kind`, `text`, `fields: [{key, value}]`, `sequence`, `droppedBefore`, `atNs`, `startSample`, `endSample`, `sampleRate`, `truncated`? | per message |
+| `wideband` | yes | `items: [{decoder, tap, hz, rateHz}]` | after opening whole, and when it changes |
+| `widebandEnded` | yes | `decoder`, `tap`, `reason` | when one ends that the client did not stop |
 | `transcript` | planned | `vrx`, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
 | `transcriptionStatus` | planned | `enabled`, `state`, `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes |
 | `image` | planned | `image`, `state` (`open`, `close`), `vrx`, `decoder`, `mode`, `width`, `colour`, `complete`? | when a picture starts or ends |
@@ -695,6 +696,26 @@ comes.
 
 Both work while the client is in the background, stay on through a change of mode
 and an engine restart, and end with their receiver.
+
+**Decoders.** `setDecoders` gives the whole list for a receiver. When one cannot
+be started, nothing changes and the error is the engine's sentence. Naming one
+that has ended starts it again. A decoder with `wideband` true reads the whole
+band through `widebandDecode` and no receiver, so its `modes` is empty.
+
+At most 4 run on the whole band. Without `hz` a decoder goes to the one
+frequency its signal has, as for GPS or a Bluetooth advertising channel, else to
+the radio's centre. `tap` is the gateway's number and stays the same while the
+decoder runs. When the centre moves, the decoder pauses and starts again at the
+same `hz` 0.3 s after the centre comes to rest. It ends when that is outside the
+band, or when the radio is closed or changed. It is started again after an
+engine restart.
+
+In `decoded`, a field's `value` is a number, true or false, text, null for a
+number that is not finite, a decimal string for a whole number past 2^53, or
+`{"hex": "0aff"}` for bytes. `text` is at most 32 KiB, a message 80 KiB before
+JSON escaping and 128 fields; `truncated` is true when something was cut. More
+than 100 messages a second from one decoder are left out and counted in
+`droppedBefore`.
 
 **Auto DV and following** exclude each other: the reply of each says what became
 of the other.
