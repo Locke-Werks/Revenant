@@ -701,8 +701,10 @@ model file is not a port and not in the binary; "Speech to text, and the
 first model file" above has its position.
 
 **Added on 2026-11-02, for the phone gateway.** Read from the installed
-`vcpkg.spdx.json` of the `ci` build tree. Only `revenant-webgate.exe` links
-them, through `tools/webgate/CMakeLists.txt`; the engine does not.
+`vcpkg.spdx.json` of the `ci` build tree. `revenant-webgate.exe` links
+them, through `tools/webgate/CMakeLists.txt`, and since 2026-12-25 so does
+`revenant-gateway.exe`, through `tools/gateway/CMakeLists.txt`; the engine does
+not.
 
 | Port | Version | Licence, as the port declares it | In the binary | What it asks of a binary release |
 | --- | --- | --- | --- | --- |

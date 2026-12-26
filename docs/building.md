@@ -122,10 +122,30 @@ refuses to stage an engine half whose `web/` lacks `index.html`, `app.js`,
 `sw.js` or `manifest.webmanifest`. Install Node, reconfigure and build again;
 the first configure after that is the one that runs `npm ci`.
 
-`test_webgate` (label `webgate`) is in the `ci` suite and needs no radio.
+`test_webgate` (label `webgate`) is in the `ci` suite and needs no radio. Its
+`listSources` case opens a dongle that is attached, to describe it, so it
+carries the label `dongle` as well.
 `test_webgate_twoprocess` runs the gateway against a real engine, each in its
 own process. The web app's own tests are `npm test` from `web/`
 (`tsc --noEmit`, then `node test.mjs`). Neither ctest nor `ci.yml` runs them.
+
+### The gateway for paired clients
+
+`tools/gateway` builds `revenant-gateway`, which serves paired clients over TLS
+1.3 on TCP 17702 with the protocol in docs/gateway-protocol.md. It is a second
+program beside `revenant-webgate`, which remains and has no pairing. It is in
+the main tree, uses the same `capnproto`, `openssl` and `opus` ports, and needs
+no Node. It drives OpenSSL itself rather than through kj-tls, which has no
+switch for turning session resumption and early data off.
+
+Its tests are the `test_gateway_*` binaries, label `gateway`.
+`test_gateway_session` runs the gateway in front of a real engine on a synthetic
+source and connects to it with the test client in `tests/gateway/client`. The firewall
+rules are tested on a stand-in, so no test changes the machine's firewall.
+`test_gateway_core` compares the published examples in `tests/gateway/fixtures`
+with what the code produces, byte for byte, and
+`test_gateway_core "[.write-fixtures]"` writes them again after a deliberate
+change.
 
 ## Presets
 
@@ -438,7 +458,8 @@ way the client starts one, and has the client open a synthetic scene, close it
 and open it again, failing if the engine exits along the way. WHAT THIS
 PARAGRAPH USED TO SAY: "Its one test starts `revenant-engine` from the root
 tree on a synthetic source". The second arrived with "Let revenant-engine start
-with no source open". From inside `tests/twoprocess`, with the root tree built:
+with no source open". Both list the sources, which opens an attached dongle to
+describe it, so both carry the label `dongle`. From inside `tests/twoprocess`, with the root tree built:
 
 ```powershell
 cmake --preset vs -DREVENANT_ENGINE=..\..\build\ci\tools\engined\revenant-engine.exe
@@ -462,7 +483,7 @@ sentences somebody looking for a certificate needs.
 The `release` job in `.github/workflows/ci.yml` signs, on a `v*` tag, and has
 signed every release from v0.1.0 on 2026-09-27 on: `revenant-engine.exe`,
 `revenant-rtl-serial.exe`, `revenant-webgate.exe`, `revenant-ui.exe` and the
-installer. `package` produces an unsigned development
+installer, with `revenant-gateway.exe` on the list since 2026-12-25. `package` produces an unsigned development
 installer on every build. Nothing built locally is signed unless somebody signs
 it.
 

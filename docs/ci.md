@@ -72,12 +72,12 @@ merging. A conformance result nobody can trust is worth less than one that is la
 | Job | Runner | What it does |
 | --- | --- | --- |
 | `guards` | `ubuntu-latest` | Greps for committed signing metadata, build timestamps, hardcoded credentials and vendored copyleft text, checks the version parses, runs `scripts/check_retired_claims.py`, checks every test target suppresses modal dialogs, and runs the self-tests of `generate_notices.py` and `corresponding_source.py`. Cheap, and it answers even when the workstation is off |
-| `build-and-test` | self-hosted | Configures and builds the `ci` preset, which includes `revenant-webgate` and, because Node and npm are on the runner, the phone web app (`revenant_web`); runs the full suite on the RTX 4090, `test_webgate` and `test_webgate_twoprocess` among it. The web app's own `npm test` is not run anywhere in CI |
+| `build-and-test` | self-hosted | Configures and builds the `ci` preset, which includes `revenant-webgate` and, because Node and npm are on the runner, the phone web app (`revenant_web`); builds `revenant-gateway`, the gateway for paired clients; runs the full suite on the RTX 4090, `test_webgate`, `test_webgate_twoprocess` and the `test_gateway_*` binaries among it. The web app's own `npm test` is not run anywhere in CI |
 | `headless` | self-hosted | Configures the `headless` preset, which fails if anything under `core/` reaches for Qt |
 | `ui` | self-hosted | Configures, builds and tests `ui/`, the Qt client, as its own CMake project |
 | `two-process` | self-hosted | Builds `tests/twoprocess`, a small client compiled `/MD` from `core/rpc/client.cpp`, and runs it in its own process against the `/MT` `revenant-engine.exe` that `build-and-test` staged: login, source list, spectrum frames and a receiver's audio across the two runtimes, and, as a second case since 2026-09-27, an engine started with `--no-source` that the client opens a source on, closes and opens again |
 | `package` | `windows-latest` | Forges an unsigned installer out of the two halves the jobs above upload, checks both carry their licence material, builds the corresponding-source archive, and keeps both as artifacts. Hosted, because forging needs no toolchain, and unreachable from a fork because the jobs it needs are |
-| `release` | `windows-latest` | On a `v*` tag only: checks the tag against the version, signs the payload, forges, signs the installer, and publishes it with the corresponding-source archive and the Qt and FFmpeg source archives. It has published every tag from v0.1.0 on 2026-09-27 to v0.3.14 on 2026-11-02; the signing list is `revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-webgate.exe` and `revenant-ui.exe`. docs/packaging.md holds the order and why it is that order |
+| `release` | `windows-latest` | On a `v*` tag only: checks the tag against the version, signs the payload, forges, signs the installer, and publishes it with the corresponding-source archive and the Qt and FFmpeg source archives. It has published every tag from v0.1.0 on 2026-09-27 to v0.3.14 on 2026-11-02; the signing list is `revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-webgate.exe`, `revenant-gateway.exe` and `revenant-ui.exe`. docs/packaging.md holds the order and why it is that order |
 | `sweep` (nightly) | self-hosted | Disabled since 2026-10-02. Sweeps the reference BPSK detector against `tests/baselines/ber-vs-snr.json`, the RDS decoder against `tests/baselines/ber-vs-snr-rds.json`, and eighteen more decoder modes, each against its `tests/baselines/ber-vs-snr-<mode>.json`, failing on a regression in any |
 
 WHAT TWO ROWS OF THIS TABLE USED TO SAY. The `release` row ended "Has never run." It
@@ -133,8 +133,8 @@ guard rooted in `tests/` would not look. The `guards` job runs it, and so does `
 `modal_dialogs`, the same arrangement the retired-claims ratchet has.
 
 The script matches target names ending `_tests`, so `test_webgate` and
-`test_webgate_twoprocess` are outside it. Both list the file today; nothing checks that
-they keep doing so.
+`test_webgate_twoprocess` are outside it, and so are the `test_gateway_*` binaries. All
+of them list the file today; nothing checks that they keep doing so.
 
 `revenant_ui_tests` is exempt and named in the script. It opens no Vulkan context and holds
 no `abort()` path of its own, and adding the source belongs to `ui/CMakeLists.txt`. The
@@ -227,6 +227,14 @@ because the radio was busy exits with Catch2's skip code, which
 A busy radio is a fact about the machine, not about the code. The cost is the one
 CONTRIBUTING.md names for every skip, that a skip is not a pass: a green run with
 dongle skips in it did not test the backend.
+
+Listing the sources counts as opening the dongle, because describing an attached one
+opens it. Four tests that list sources lacked the label until 2026-12-25 and have it
+now: the `listSources` case in `tests/webgate/test_dispatch.cpp`, the observer case in
+`tests/rpc/test_rpc_lease.cpp`, and both entries of `tests/twoprocess`, which is a CMake
+project of its own and sets the label and the lock in its own `CMakeLists.txt`. The
+listing cases do not wait for the lock or skip: a radio another process holds is listed
+as in use.
 
 `tests/engine/test_device_lock.cpp` covers the lock without a radio: acquire,
 contention with a second process, the timeout, release on destruction, a holder

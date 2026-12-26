@@ -2295,6 +2295,8 @@ The desktop uses the same Client and so the same deadlines; nothing under
 `ui/` opens a scope. The gateway's `tools/webgate/phone_hub.cpp` does, and
 `tools/webgate/dispatch.h` lists the phone commands whose engine calls may take
 up to `rpc::kSlowCallDeadline`, which run off the gateway's event loop.
+`revenant-gateway`, the separate gateway for paired clients, is a client of the
+engine on loopback too; `is_slow_op` in `tools/gateway/wire.h` is its list.
 
 TimedOut is not Disconnected. The connection may be fine and the engine busy,
 so a poll skips a turn, and a supervisor decides how many in a row mean gone

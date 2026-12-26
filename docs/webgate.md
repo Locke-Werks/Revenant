@@ -6,6 +6,10 @@ the phone draws the waterfall, plays audio and sends commands. The phone app is
 a web app that is installed to the home screen once and then opens full screen
 like any other app. Android is not supported yet.
 
+`revenant-gateway` is a different program, for clients that pair and prove a
+key; [gateway-protocol.md](gateway-protocol.md) is what it speaks. Nothing on
+this page is about it, and pairing there protects nothing here.
+
 ```
 iPhone --HTTPS and WSS :17700--> revenant-webgate --Cap'n Proto 127.0.0.1:17690--> revenant-engine
        --HTTP :17701 (certificate profile and a redirect only)

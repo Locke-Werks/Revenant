@@ -115,6 +115,12 @@ without Node. `installer.toml` measures the extracted payload at 160.1 MB on
 the counts under it are the earlier measurements and were not redone.
 `docs/webgate.md` says what the gateway is.
 
+**The gateway for paired clients, 2026-12-25, adds one file.**
+`revenant-gateway.exe`, from `build/ci/tools/gateway/`, sits beside
+`revenant-webgate.exe`, which stays as it was and has no pairing. No other file
+comes with it. The 160.1 MB above was measured before it.
+`docs/gateway-protocol.md` is what it speaks.
+
 ### The licence material
 
 | Member | From | For |
@@ -261,8 +267,9 @@ carries the reasoning for each of these inline; the summary:
 
 - **Preflights.** Windows 11 by build number, 512 MB free on the install
   volume, and neither `revenant-engine.exe` nor `revenant-ui.exe` running.
-  `revenant-webgate.exe` is deliberately not a preflight: it runs at every
-  sign-in, so the `pre_install` hook below stops it instead. A
+  `revenant-webgate.exe` and `revenant-gateway.exe` are deliberately not
+  preflights: they run from sign-in with no window, so the `pre_install` hooks
+  below stop them instead. A
   running copy refuses the install with exit 1603 and the person has to close
   it: `restart_manager = true` is set on both and Forge v0.4.0 does nothing
   with it, see the comment in `installer.toml`. The name matches any process
@@ -282,14 +289,30 @@ carries the reasoning for each of these inline; the summary:
   sign-in in that user's session. HKLM and not HKCU because the installer runs
   elevated and HKCU would be the administrator's hive. The gateway starts no
   engine until a phone connects (`docs/webgate.md`, "Cold start").
-- **Two hooks, both stopping the phone gateway.** `pre_install` and
+- **The paired gateway has no sign-in option and no shortcut.** The desktop's
+  Phones and tablets page starts it and has the switch for starting it at
+  sign-in, a per-user `HKCU\...\Run` value, "Revenant gateway", which starts
+  off. An HKLM value would contradict the switch. A "Pair a phone" shortcut would need
+  arguments, which a Forge shortcut does not have; `revenant-ui.exe --pair` opens the pairing window alone. Uninstall
+  clears the value for the person who uninstalls. Anyone else who had switched
+  it on keeps one naming a program that is gone.
+- **Two hooks stop the phone gateway.** `pre_install` and
   `pre_uninstall` run `revenant-webgate.exe --stop` as the installer
   (`as = "installer"`, `vital`, 30 s), which signals each running gateway on
   the machine through its own stop event, waits 10 s and terminates stragglers,
   so no image is held open while files are swapped or removed. `pre_install`
   places that one binary first, so it loads nothing from the payload; it
   depends on Windows DLLs only. Hook phases need Forge v0.4.0 or later.
-- **No firewall rule for the gateway.** Forge has no firewall action and a hook
+- **Five hooks for the paired gateway.** `revenant-gateway.exe --stop` in
+  `pre_install` and `pre_uninstall`, on the same terms.
+  `revenant-gateway.exe firewall add` in `post_install` writes its inbound
+  rules for TCP 17702, one for the local network and one for ZeroTier when the
+  machine has a ZeroTier adapter, and `firewall remove` in `pre_uninstall`
+  takes them away. `revenant-gateway.exe sign-in off` in `pre_uninstall` runs
+  as the user (`as = "user"`) and clears the sign-in value. The firewall hooks
+  are not vital: a refused rule shows as a
+  warning, and the desktop page says when one is missing and offers to add it.
+- **No firewall rule for the phone gateway.** Forge has no firewall action and a hook
   can only run a payload member. The first start raises Windows' own prompt;
   `docs/webgate.md` has the `netsh` line.
 - **No service, no file associations.** The reasons are in
@@ -385,8 +408,9 @@ not commit the generated file; `guards` fails the build if it appears.
 
 The `release` job first ran on the v0.1.0 tag, 2026-09-27, and signed
 `revenant-engine.exe`, `revenant-ui.exe` and the installer. It now signs
-`revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-webgate.exe` and
-`revenant-ui.exe`, and the check after it expects exactly those four to be
+`revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-webgate.exe`,
+`revenant-gateway.exe` and
+`revenant-ui.exe`, and the check after it expects exactly those five to be
 ours and every other binary to keep its publisher's signature. "Release
 readiness", "Owed, not blocking", has what was checked.
 

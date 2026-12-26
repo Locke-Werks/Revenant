@@ -103,6 +103,17 @@ label   = "Start the Revenant phone gateway when anyone signs in"
 detail  = "Runs in the background with no window. The radio and GPU are used only while a phone is connected."
 default = true
 
+# NO OPTION FOR THE PAIRED GATEWAY, revenant-gateway.exe, AT SIGN-IN.
+#
+# The desktop's Phones and tablets page has a switch for it, and that switch is
+# the value "Revenant gateway" under the person's own HKCU Run key
+# (kGatewayRunValue in ui/models/phones_state.h). An HKLM value written from
+# here would start the gateway while the switch reads off, and turning the
+# switch off would not stop it. An HKCU value written from here lands in the
+# administrator's hive under over-the-shoulder UAC. The switch is the only
+# control, and it starts off. Uninstalling clears it for the person who
+# uninstalls, from a hook below that runs as them.
+
 # ---------------------------------------------------------------------------
 # Whether the machine qualifies
 # ---------------------------------------------------------------------------
@@ -132,7 +143,8 @@ fail  = "Revenant needs about 512 MB free on the install volume."
 # The hook route needs a payload member that stops the product, depends on
 # nothing but the operating system and itself, and is signed before staging.
 # For the engine and the desktop no such binary exists, so the preflight route
-# it is. The phone gateway is the exception: it can stop itself, see Hooks.
+# it is. The two gateways are the exception: they can stop themselves, see
+# Hooks.
 #
 # A RUNNING COPY IS A REFUSAL, NOT AN OFFER. restart_manager = true sets a
 # `recoverable` flag on the outcome and nothing in the stub reads it: there is
@@ -155,8 +167,8 @@ name            = "revenant-engine.exe"
 restart_manager = true
 fail            = "The Revenant engine is running. Close it and the install can continue."
 
-# NO PREFLIGHT FOR THE PHONE GATEWAY: the pre_install hook below stops it.
-# It runs at every sign-in with no window, so a refusal would send everyone
+# NO PREFLIGHT FOR EITHER GATEWAY: the pre_install hooks below stop them.
+# They run from sign-in with no window, so a refusal would send everyone
 # upgrading to Task Manager. docs/config-schema.md says to pick one of the
 # preflight and the hook, because the preflight refuses before any hook runs.
 
@@ -204,6 +216,12 @@ type   = "shortcut"
 target = '{InstallDir}\revenant-webgate.exe'
 name   = "Revenant phone gateway"
 
+# NO "PAIR A PHONE" ENTRY. `revenant-ui.exe --pair` opens the pairing window,
+# but a Forge shortcut has target, where and name and no arguments
+# (docs/config-schema.md, [[actions]]), so an entry could only open the client.
+# The client has pairing on its Phones and tablets page. That page also starts
+# revenant-gateway.exe, so it gets no entry of its own.
+
 # THE PHONE GATEWAY AT SIGN-IN, AND WHY HKLM RUN.
 #
 # HKLM\...\Run starts the program at every user's sign-in, as that user, in
@@ -234,7 +252,8 @@ when       = "gateway_at_signin"
 # The engine's port and lease arbitrate the radio, as they do between the
 # desktop and a phone.
 #
-# NO FIREWALL RULE FOR THE PHONE GATEWAY.
+# NO FIREWALL RULE FOR THE PHONE GATEWAY. The paired gateway's rules are
+# another matter: it writes them itself, from the hooks below.
 #
 # revenant-webgate.exe and its web/ directory ride in the payload beside the
 # engine, and it listens on 0.0.0.0:17700 and 17701. Forge has no firewall
@@ -254,7 +273,9 @@ when       = "gateway_at_signin"
 # Hooks
 # ---------------------------------------------------------------------------
 #
-# ONE PROGRAM, TWO PHASES: STOPPING THE PHONE GATEWAY.
+# STOPPING BOTH GATEWAYS, AND THE PAIRED GATEWAY'S FIREWALL RULES.
+#
+# The phone gateway first.
 #
 # `revenant-webgate.exe --stop` sets each running gateway's own stop event,
 # in that gateway's session, after checking the event's owner is that
@@ -289,6 +310,39 @@ sha256     = "auto"
 timeout_ms = 30000
 vital      = true
 
+# The paired gateway, for the same reasons: its --stop behaves as the phone
+# gateway's does. It too runs before the rest of the payload is on disk, so it
+# must load nothing but Windows' own DLLs.
+[[hooks.pre_install]]
+id         = "stop-paired-gateway"
+run        = "payload:revenant-gateway.exe"
+args       = ["--stop"]
+sha256     = "auto"
+timeout_ms = 30000
+vital      = true
+
+# THE FIREWALL RULES. revenant-gateway.exe listens on TCP 17702 on the local
+# network and on ZeroTier. `firewall add` writes an inbound rule for each,
+# limited to this executable (tools/gateway/firewall.h), and replaces rules
+# under the same names, so an upgrade does not double them. It needs elevation,
+# so it runs as the installer.
+#
+# post_install, because the rule names the installed exe and a rollback cannot
+# undo what a hook did, so it waits until everything else has succeeded.
+#
+# Not vital. The rest of the product works without the rules, and a machine
+# whose policy or firewall service refuses them would otherwise be unable to
+# install at all. The installer shows the failure as a warning, and the
+# desktop's Phones and tablets page says when a rule is missing and offers to
+# add it.
+[[hooks.post_install]]
+id         = "add-gateway-firewall-rules"
+run        = "payload:revenant-gateway.exe"
+args       = ["firewall", "add"]
+sha256     = "auto"
+timeout_ms = 30000
+vital      = false
+
 # The uninstaller cannot delete an image that is running. Not vital in effect
 # (an uninstall never stops for a hook), but vital so a deployment tool sees
 # a dirty removal in the exit code.
@@ -299,6 +353,37 @@ args       = ["--stop"]
 sha256     = "auto"
 timeout_ms = 30000
 vital      = true
+
+[[hooks.pre_uninstall]]
+id         = "stop-paired-gateway"
+run        = "payload:revenant-gateway.exe"
+args       = ["--stop"]
+sha256     = "auto"
+timeout_ms = 30000
+vital      = true
+
+# Finding no rules to remove is success. Not vital, so a machine that refused
+# the rules at install, a disabled firewall service for one, does not report
+# every uninstall as a dirty one. A failure is still shown.
+[[hooks.pre_uninstall]]
+id         = "remove-gateway-firewall-rules"
+run        = "payload:revenant-gateway.exe"
+args       = ["firewall", "remove"]
+sha256     = "auto"
+timeout_ms = 30000
+vital      = false
+
+# The sign-in switch is a value in the person's own hive, so this runs as them
+# and not as the installer. Somebody else on the machine who switched it on
+# keeps a value naming a program that is gone, which Windows ignores.
+[[hooks.pre_uninstall]]
+id         = "forget-gateway-sign-in"
+run        = "payload:revenant-gateway.exe"
+args       = ["sign-in", "off"]
+as         = "user"
+sha256     = "auto"
+timeout_ms = 30000
+vital      = false
 
 # Nothing else needs code to run. The RPC token is created by the engine on
 # first run under the invoking user's own %LOCALAPPDATA%, which is the one

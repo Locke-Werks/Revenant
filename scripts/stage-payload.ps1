@@ -314,6 +314,13 @@ if ($Only -in @("both", "engine")) {
     }
     Copy-Item -LiteralPath $serialExe -Destination (Join-Path $outDir "revenant-rtl-serial.exe") -Force
 
+    # The gateway for paired clients. No files of its own travel with it.
+    $gatewayExe = Join-Path $engineDir "tools/gateway/revenant-gateway.exe"
+    if (-not (Test-Path -LiteralPath $gatewayExe)) {
+        throw "revenant-gateway.exe is not at $gatewayExe. It builds with the engine."
+    }
+    Copy-Item -LiteralPath $gatewayExe -Destination (Join-Path $outDir "revenant-gateway.exe") -Force
+
     # The phone gateway and the web app it serves. The gateway finds web/
     # beside its own exe, so the two travel together. The revenant_web target
     # is skipped with only a STATUS line when Node is missing at configure
