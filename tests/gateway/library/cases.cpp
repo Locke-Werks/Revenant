@@ -27,6 +27,8 @@ constexpr std::int64_t kSecond = 1'000'000'000;
     refused.format = "cs16";
     refused.duration_ns = 100 * kSecond;
     refused.refusal = "this recording states no centre frequency: type the one it was tuned to";
+    refused.needs = {"centerHz"};
+    refused.file = "file:///C:/recordings/evening.wav";
     RecordingList list;
     list.folder = "C:/recordings";
     list.items = {opens, refused};

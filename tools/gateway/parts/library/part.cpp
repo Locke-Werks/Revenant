@@ -291,14 +291,23 @@ public:
                            next, started_with && captures_differ(*started_with, next))};
     }
 
-    std::optional<Answer<std::string>> source_address(Bench& bench, const std::string& uri) override
+    std::optional<Answer<std::string>> source_address(Bench& bench, const std::string& uri,
+                                                      const StatedValues& stated) override
     {
         const std::string scheme = ui::fold_case(uri.substr(0, uri.find(':')));
         if (scheme != "file" && scheme != "capture") {
             return std::nullopt;
         }
+        if (stated.any() && scheme == "capture") {
+            return refuse(code::kRefused,
+                          "centerHz, sampleRate and format are for a recording only.");
+        }
         try {
-            if (scheme == "file" ? lists_recording(recent(bench), uri) : replays(uri, bench)) {
+            if (stated.any()) {
+                if (auto address = completed_address(recent(bench), uri, stated)) {
+                    return address;
+                }
+            } else if (scheme == "file" ? lists_recording(recent(bench), uri) : replays(uri, bench)) {
                 return uri;
             }
         } catch (const std::exception&) {

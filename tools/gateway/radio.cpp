@@ -1824,15 +1824,20 @@ struct Radio::Impl final : Bench {
 
     // Closes what is open and opens uri, or nothing when it is empty.
     // What to give the engine for an address a client named.
-    [[nodiscard]] Answer<std::string> address_for(std::uint64_t number, const std::string& uri)
+    [[nodiscard]] Answer<std::string> address_for(std::uint64_t number, const std::string& uri,
+                                                  const StatedValues& stated)
     {
         auto wrong = check_source_uri(uri);
         if (!wrong) {
+            if (stated.any()) {
+                return refuse(code::kRefused,
+                              "centerHz, sampleRate and format are for a recording only.");
+            }
             return uri;
         }
         if (holds(number) && connection && started) {
             for (const auto& part : parts) {
-                if (auto address = part->source_address(*this, uri)) {
+                if (auto address = part->source_address(*this, uri, stated)) {
                     return std::move(*address);
                 }
             }
@@ -2011,12 +2016,22 @@ void Radio::command(webgate::Command command, Reply reply)
     const std::uint64_t number = i.ticket->now;
     if (command.op == "openSource" || command.op == "closeSource") {
         std::string uri;
+        StatedValues stated;
         if (command.op == "openSource") {
             uri = *command.get_string("uri");
+            if (given(command, "centerHz")) {
+                stated.center_hz = *command.get_i64("centerHz");
+            }
+            if (given(command, "sampleRate")) {
+                stated.rate = *command.get_i64("sampleRate");
+            }
+            if (given(command, "format")) {
+                stated.format = *command.get_string("format");
+            }
         }
-        i.lane.post([&i, number, uri, reply]() mutable {
+        i.lane.post([&i, number, uri, stated, reply]() mutable {
             if (!uri.empty()) {
-                auto address = i.address_for(number, uri);
+                auto address = i.address_for(number, uri, stated);
                 if (!address) {
                     --i.owed;
                     i.answer(reply, std::unexpected(std::move(address.error())));

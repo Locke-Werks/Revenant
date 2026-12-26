@@ -42,6 +42,16 @@ struct Outcome {
     std::string json = "{}";
 };
 
+// What a client adds to an address in openSource, for a recording whose file
+// does not state it.
+struct StatedValues {
+    std::optional<std::int64_t> center_hz;
+    std::optional<std::int64_t> rate;
+    std::string format;
+
+    [[nodiscard]] bool any() const { return center_hz || rate || !format.empty(); }
+};
+
 // What the desktop has set, read and never written. An empty reader is a
 // desktop that has set nothing, which is what the tests give.
 struct DesktopReaders {
@@ -207,7 +217,7 @@ public:
     // openSource with an address that names no radio. Nothing when this part does
     // not know such addresses either; else what to give the engine, or why not.
     [[nodiscard]] virtual std::optional<Answer<std::string>> source_address(
-        Bench&, const std::string& /*uri*/)
+        Bench&, const std::string& /*uri*/, const StatedValues& /*stated*/)
     {
         return std::nullopt;
     }

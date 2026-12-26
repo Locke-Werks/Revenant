@@ -266,7 +266,7 @@ client can put either back.
 | --- | --- | --- | --- |
 | `listSources` | yes | none | S. `{sources: [source]}`, below |
 | `labelSource` | yes | `serial`, `label` | `{serial, label}`; `refused` past 64 labels for a device |
-| `openSource` | yes | `uri` | S. the `source` event's fields |
+| `openSource` | yes | `uri`; for a recording's `file` also `centerHz`?, `sampleRate`?, `format`? (`cu8 cs8 cs16 cs24 cf32`) | S. the `source` event's fields |
 | `closeSource` | yes | none | S. `{}`; every receiver goes with it |
 | `setCenter` | yes | `hz` | `{grantedHz, removed}`; `removed` are whole receivers |
 | `setGain` | yes | `stage`, `db` | `{stage, grantedDb}` |
@@ -372,7 +372,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
 | op | served | args | result |
 | --- | --- | --- | --- |
-| `listRecordings` | yes | `filter`? | S. `{folder?, items: [{uri?, name, bytes, centerHz?, sampleRate?, format?, durationNs?, notes, refusal?}], recent, truncated}`; `recent` has items of the same shape, last opened first |
+| `listRecordings` | yes | `filter`? | S. `{folder?, items: [{uri?, name, bytes, centerHz?, sampleRate?, format?, durationNs?, notes, refusal?, needs?, file?}], recent, truncated}`; `recent` has items of the same shape, last opened first |
 | `captureCatalog` | yes | `fromNs`?, `toNs`? | S. `{segments: [{startNs, durationNs, centerHz, sampleRate, bytes, annotations}], gaps: [{fromNs, toNs}], truncated, capturedNs, bytes, rootBytes, inProgress, problems}` |
 | `captureSearch` | yes | `fromNs`?, `toNs`?, `lowHz`?, `highHz`?, `minConfidence`?, `minSnrDb`?, `minDurationNs`?, `family`?, `decoder`?, `decoded`? (`[{key, value}]`, 16 at most), `limit`? (500 at most) | S. `{hits: [{startNs, endNs, lowHz, highHz, confidence, snrDb, family, decoder, decoded: [{key, value}], replayUri}], matched, skipped}` |
 | `captureOccupancy` | yes | `fromNs`, `toNs`, `bucketNs`, `lowHz`, `highHz` | S. `{buckets: [{startNs, endNs, occupied, captured, hits}]}` |
@@ -649,9 +649,10 @@ holds the lease and stops it 10 s after the lease is free. It never stops an
 engine it did not start.
 
 **Sources.** `openSource` accepts the uris `listSources` names, and the synthetic
-scenes with at most 1000 `emitters` and `bursts` and no percent escapes. A file address is accepted only as `listRecordings` gives it, and a
-capture address only as `captureSearch` gives it, with `from`, `to` and `pace=1`,
-for a folder the desktop captures to. Labels from `labelSource` and what `saved` reports are kept for each
+scenes with at most 1000 `emitters` and `bursts` and no percent escapes. A file
+address is accepted only as `listRecordings` gives it, in `uri` or, with values,
+in `file`, and a capture address only as `captureSearch` gives it, with `from`,
+`to` and `pace=1`, for a folder the desktop captures to. Labels from `labelSource` and what `saved` reports are kept for each
 client in the gateway and never written to the desktop's settings. A radio this
 client has not named shows the desktop's label.
 
@@ -834,9 +835,19 @@ band. The time in a passband row is when it was sent, in a replay too.
 desktop opened, without its subfolders, and the recordings the desktop opened
 last. `filter` keeps the names with every word in it, in any case. It gives 500
 at most, looks at 20000 names at most and for 30 s at most, and `truncated` says
-that there are more. An item with a `refusal` cannot be opened and has no `uri`.
+that there are more. An item with a `refusal` has no `uri` and cannot be opened as
+it is. Links are neither listed nor opened.
+
 One whose file does not state its centre, rate or format has a refusal until the
-desktop has opened it once. Links are neither listed nor opened.
+desktop has opened it once. Its `needs` names what is missing, as the arguments
+of `openSource`: `centerHz`, `sampleRate`, `format`. To open it, send its `file` as
+the `uri`, exactly as given, with all of these. `centerHz` is a whole number from 1
+to 10^12 and `sampleRate` one from 1 to 10^9; anything else is `bad_args`. A value
+the file states too must be the same, or the open is `refused` with the reason, as
+it is when one is still missing or the file's length does not fit the format. The
+gateway does not keep the values: the item needs them again the next time. An item
+with a `refusal` and no `needs` cannot be opened. The three arguments are `refused`
+with any other address.
 
 A client can search and replay what the engine captured. `captureCatalog` gives
 the newest 2000 segments and gaps, and `captureSearch` the newest hits first. The

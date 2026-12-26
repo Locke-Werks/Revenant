@@ -134,6 +134,22 @@ TEST_CASE("a rate typed over a container's own is refused when it differs", "[re
     CHECK(clash.blocker.find("96000") != std::string::npos);
 }
 
+TEST_CASE("a rate typed for a container that states none is sent", "[recording]")
+{
+    // Rejects: planning the open with the typed rate and leaving it out of the
+    // URI, which the engine refuses because nothing there says it.
+    RecordingHeader header = kf4fic();
+    header.kind = RecordingKind::Sigmf;
+    header.has_rate = false;
+    header.rate = 0;
+    RecordingChoice choice = centre(7'150'000);
+    choice.rate = 48000;
+    choice.rate_typed = true;
+    const auto plan = plan_recording_open(header, choice);
+    REQUIRE(plan.ready);
+    CHECK(plan.uri.ends_with(".wav?rate=48000&center=7150000&pace=1"));
+}
+
 TEST_CASE("a raw file needs a rate and a centre, and always states its format", "[recording]")
 {
     // Rejects: leaving format= off because the extension named it. The

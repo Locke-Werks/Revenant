@@ -59,15 +59,39 @@ struct Known {
     return it == known.end() ? nullptr : it->typed;
 }
 
+[[nodiscard]] ui::RecordingChoice choice_of(const ui::RecentRecording* typed)
+{
+    return typed != nullptr ? ui::recording_choice_from(typed->center_text, typed->rate_text,
+                                                        typed->format_text)
+                            : ui::RecordingChoice{};
+}
+
+// What neither the file states nor the desktop's user has typed, by the names
+// openSource takes it under.
+[[nodiscard]] std::vector<std::string> missing(const ui::RecordingHeader& header,
+                                               const ui::RecordingChoice& choice)
+{
+    std::vector<std::string> out;
+    if (!header.has_center && choice.center_hz.value_or(0) <= 0) {
+        out.emplace_back("centerHz");
+    }
+    if (!header.has_rate && choice.rate.value_or(0) <= 0) {
+        out.emplace_back("sampleRate");
+    }
+    if (header.format == ui::RecordingFormat::Unknown &&
+        choice.format == ui::RecordingFormat::Unknown) {
+        out.emplace_back("format");
+    }
+    return out;
+}
+
 [[nodiscard]] RecordingItem describe(const PlacedFile& file, const ui::RecentRecording* typed)
 {
     const std::string path = joined(file.folder, file.name);
     const ui::RecordingFiles files = files_in(file.folder);
     const ui::RecordingHeader header = ui::read_recording_header(path, files);
-    const ui::RecordingPlan plan = ui::plan_recording_open(
-        header, typed != nullptr ? ui::recording_choice_from(typed->center_text, typed->rate_text,
-                                                             typed->format_text)
-                                 : ui::RecordingChoice{});
+    const ui::RecordingChoice choice = choice_of(typed);
+    const ui::RecordingPlan plan = ui::plan_recording_open(header, choice);
     RecordingItem out;
     out.name = file.name;
     out.bytes = files.size(header.data_path).value_or(0);
@@ -91,8 +115,49 @@ struct Known {
         out.uri = plan.uri;
     } else {
         out.refusal = header.readable() ? plan.blocker : header.refusal;
+        if (header.readable()) {
+            out.needs = missing(header, choice);
+        }
+        if (!out.needs.empty()) {
+            out.file = ui::file_uri_for_path(path);
+        }
     }
     return out;
+}
+
+// What the client says goes before what was typed on the desktop, as if it had
+// been typed there last.
+[[nodiscard]] Answer<std::string> completed(const PlacedFile& file,
+                                            const ui::RecentRecording* typed,
+                                            const StatedValues& stated)
+{
+    const ui::RecordingHeader header =
+        ui::read_recording_header(joined(file.folder, file.name), files_in(file.folder));
+    ui::RecordingChoice choice = choice_of(typed);
+    if (stated.center_hz) {
+        choice.center_hz = stated.center_hz;
+        choice.center_typed = true;
+    }
+    if (stated.rate) {
+        choice.rate = stated.rate;
+        choice.rate_typed = true;
+    }
+    if (!stated.format.empty()) {
+        choice.format = ui::recording_format_from_name(stated.format);
+        // The desktop offers no choice of format for these, so its plan does
+        // not look at one.
+        if (header.readable() && header.kind != ui::RecordingKind::Raw &&
+            choice.format != header.format) {
+            return refuse(code::kRefused,
+                          std::format("The recording states {} samples and cannot be read as {}.",
+                                      ui::recording_format_name(header.format), stated.format));
+        }
+    }
+    ui::RecordingPlan plan = ui::plan_recording_open(header, choice);
+    if (!plan.ready) {
+        return refuse(code::kRefused, plain_text(plan.blocker, kMostPlainSentence));
+    }
+    return std::move(plan.uri);
 }
 
 [[nodiscard]] bool name_matches(std::string_view name, std::string_view filter)
@@ -197,6 +262,9 @@ struct Found {
     if (!item.refusal.empty()) {
         out.add_string("refusal", plain_text(item.refusal, kMostPlainSentence));
     }
+    if (!item.needs.empty()) {
+        out.add_raw("needs", strings(item.needs)).add_string("file", item.file);
+    }
     return out.str();
 }
 
@@ -259,7 +327,14 @@ RecordingList list_recordings(const std::vector<ui::RecentRecording>& recent,
     return out;
 }
 
-bool lists_recording(const std::vector<ui::RecentRecording>& recent, std::string_view uri)
+namespace {
+
+// Whether `is_it` takes a recording that may be seen and has the name in `uri`.
+// It is given the file and what was typed for it, and holds the whole address
+// against its own.
+template <class IsIt>
+[[nodiscard]] bool find_recording(const std::vector<ui::RecentRecording>& recent,
+                                  std::string_view uri, IsIt&& is_it)
 {
     const std::string_view path = uri.substr(0, uri.find('?'));
     const auto name = unescaped(path.substr(path.rfind('/') + 1));
@@ -274,9 +349,8 @@ bool lists_recording(const std::vector<ui::RecentRecording>& recent, std::string
                ui::same_recording_path(ui::recording_detail::base_name(r.path), *name);
     });
     const std::vector<Known> known = still_there(likely);
-    if (std::ranges::any_of(known, [&](const Known& one) {
-            return describe(one.file, one.typed).uri == uri;
-        })) {
+    if (std::ranges::any_of(known,
+                            [&](const Known& one) { return is_it(one.file, one.typed); })) {
         return true;
     }
     const auto folder = listed_folder(recent);
@@ -288,7 +362,33 @@ bool lists_recording(const std::vector<ui::RecentRecording>& recent, std::string
     if (!file || !ui::same_recording_path(file->folder, *folder) || !named_as_recording(file->name)) {
         return false;
     }
-    return describe(*file, typed_for(known, asked)).uri == uri;
+    return is_it(*file, typed_for(known, asked));
+}
+
+}  // namespace
+
+bool lists_recording(const std::vector<ui::RecentRecording>& recent, std::string_view uri)
+{
+    return find_recording(recent, uri,
+                          [&](const PlacedFile& file, const ui::RecentRecording* typed) {
+                              return describe(file, typed).uri == uri;
+                          });
+}
+
+std::optional<Answer<std::string>> completed_address(
+    const std::vector<ui::RecentRecording>& recent, std::string_view file,
+    const StatedValues& stated)
+{
+    std::optional<Answer<std::string>> out;
+    static_cast<void>(find_recording(
+        recent, file, [&](const PlacedFile& found, const ui::RecentRecording* typed) {
+            if (ui::file_uri_for_path(joined(found.folder, found.name)) != file) {
+                return false;
+            }
+            out = completed(found, typed, stated);
+            return true;
+        }));
+    return out;
 }
 
 std::string recordings_json(const RecordingList& list)

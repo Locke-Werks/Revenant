@@ -219,6 +219,8 @@ struct RecordingPlan {
         // stating it means a .CS16 opens as what the preview said.
         append("rate", std::to_string(plan.rate));
         append("format", recording_format_name(plan.format));
+    } else if (!header.has_rate) {
+        append("rate", std::to_string(plan.rate));
     }
     if (!header.has_center) {
         append("center", std::to_string(plan.center_hz));

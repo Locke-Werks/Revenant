@@ -539,6 +539,22 @@ std::vector<CommandCase> command_cases()
           R"({"serial":"00000001","label":"Roof"})");
     valid("openSource", R"({"uri":"rtlsdr://00000001?freq=100000000&rate=2400000"})",
           source_fields(example_source()).str());
+    SourceState recording;
+    recording.open = recording.running = true;
+    recording.uri =
+        "file:///C:/recordings/old.raw?rate=96000&format=cs16&center=7100000&pace=1";
+    recording.name = "old.raw";
+    recording.backend = "file";
+    recording.center_hz = 7'100'000;
+    recording.rate_hz = 96'000;
+    recording.epoch = 2;
+    recording.pace = 1.0;
+    recording.native_format = "cs16";
+    recording.length_samples = 9'600'000;
+    valid("openSource",
+          R"({"uri":"file:///C:/recordings/old.raw","centerHz":7100000,"sampleRate":96000,)"
+          R"("format":"cs16"})",
+          source_fields(recording).str());
     valid("closeSource", "");
     valid("setCenter", R"({"hz":101000000})",
           JsonObject().add_i64("grantedHz", 101'000'000).add_raw("removed", json_list({receiver})).str());
@@ -595,6 +611,16 @@ std::vector<CommandCase> command_cases()
     invalid("on as a number", "audio", R"({"on":1})");
     invalid("args that are a list", "engineInfo", "[]");
     invalid("an empty address", "openSource", R"({"uri":""})");
+    invalid("a recording's centre of 0", "openSource",
+            R"({"uri":"file:///C:/recordings/evening.wav","centerHz":0})");
+    invalid("a recording's centre as text", "openSource",
+            R"({"uri":"file:///C:/recordings/evening.wav","centerHz":"7100000"})");
+    invalid("a recording's rate with a fraction", "openSource",
+            R"({"uri":"file:///C:/recordings/evening.wav","sampleRate":48000.5})");
+    invalid("a recording's rate above 1 GS/s", "openSource",
+            R"({"uri":"file:///C:/recordings/evening.wav","sampleRate":1000000001})");
+    invalid("a recording's format nobody reads", "openSource",
+            R"({"uri":"file:///C:/recordings/evening.wav","format":"cs32"})");
     invalid("an operation nobody has", "makeTea", "", code::kUnknownOp);
     for (const Cases::Command& c : part_cases().commands) {
         out.push_back({c.name, message(++id, c.op, c.args), c.result, c.error});

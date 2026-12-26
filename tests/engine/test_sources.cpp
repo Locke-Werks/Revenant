@@ -926,6 +926,25 @@ TEST_CASE("a rate in the URI that contradicts the sidecar is refused rather than
     CHECK(opened.error().message.find("2400000") != std::string::npos);
 }
 
+TEST_CASE("a rate and a centre in the URI stand in for what a sidecar leaves out",
+          "[source][sigmf]") {
+    // REJECTS: a reader that takes these for raw files only. The desktop and the
+    // gateway ask for what the sidecar does not state and send it this way.
+    const ScratchDir scratch("sigmf_unstated");
+    const auto data = scratch.path("bare.sigmf-data");
+    const auto meta = scratch.path("bare.sigmf-meta");
+    ScratchDir::write(data, as_bytes_of(ramp_cf32(4'000, 0)));
+    ScratchDir::write_text(meta, sigmf_json("cf32_le", 0, {SigmfCapture{}}));
+
+    CHECK_FALSE(source::open_source(ScratchDir::uri(meta, "center=7100000&pace=1")).has_value());
+    const auto opened =
+        source::open_source(ScratchDir::uri(meta, "rate=48000&center=7100000&pace=1"));
+    INFO(test::message_of(opened));
+    REQUIRE(opened.has_value());
+    CHECK((*opened)->sample_rate() == 48'000);
+    CHECK((*opened)->center() == 7'100'000);
+}
+
 TEST_CASE("a SigMF recording that retunes is refused until a segment is named",
           "[source][sigmf][hf]") {
     // THE SILENT FAILURE THIS WHOLE BRANCH EXISTS FOR.

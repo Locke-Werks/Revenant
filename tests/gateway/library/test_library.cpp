@@ -146,9 +146,46 @@ void write_sigmf(const fs::path& folder, const std::string& stem, const std::str
     return {};
 }
 
+// The address the engine gets, or the reason it does not, after "no: ".
+[[nodiscard]] std::string stated(Part& part, FakeBench& bench, const std::string& file,
+                                 const StatedValues& values)
+{
+    const auto answer = part.source_address(bench, file, values);
+    REQUIRE(answer.has_value());
+    if (answer->has_value()) {
+        return **answer;
+    }
+    CHECK(answer->error().code == code::kRefused);
+    return "no: " + answer->error().message;
+}
+
+// 16 bit, two channels, 48 kHz, 1000 samples, and no centre.
+void write_wav(const fs::path& path)
+{
+    std::string out;
+    const auto put = [&out](std::uint32_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i) {
+            out.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
+        }
+    };
+    out += "RIFF";
+    put(36 + 4000, 4);
+    out += "WAVEfmt ";
+    put(16, 4);
+    put(1, 2);
+    put(2, 2);
+    put(48'000, 4);
+    put(192'000, 4);
+    put(4, 2);
+    put(16, 2);
+    out += "data";
+    put(4000, 4);
+    write_file(path, out + std::string(4000, 'x'));
+}
+
 [[nodiscard]] bool opens(Part& part, FakeBench& bench, const std::string& uri)
 {
-    const auto answer = part.source_address(bench, uri);
+    const auto answer = part.source_address(bench, uri, {});
     REQUIRE(answer.has_value());
     if (answer->has_value()) {
         CHECK(**answer == uri);
@@ -189,7 +226,7 @@ TEST_CASE("A library with no config allows nothing", "[gateway][library]")
     CHECK(objects_arg(list, "recent")->empty());
     CHECK_FALSE(opens(*part, bench, "file:///C:/Windows/win.ini?pace=1"));
     CHECK_FALSE(opens(*part, bench, "capture:///C:/capture" + std::string(kReplayQuery)));
-    CHECK_FALSE(part->source_address(bench, "rtlsdr://0").has_value());
+    CHECK_FALSE(part->source_address(bench, "rtlsdr://0", {}).has_value());
 
     const Command settings = parsed(bench.send("captureSettings"));
     CHECK_FALSE(*settings.get_bool("on"));
@@ -396,9 +433,20 @@ TEST_CASE("Only an address from the list opens a file", "[gateway][library]")
         "file:///" + tapes + "/harbour.sigmf-meta?pace=0",
         "file:///" + tapes + "/long name of a tape.cu8?rate=48000&format=cu8&center=1&pace=1",
     };
+    const StatedValues all{.center_hz = 7'100'000, .rate = 48'000, .format = "cu8"};
     for (const std::string& uri : hostile) {
         INFO(uri);
         CHECK_FALSE(opens(*part, bench, uri));
+        // Nor with values, as it is or bare. Two of the bare ones are what the
+        // list has.
+        const std::string bare = uri.substr(0, uri.find('?'));
+        if (bare != "file:///" + tapes + "/harbour.sigmf-meta" &&
+            bare != "file:///" + tapes + "/long name of a tape.cu8") {
+            CHECK(stated(*part, bench, bare, all).starts_with("no: Only a recording"));
+        }
+        if (uri.contains('?')) {
+            CHECK(stated(*part, bench, uri, all).starts_with("no: Only a recording"));
+        }
     }
 
     // Gone from the disk, or from what the desktop allows.
@@ -408,6 +456,86 @@ TEST_CASE("Only an address from the list opens a file", "[gateway][library]")
     CHECK(opens(*part, bench, good));
     desk.opened({{desk.outside / "other.cu8", "7.1"}});
     CHECK_FALSE(opens(*part, bench, good));
+}
+
+TEST_CASE("What a file does not state can be said when it is opened", "[gateway][library]")
+{
+    Desk desk;
+    write_sigmf(desk.tapes, "harbour");
+    write_file(desk.tapes / "slow.sigmf-meta",
+               R"({"global":{"core:version":"1.0.0","core:datatype":"cu8"},"captures":)"
+               R"([{"core:sample_start":0,"core:frequency":7100000}],"annotations":[]})");
+    write_file(desk.tapes / "slow.sigmf-data", std::string(96'000, 'x'));
+    write_wav(desk.tapes / "evening.wav");
+    write_file(desk.tapes / "plain.cu8", std::string(96'000, 'x'));
+    write_file(desk.tapes / "odd.cs16", std::string(4001, 'x'));
+    write_file(desk.tapes / "bare 100%.raw", std::string(96'000, 'x'));
+    write_file(desk.tapes / "half.raw", std::string(96'000, 'x'));
+    write_file(desk.tapes / "unlisted.raw", std::string(96'000, 'x'));
+    desk.opened({{desk.tapes / "bare 100%.raw", ""}, {desk.tapes / "half.raw", "7.1"}});
+    const auto part = make_library(desk.config());
+    FakeBench bench(*part);
+    const std::string tapes = "file:///" + desk.tapes.generic_string();
+
+    const Command list = parsed(bench.send("listRecordings"));
+    const auto needs = [&](std::string_view key, std::string_view name) {
+        for (const Command& item : objects_arg(list, key).value()) {
+            if (text(item, "name") == name) {
+                CHECK(item.has("needs") == item.has("file"));
+                CHECK_FALSE((item.has("needs") && item.has("uri")));
+                CHECK((!item.has("needs") || item.has("refusal")));
+                return texts_arg(item, "needs").value_or(std::vector<std::string>{});
+            }
+        }
+        FAIL("no item " << name);
+        return std::vector<std::string>{};
+    };
+    using Needs = std::vector<std::string>;
+    CHECK(needs("items", "harbour.sigmf-meta").empty());
+    CHECK(needs("items", "slow.sigmf-meta") == Needs{"sampleRate"});
+    CHECK(needs("items", "evening.wav") == Needs{"centerHz"});
+    CHECK(needs("items", "plain.cu8") == Needs{"centerHz", "sampleRate"});
+    CHECK(needs("recent", "bare 100%.raw") == Needs{"centerHz", "sampleRate", "format"});
+    // The desktop's user typed the others.
+    CHECK(needs("recent", "half.raw") == Needs{"format"});
+    CHECK(text(item_named(list, "evening.wav"), "file") == tapes + "/evening.wav");
+
+    const std::string wav = tapes + "/evening.wav";
+    const std::string raw = tapes + "/bare 100%25.raw";
+    CHECK(stated(*part, bench, wav, {.center_hz = 7'150'000}) == wav + "?center=7150000&pace=1");
+    CHECK(stated(*part, bench, tapes + "/slow.sigmf-meta", {.rate = 48'000}) ==
+          tapes + "/slow.sigmf-meta?rate=48000&pace=1");
+    CHECK(stated(*part, bench, tapes + "/half.raw", {.format = "cs16"}) ==
+          tapes + "/half.raw?rate=48000&format=cs16&center=7100000&pace=1");
+    CHECK(stated(*part, bench, raw, {.center_hz = 1, .rate = 96'000, .format = "cf32"}) ==
+          raw + "?rate=96000&format=cf32&center=1&pace=1");
+
+    // One of them is still not said, and the reason names it.
+    CHECK(stated(*part, bench, raw, {.rate = 96'000, .format = "cf32"}).contains("centre"));
+    CHECK(stated(*part, bench, raw, {.center_hz = 1, .format = "cf32"}).contains("rate"));
+    CHECK(stated(*part, bench, raw, {.center_hz = 1, .rate = 96'000}).contains("format"));
+    // Without any it is refused as it always was.
+    CHECK(stated(*part, bench, wav, {}).starts_with("no: Only a recording"));
+
+    // The file says otherwise.
+    const std::string harbour = tapes + "/harbour.sigmf-meta";
+    CHECK(stated(*part, bench, wav, {.center_hz = 7'150'000, .rate = 96'000})
+              .contains("states 48000 S/s"));
+    CHECK(stated(*part, bench, wav, {.center_hz = 7'150'000, .format = "cu8"})
+              .contains("states cs16"));
+    CHECK(stated(*part, bench, harbour, {.center_hz = 7'100'001}).contains("states a centre"));
+    CHECK(stated(*part, bench, harbour, {.center_hz = 7'100'000, .rate = 48'000, .format = "cu8"}) ==
+          harbour + "?pace=1");
+    CHECK(stated(*part, bench, tapes + "/odd.cs16", {.center_hz = 1, .rate = 48'000})
+              .contains("whole number"));
+
+    // On the disk, but not on the list.
+    CHECK(stated(*part, bench, tapes + "/unlisted.raw",
+                 {.center_hz = 1, .rate = 96'000, .format = "cu8"})
+              .starts_with("no: Only a recording"));
+    CHECK(stated(*part, bench, "capture:///C:/capture" + std::string(kReplayQuery),
+                 {.center_hz = 1})
+              .starts_with("no: "));
 }
 
 TEST_CASE("A link is neither listed nor opened", "[gateway][library]")

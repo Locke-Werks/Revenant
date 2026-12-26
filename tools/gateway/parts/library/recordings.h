@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "models/recent_recordings.h"
+#include "tools/gateway/part.h"
 
 namespace revenant::gateway {
 
@@ -35,6 +36,10 @@ struct RecordingItem {
     std::optional<std::int64_t> duration_ns;
     std::vector<std::string> notes;
     std::string refusal;
+    // The arguments of openSource that would lift the refusal, and the address
+    // they go with. Both empty when nothing the client could say would.
+    std::vector<std::string> needs;
+    std::string file;
 };
 
 struct RecordingList {
@@ -56,6 +61,13 @@ struct RecordingList {
 // used as a path except one plain name in a folder that is allowed.
 [[nodiscard]] bool lists_recording(const std::vector<ui::RecentRecording>& recent,
                                    std::string_view uri);
+
+// What the engine is given for a recording with what the client says of it, or
+// why it cannot be opened so. `file` is the address in RecordingItem::file, which
+// has no parameters. Nothing when it names no recording the list would have.
+[[nodiscard]] std::optional<Answer<std::string>> completed_address(
+    const std::vector<ui::RecentRecording>& recent, std::string_view file,
+    const StatedValues& stated);
 
 [[nodiscard]] std::string recordings_json(const RecordingList& list);
 

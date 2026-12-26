@@ -19,7 +19,10 @@ constexpr Argument kRename[] = {{"name", Kind::Label, true, 0, 1024}};
 constexpr Argument kOnOnly[] = {kOn};
 constexpr Argument kLabelSource[] = {{"serial", Kind::Text, true, 0, 128},
                                      {"label", Kind::Label, true, 0, 128}};
-constexpr Argument kOpenSource[] = {{"uri", Kind::Text, true, 0, 2048}};
+constexpr Argument kOpenSource[] = {{"uri", Kind::Text, true, 0, 2048},
+                                    {"centerHz", Kind::Whole, kOptional, 1, kHz},
+                                    {"sampleRate", Kind::Whole, kOptional, 1, kMostSampleRate},
+                                    {"format", Kind::Text, kOptional, 0, 8}};
 constexpr Argument kSetCenter[] = {{"hz", Kind::Whole, true, 0, kHz}};
 constexpr Argument kSetGain[] = {{"stage", Kind::Text, true, 0, 64},
                                  {"db", Kind::Number, true, -200, 200}};
@@ -112,6 +115,16 @@ constexpr Argument kNotch[] = {
     {"on", Kind::Flag, true},
 };
 
+[[nodiscard]] std::optional<Refusal> check_open(const Command& command)
+{
+    constexpr std::string_view kFormats[] = {"cu8", "cs8", "cs16", "cs24", "cf32"};
+    if (given(command, "format") &&
+        std::ranges::find(kFormats, *command.get_string("format")) == std::end(kFormats)) {
+        return bad("format must be one of cu8 cs8 cs16 cs24 cf32.");
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] std::optional<Refusal> check_view(const Command& command)
 {
     const std::string view = *command.get_string("view");
@@ -167,7 +180,7 @@ constexpr Operation kOperations[] = {
     {"streamStats", {}},
     {"listSources", {}, true},
     {"labelSource", kLabelSource},
-    {"openSource", kOpenSource, true},
+    {"openSource", kOpenSource, true, check_open},
     {"closeSource", {}, true},
     {"setCenter", kSetCenter},
     {"setGain", kSetGain},

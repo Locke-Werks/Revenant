@@ -98,9 +98,14 @@ public:
     {
         log.push_back(std::format("passband {}", vrx));
     }
-    std::optional<Answer<std::string>> source_address(Bench&, const std::string& uri) override
+    std::optional<Answer<std::string>> source_address(Bench&, const std::string& uri,
+                                                      const StatedValues& stated) override
     {
-        if (uri == "file:known") {
+        if (uri == "file:bare") {
+            log.push_back(std::format("stated {} {} {}", stated.center_hz.value_or(-1),
+                                      stated.rate.value_or(-1), stated.format));
+        }
+        if (uri == "file:known" || (uri == "file:bare" && stated.any())) {
             return Answer<std::string>("file:C:/Recordings/known.cs16");
         }
         return std::nullopt;
@@ -425,6 +430,15 @@ TEST_CASE("Receivers a part opens, and addresses it knows", "[gateway][parts]")
           std::string::npos);
     CHECK(rig.ask(id, line, "openSource", R"({"uri":"file:known"})").find(R"("ok":true)") !=
           std::string::npos);
+    CHECK(rig.ask(id, line, "openSource",
+                  R"({"uri":"file:bare","centerHz":7100000,"sampleRate":48000,"format":"cs16"})")
+              .find(R"("ok":true)") != std::string::npos);
+    CHECK(rig.heard(line, "stated 7100000 48000 cs16"));
+    CHECK(rig.ask(id, line, "openSource", R"({"uri":"file:bare","centerHz":null})")
+              .find("refused") != std::string::npos);
+    CHECK(rig.heard(line, "stated -1 -1 "));
+    CHECK(rig.ask(id, line, "openSource", R"({"uri":"rtlsdr://00000001","centerHz":7100000})")
+              .find("refused") != std::string::npos);
 
     // Detections come with the client in the background too.
     static_cast<void>(rig.ask(id, line, "foreground", R"({"on":false})"));

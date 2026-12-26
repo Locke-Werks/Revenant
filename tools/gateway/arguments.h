@@ -44,6 +44,8 @@ struct Argument {
 inline constexpr bool kOptional = false;
 inline constexpr std::int64_t kMaxHz = 1'000'000'000'000;
 inline constexpr double kHz = static_cast<double>(kMaxHz);
+// Above any recording there is, and low enough that the engine's sizes hold it.
+inline constexpr double kMostSampleRate = 1e9;
 inline constexpr double kId = 4294967295.0;
 // 2200-01-01. A time past it is a mistake, and far enough below 2^63 to add to.
 inline constexpr double kMostUnixNs = 7'258'118'400e9;
