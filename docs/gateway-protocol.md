@@ -353,9 +353,9 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
 | `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
 | `setRdsRegion` | yes | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}`; `wfm` receivers only |
-| `listImages` | planned | none | `{items: [{image, vrx, decoder, mode, width, height, colour, atMs, complete}]}` |
-| `getImage` | planned | `image` | `{image}`, then its rows as image frames |
-| `clearImages` | planned | none | `{}` |
+| `listImages` | yes | none | `{items: [{image, vrx?, decoder, mode, width, height, colour, atMs, complete?}]}`, oldest first |
+| `getImage` | yes | `image` | `{image}`, then its rows as image frames |
+| `clearImages` | yes | none | `{}` |
 
 ### Digital voice and trunking
 
@@ -433,7 +433,7 @@ none.
 | `widebandEnded` | yes | `decoder`, `tap`, `reason` | when one ends that the client did not stop |
 | `transcript` | yes | `vrx`?, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
 | `transcriptionStatus` | yes | `enabled`, `state` (`absent`, `downloading`, `verifying`, `loading`, `ready`, `failed`), `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes, each second at most, or twice a second while the model is on its way |
-| `image` | planned | `image`, `state` (`open`, `close`), `vrx`, `decoder`, `mode`, `width`, `colour`, `complete`? | when a picture starts or ends |
+| `image` | yes | `image`, `state` (`open`, `close`), `vrx`?, `decoder`, `mode`, `width`, `colour`, `height`?, `complete`? | when a picture starts or ends |
 | `calls` | yes | `whole`, `items: [{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}]`, newest first, 500 at most | after opening whole, then changed rows only, 2 a second at most |
 | `talkgroups` | yes | the same shape, one per talkgroup or station | the same |
 | `trunk` | yes | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{id, talkgroup, alias?, source?, frequencyHz, encrypted, emergency, vrx, startMs, endMs?, skip?, endReason?}]`, 100 at most, `rules`?: `{allow, deny, priority, solo}` | when it changes; while following, each second at most, apart from the start and the end |
@@ -795,6 +795,22 @@ cannot overwrite each other. The gateway writes a new file and renames it.
 **Files.** `listRecordings`, `captureSettings` and, once it opens files,
 `openSource` accept only folders the desktop has allowed. A client cannot name
 any other path.
+
+**Pictures.** `image` is the gateway's own number. It is never used for another
+picture while the gateway runs, and stays the same through an engine restart. The
+gateway keeps 48 pictures and 64 MiB, 32 MiB for one, and drops the oldest first;
+one that was still open is closed with `complete` false. A picture also closes
+that way when its receiver, its decoder or the engine goes, and when the
+receiver's mode changes and the engine has to make it anew. `vrx` is left out for
+a decoder on the whole band. `colour` is `grey` or `rgb`. `atMs` is when the
+picture began to arrive, Unix milliseconds. In `listImages`, `complete` is left
+out while rows are still coming. The `image` event is sent once, so a client that
+comes back uses `listImages`. No rows are sent while the client is in the
+background or away. `getImage` sends the picture from its first row until it has
+caught up with it, about 2.5 MB a second at most and no faster than the client
+takes it. Until its end frame has been handed over the next `getImage` is `busy`.
+`clearImages` also drops a picture still being received, whose remaining rows are
+not sent.
 
 **RDS.** The gateway reads every `wfm` receiver about once a second, less often
 with more than ten, and one it cannot read every 10 s. `pi`, `callSign`, `ps`,
