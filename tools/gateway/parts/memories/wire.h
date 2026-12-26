@@ -53,8 +53,8 @@ struct MemoryItem {
     bool removed = false;
     std::vector<ListPlace> lists;
 
-    // Whether this is a change of `held`, which has its id, rather than a
-    // memory from before that id was given out again.
+    // Whether this is `held`, which has its id, changed or sent again, rather
+    // than a memory from before that id was given out again.
     [[nodiscard]] bool changes(const ui::Memory& held) const;
     void apply_to(ui::Memory& stored) const;
 };

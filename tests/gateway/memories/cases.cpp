@@ -106,7 +106,7 @@ void add_memories(Cases& cases)
                 R"("notches":[{"offsetHz":1000,"widthHz":100,"depthDb":30,"on":true}]}},)"
                 R"("revision":"9ae16a3b2f90404f"})",
                 memory_saved_json(kAfter, airfield()));
-    // Put back after a delete: saved under a new id.
+    // Put back after an older desktop gave its id to another.
     ui::Memory again = airfield();
     again.id = 1'767'268'800'000'000;
     cases.valid("saveMemory",

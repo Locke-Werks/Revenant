@@ -286,7 +286,14 @@ Answer<MemoryItem> read_memory_item(const Command& item)
 
 bool MemoryItem::changes(const ui::Memory& held) const
 {
-    return !removed && (!created || *created == held.created);
+    if (!removed) {
+        return !created || *created == held.created;
+    }
+    // This one is whole, so without a time it never had one. Two made within a
+    // second, as by an import, have the same: their names and frequencies tell
+    // them apart, because neither an import nor a save adds a pair twice.
+    return created.value_or(0) == held.created && memory.freq_hz == held.freq_hz &&
+           ui::fold_case(memory.name) == ui::fold_case(ui::memory_detail::trimmed(held.name));
 }
 
 std::optional<std::vector<std::uint64_t>> memory_ids(const Command& command)

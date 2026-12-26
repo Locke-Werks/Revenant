@@ -877,18 +877,29 @@ still listed when the file is only read-only.
 
 A memory deleted on one side and changed on the other is kept: a delete with an
 old `revision` is `refused`, and a changed item whose memory is gone is saved as
-a new one with a new `id` when it is sent whole with the current `revision`.
+a new one when it is sent whole with the current `revision`.
 
 The gateway never gives the `id` of a deleted memory to another one. A desktop up
-to v0.11.0 can, so `saveMemory` does not go by the `id` alone. It changes the
-memory that has the `id`, unless the item shows that it is another one: its
-`createdNs` is of another second than that memory's, or it has `scanLists`, which
-only the items of a `deleteMemory` reply have. Such an item is saved as a new
-memory beside it. The reply's `item` always has the `id` the memory is saved
-under, which for one that was put back is a new one. A client therefore sends
-both fields as it got them, and need not send either to change a memory. Without
-both, a memory put back under an `id` that such a desktop has given out again
-cannot be told from a change; one sent without its `id` is always added.
+to v0.11.0 can, so `saveMemory` does not go by the `id` alone:
+
+- A memory has the `id`, and the item's `createdNs` is left out or of the same
+  second: that memory is changed.
+- A memory has the `id`, and the item's `createdNs` is of another second: the item
+  is another memory and is added beside it, with a new `id`.
+- No memory has the `id`: the item is added, under that `id` if it was given out
+  before and with a new one if not.
+
+An item with `scanLists`, which only a `deleteMemory` reply has, is a memory put
+back. Without `createdNs` it is one that never had any, and where the second is
+the same it is the memory with that `id` only if name and frequency are too; else
+it is added with a new `id`. So a memory put back a second time, because the first
+reply was lost, changes nothing. The reply's `item` always has the `id` the memory
+is saved under.
+
+A client puts a memory back by sending the item as it got it, and needs neither
+field to change one. Without both, a memory put back under an `id` that such a
+desktop has given out again cannot be told from a change; one sent without its
+`id` is always added. An `id` is a whole number up to 2^53, too large for 32 bits.
 
 Before its first write to a file a desktop has written, the gateway keeps it as
 `memories.before-gateway.json`, and before each import as
@@ -911,9 +922,8 @@ notches: [{offsetHz, widthHz, depthDb, on}]}`. Times are kept to the second.
 
 In `saveMemory` only `hz` and `mode` are required. A field left out keeps its
 value; `notch` null removes it. A new mode without edges gets that mode's own.
-`createdNs` is taken for a new memory only. An `id` that is not in the file gets a
-new one, which the reply has. A new memory with the name and frequency of another
-is `refused`. `name` and `group` hold 500 bytes, `notes` 8192, and there may be
+`createdNs` is taken for a new memory only. A new memory with the name and
+frequency of another is `refused`. `name` and `group` hold 500 bytes, `notes` 8192, and there may be
 64 `tags` of 200 bytes. To undo a delete, send the removed items back one at a
 time, the last one first, each with the latest `revision`.
 

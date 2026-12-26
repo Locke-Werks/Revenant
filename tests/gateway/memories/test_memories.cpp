@@ -440,6 +440,95 @@ TEST_CASE("The id of a deleted memory is not given out again", "[gateway][memori
     }
 }
 
+TEST_CASE("An id is not given out again while the clock is behind", "[gateway][memories]")
+{
+    const Desk desk;
+    desk.stock();
+    // Made by a clock an hour or so ahead of this one's.
+    const std::uint64_t ahead = 4'000'000'000'000'000;
+    desk.edit([&](ui::MemoryBook& book) { book.memories[1].id = ahead; });
+    Rig rig(desk.file);
+    std::string now = revision(rig.ok("listMemories"));
+    std::vector<std::string> given;
+    for (int i = 0; i < 3; ++i) {
+        const Command saved =
+            rig.ok("saveMemory", save_args(R"({"name":"New","hz":7100000,"mode":"lsb"})", now));
+        given.push_back(*object_arg(saved, "item")->get_string("id"));
+        now = revision(rig.ok("deleteMemory", delete_args(given.back(), revision(saved))));
+    }
+    CHECK(given == std::vector<std::string>{std::to_string(ahead + 1), std::to_string(ahead + 2),
+                                            std::to_string(ahead + 3)});
+}
+
+TEST_CASE("A memory put back twice is there once, under its old id", "[gateway][memories]")
+{
+    const Desk desk;
+    desk.stock();
+    // Two of one second, as an import makes them, and one that never had a time.
+    desk.edit([](ui::MemoryBook& book) {
+        book.memories[1].created = book.memories[0].created;
+        ui::Memory old;
+        old.id = 3;
+        old.name = "Old";
+        old.freq_hz = 5'000'000;
+        old.mode = "am";
+        book.memories.push_back(old);
+    });
+    Rig rig(desk.file);
+    for (const std::string_view id : {"1", "2", "3"}) {
+        INFO(id);
+        const ui::MemoryFile before = desk.read();
+        const auto gone = rig.bench.send("deleteMemory", delete_args(id, before.revision));
+        REQUIRE(gone);
+        const std::size_t from = gone->json.find("\"items\":[") + 9;
+        const std::string item = gone->json.substr(from, gone->json.rfind(']') - from);
+        const Command back = rig.ok("saveMemory", save_args(item, desk.read().revision));
+        CHECK(*object_arg(back, "item")->get_string("id") == id);
+        const std::string once = desk.text();
+        // The reply was lost.
+        rig.ok("saveMemory", save_args(item, desk.read().revision));
+        CHECK(desk.text() == once);
+        const ui::MemoryFile after = desk.read();
+        CHECK(after.book.memories.size() == 3);
+        for (const ui::Memory& memory : before.book.memories) {
+            const ui::Memory* now = ui::find_memory(after.book, memory.id);
+            REQUIRE(now != nullptr);
+            CHECK(now->name == memory.name);
+            CHECK(now->created == memory.created);
+        }
+    }
+
+    // Another one of the same second has the id by now.
+    const auto gone = rig.bench.send("deleteMemory", delete_args("2", desk.read().revision));
+    REQUIRE(gone);
+    desk.edit([](ui::MemoryBook& book) {
+        ui::Memory desk_made;
+        desk_made.id = 2;
+        desk_made.name = "Desk";
+        desk_made.freq_hz = 7'100'000;
+        desk_made.mode = "lsb";
+        desk_made.created = 1000;
+        book.memories.push_back(desk_made);
+    });
+    const std::size_t from = gone->json.find("\"items\":[") + 9;
+    const std::string item = gone->json.substr(from, gone->json.rfind(']') - from);
+    const Command back = rig.ok("saveMemory", save_args(item, desk.read().revision));
+    CHECK(*object_arg(back, "item")->get_string("id") != "2");
+    CHECK(ui::find_memory(desk.read().book, 2)->name == "Desk");
+    CHECK(desk.read().book.memories.size() == 4);
+}
+
+TEST_CASE("An id nobody gave out is not taken from a client", "[gateway][memories]")
+{
+    const Desk desk;
+    const std::string now = desk.stock();
+    Rig rig(desk.file);
+    const Command saved = rig.ok(
+        "saveMemory",
+        save_args(R"({"id":"9007199254740992","name":"New","hz":7100000,"mode":"lsb"})", now));
+    CHECK(*object_arg(saved, "item")->get_string("id") != "9007199254740992");
+}
+
 TEST_CASE("A deleted memory is told from the one an older desktop gave its id",
           "[gateway][memories]")
 {
@@ -773,7 +862,7 @@ TEST_CASE("A memory deleted on one side and changed on the other is kept", "[gat
         CHECK(rig.no("saveMemory", save_args(kItem, now)).code == code::kRefused);
         const Command back = rig.ok("saveMemory", save_args(kItem, later));
         CHECK(names(desk) == Names{"Airfield", "Port"});
-        CHECK(desk.read().book.memories[1].id > 2);
+        CHECK(desk.read().book.memories[1].id == 1);
         CHECK(desk.read().book.memories[1].created == 1000);
         CHECK(revision(back) == desk.read().revision);
     }

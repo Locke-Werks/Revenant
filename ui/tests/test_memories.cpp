@@ -183,6 +183,46 @@ TEST_CASE("a book read again does not give out the id of a deleted memory", "[me
     CHECK(find_memory(reread->book, c) != nullptr);
 }
 
+// Rejects a place that cuts an id to 32 bits or rounds it, and a clock that is
+// wrong leading to ids past what a double holds.
+TEST_CASE("ids from the clock survive the file, a delete, an undo and scan lists", "[memories]")
+{
+    using std::chrono::microseconds;
+    using std::chrono::system_clock;
+    MemoryBook book;
+    never_reuse_ids(book, system_clock::time_point{microseconds(1'798'243'200'000'001)});
+    // Within one microsecond, and apart in the low 32 bits only.
+    const auto a = add_memory(book, make("A", 1'000'000, "am"), kNow);
+    const auto b = add_memory(book, make("B", 2'000'000, "am"), kNow);
+    CHECK(a == 1'798'243'200'000'001);
+    CHECK(b == a + 1);
+    ScanList list;
+    list.name = "both";
+    list.members = {a, b};
+    book.scan_lists.push_back(list);
+
+    const auto read = memory_book_from_json(memory_book_to_json(book));
+    REQUIRE(read.has_value());
+    MemoryBook again = read->book;
+    CHECK(again.memories[0].id == a);
+    CHECK(again.memories[1].id == b);
+    CHECK(again.scan_lists[0].members == std::vector<std::uint64_t>{a, b});
+    CHECK(static_cast<std::uint64_t>(static_cast<double>(b)) == b);
+    CHECK(memory_book_to_json(again) == memory_book_to_json(book));
+    auto gone = delete_memory(again, a);
+    REQUIRE(gone.has_value());
+    CHECK(find_memory(again, b) != nullptr);
+    restore_memory(again, std::move(*gone));
+    CHECK(again.scan_lists[0].members == std::vector<std::uint64_t>{a, b});
+
+    // A clock put back, one before 1970, and one centuries ahead.
+    for (const std::int64_t clock : {std::int64_t{1'000'000'000'000'000}, std::int64_t{-5},
+                                     std::int64_t{9'007'199'254'740'990}}) {
+        never_reuse_ids(again, system_clock::time_point{microseconds(clock)});
+        CHECK(again.next_id == b + 1);
+    }
+}
+
 // Rejects an undo that restores the memory and not its place: at the end of
 // the list instead of where it was, or outside the scan lists that named it.
 TEST_CASE("undoing a delete puts the memory back where it was, scan lists included",

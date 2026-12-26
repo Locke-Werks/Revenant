@@ -706,7 +706,7 @@ The schema, version 1:
 never through a double. `id` is stable for a memory's life, which is what scan
 lists name; only a desktop up to v0.11.0 gives a deleted memory's id out again.
 New ids count on from the microseconds since 1970, or from the highest one in
-the file if that is more. `created` and `used` are UTC to the second, and absent
+the file if that is more, and stay below 2^53, so they need 64 bits. `created` and `used` are UTC to the second, and absent
 when unknown. An entry with no frequency or no mode is skipped and
 counted in the status line; a repeated id is given a new one rather than lost.
 

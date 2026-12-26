@@ -1,6 +1,7 @@
 #include "tools/gateway/parts/memories/part.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -111,6 +112,10 @@ constexpr Operation kOperations[] = {
 struct Store {
     std::filesystem::path path;
     ui::MemoryWriteHook step;
+    // The next id to give out as of the last write. A clock that is behind the
+    // newest memory does not tell its id from a free one once it is deleted.
+    std::shared_ptr<std::atomic<std::uint64_t>> next_id =
+        std::make_shared<std::atomic<std::uint64_t>>(0);
 };
 
 // Reads the file, lets `change` at the book and writes it. `change` answers what
@@ -131,6 +136,7 @@ template <class Change>
             break;
         }
         ui::never_reuse_ids(file->book, std::chrono::system_clock::now());
+        file->book.next_id = std::max(file->book.next_id, store.next_id->load());
         auto reply = change(file->book);
         if (!reply) {
             return std::unexpected(reply.error());
@@ -147,6 +153,7 @@ template <class Change>
              .importing = import,
              .step = store.step});
         if (written) {
+            store.next_id->store(file->book.next_id);
             return (*reply)(*written);
         }
         if (!written.error().conflict) {
@@ -166,8 +173,8 @@ template <class Change>
     return edited(store, revision, false, true, [&](ui::MemoryBook& book) {
         std::uint64_t id = item.id;
         using Reply = std::function<std::string(std::string_view)>;
-        if (ui::Memory* held = item.id != 0 ? ui::find_memory(book, item.id) : nullptr;
-            held != nullptr && item.changes(*held)) {
+        ui::Memory* const held = item.id != 0 ? ui::find_memory(book, item.id) : nullptr;
+        if (held != nullptr && item.changes(*held)) {
             item.apply_to(*held);
         } else {
             ui::Memory fresh = item.memory;
@@ -178,6 +185,15 @@ template <class Change>
                     code::kRefused, std::format("{} is already saved.", ui::memory_label(fresh))));
             }
             id = ui::add_memory(book, std::move(fresh), now_seconds());
+            ui::Memory& added = book.memories.back();
+            // Under its old id where that is free, so that one sent again after
+            // a lost reply finds itself. Not one that was never given out.
+            if (held == nullptr && item.id != 0 && item.id < id) {
+                id = added.id = item.id;
+            }
+            if (item.removed) {
+                added.created = item.created.value_or(0);
+            }
             // Back into the lists a deleted one was in.
             for (const ListPlace& place : item.lists) {
                 const auto list = std::ranges::find_if(book.scan_lists, [&](const auto& one) {

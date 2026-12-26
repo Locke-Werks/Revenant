@@ -403,13 +403,20 @@ namespace memory_detail {
 // deleted memories too. The file keeps no count of ids, so a reader only knows
 // the highest one left, and the next memory would get the number of one that
 // went and may be put back. The clock counts on without the file: microseconds
-// since 1970, which a number in JSON holds exactly until the year 2255. Whoever
-// is about to add to a book it read from the file calls this first.
+// since 1970, or one past the highest id where that is more, so a clock that was
+// put back repeats none that is held. Whoever is about to add to a book it read
+// from the file calls this first.
+//
+// QML and other readers of JSON hold a number exactly up to 2^53. A clock past
+// half of that, the year 2112, is wrong and is not asked, which leaves the other
+// half to count on in.
+inline constexpr std::int64_t kLatestClockId = std::int64_t{1} << 52;
+
 inline void never_reuse_ids(MemoryBook& book, std::chrono::system_clock::time_point now)
 {
     const auto count =
         std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-    if (count > 0) {
+    if (count > 0 && count <= kLatestClockId) {
         book.next_id = std::max(book.next_id, static_cast<std::uint64_t>(count));
     }
 }
