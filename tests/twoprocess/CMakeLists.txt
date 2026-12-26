@@ -63,6 +63,10 @@ revenant_apply_warnings(rpc_smoke_client)
 
 enable_testing()
 
+# Both entries carry the label dongle and the rtlsdr lock, as in
+# tests/CMakeLists.txt: the client asks the engine for its source list, and
+# describing an attached dongle opens it.
+
 find_program(REVENANT_PWSH NAMES pwsh powershell REQUIRED)
 
 if(NOT EXISTS "${REVENANT_ENGINE}")
@@ -83,7 +87,8 @@ add_test(
             -Work "${CMAKE_CURRENT_BINARY_DIR}/smoke"
 )
 set_tests_properties(two_process_smoke PROPERTIES
-    LABELS "twoprocess"
+    LABELS "twoprocess;dongle"
+    RESOURCE_LOCK rtlsdr
     TIMEOUT 300
     PASS_REGULAR_EXPRESSION "two-process smoke: ok"
 )
@@ -110,7 +115,8 @@ add_test(
             -NoSource
 )
 set_tests_properties(two_process_no_source PROPERTIES
-    LABELS "twoprocess"
+    LABELS "twoprocess;dongle"
+    RESOURCE_LOCK rtlsdr
     TIMEOUT 300
     PASS_REGULAR_EXPRESSION "no source open at connect, epoch 0.*detections after reopening.*no source open after the second close_source.*two-process smoke: ok"
     FAIL_REGULAR_EXPRESSION "revenant-engine exited"

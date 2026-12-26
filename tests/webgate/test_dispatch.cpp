@@ -370,9 +370,13 @@ TEST_CASE("setGain and setGainAuto reach the source", "[gpu][webgate][dispatch]"
     CHECK(contains(bad, R"("ok":false)"));
 }
 
-TEST_CASE("listSources lists what the engine lists", "[gpu][webgate][dispatch]")
+TEST_CASE("listSources lists what the engine lists", "[gpu][webgate][dispatch][dongle]")
 {
     REVENANT_NEEDS_GPU();
+
+    // [dongle] because describing an attached dongle opens it. Like the
+    // listing case in tests/rpc/test_rpc_session.cpp it does not hold the
+    // lock: a radio another process has is listed as in use, not opened.
     revenant::test::Harness harness;
     REQUIRE(harness.open(options()).has_value());
     auto session = phone(harness);

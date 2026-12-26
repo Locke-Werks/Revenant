@@ -162,8 +162,12 @@ TEST_CASE("a login with no mode is a claim by an unknown client", "[gpu][rpc][le
     CHECK(refused.error().message.find("in use: phone via webgate since ") != std::string::npos);
 }
 
-TEST_CASE("an observer may read the engine and nothing else", "[gpu][rpc][lease]") {
+TEST_CASE("an observer may read the engine and nothing else", "[gpu][rpc][lease][dongle]") {
     REVENANT_NEEDS_GPU();
+
+    // [dongle] for list_sources below: describing an attached dongle opens it.
+    // It does not hold the lock, for the reason the listing case in
+    // test_rpc_session.cpp gives.
     Harness harness;
     bring_up(harness);
 

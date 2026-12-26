@@ -38,16 +38,9 @@ target_include_directories(test_webgate PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_definitions(test_webgate PRIVATE REVENANT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 revenant_apply_warnings(test_webgate)
 
-# Plain discovery, not revenant_discover_tests: nothing here opens the dongle,
-# and that function's second pass lists only [dongle] cases, which is empty
-# here. Catch2 exits non-zero on a spec that matches nothing, so ctest would be
-# left holding a test_webgate_NOT_BUILT placeholder that fails every run. Same
-# reason as tests/transcribe/CMakeLists.txt.
-catch_discover_tests(test_webgate
-    PROPERTIES
-        LABELS "webgate"
-        TIMEOUT 300
-)
+# listSources describes an attached dongle, which opens it, so that case carries
+# [dongle]; see revenant_discover_tests in tests/CMakeLists.txt.
+revenant_discover_tests(test_webgate webgate)
 
 # revenant-webgate end to end against a real revenant-engine, each in its own
 # process. A binary of its own so test_webgate stays quick to build; the two
