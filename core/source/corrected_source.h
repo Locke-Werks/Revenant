@@ -99,6 +99,7 @@ public:
     [[nodiscard]] SourceStats stats() const override { return inner_->stats(); }
     [[nodiscard]] std::optional<double> own_pace() const override { return inner_->own_pace(); }
     [[nodiscard]] Status set_pace(double pace) override { return inner_->set_pace(pace); }
+    [[nodiscard]] Status set_loop(bool on) override { return inner_->set_loop(on); }
 
     // The inner source's, with ppm_error filled from the correction when the
     // source had nothing better to say. A measured correction is a statement

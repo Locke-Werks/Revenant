@@ -25,9 +25,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -40,6 +44,7 @@
 #include "core/source/source.h"
 #include "tests/reference/gpu_fixture.h"
 #include "tests/reference/reference_diff.h"
+#include "tests/support/temp_path.h"
 
 using namespace revenant;
 
@@ -161,6 +166,70 @@ struct Range {
 }
 
 }  // namespace
+
+// The switch a client has, on an engine that is running, and so through the
+// wrapper the engine puts around every source. The bare FileSource looped when
+// asked to while every recording an engine played refused.
+TEST_CASE("a playing recording starts over once looping is switched on, and ends once it is off",
+          "[gpu][engine][pacing]") {
+    REVENANT_NEEDS_GPU();
+    constexpr dsp::SampleRate kFileRate = 240'000;
+    constexpr std::uint64_t kLength = 240'000;  // a second
+    struct Tape {
+        std::filesystem::path path = test::unique_temp_path("revenant_test_loop", ".cu8");
+        ~Tape() {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+    } tape;
+    std::ofstream(tape.path, std::ios::binary) << std::string(2 * kLength, '\x80');
+
+    engine::EngineConfig config;
+    config.channels = 16;
+    config.probe_receivers = 0;
+    config.gpu_index = -1;  // honours REVENANT_GPU_INDEX
+    auto created = engine::Engine::create(config);
+    INFO(test::message_of(created));
+    REQUIRE(created.has_value());
+    engine::Engine& eng = **created;
+    const auto opened = eng.open_source(std::format("file:///{}?rate={}&format=cu8&pace=1",
+                                                    tape.path.generic_string(), kFileRate));
+    INFO(test::message_of(opened));
+    REQUIRE(opened.has_value());
+
+    std::atomic<bool> ended{false};
+    std::thread runner([&] {
+        static_cast<void>(eng.run());
+        ended.store(true, std::memory_order_release);
+    });
+    struct Stopper {
+        engine::Engine& eng;
+        std::thread& runner;
+        ~Stopper() {
+            static_cast<void>(eng.stop());
+            runner.join();
+        }
+    } stopper{eng, runner};
+    const auto until = [&](auto&& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return done();
+    };
+    const auto delivered = [&] { return eng.source_stats().samples_delivered; };
+
+    REQUIRE(until([&] { return delivered() > 0; }));
+    const auto on = eng.set_source_loop(true);
+    INFO(test::message_of(on));
+    REQUIRE(on.has_value());
+    CHECK(until([&] { return delivered() > 2 * kLength + kLength / 2; }));
+    CHECK_FALSE(ended.load(std::memory_order_acquire));
+
+    REQUIRE(eng.set_source_loop(false).has_value());
+    CHECK(until([&] { return ended.load(std::memory_order_acquire); }));
+    CHECK(delivered() % kLength == 0);
+}
 
 // Rejects the lifetime mean, under which five retunes in six seconds of a
 // nine-second run read about (9 - 5 x 0.33) / 9 = 0.82 for the rest of it, and
