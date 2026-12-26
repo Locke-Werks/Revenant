@@ -5,6 +5,7 @@
 #include <format>
 #include <stdexcept>
 
+#include "tests/gateway/support/cases.h"
 #include "tools/gateway/commands.h"
 #include "tools/gateway/events.h"
 #include "tools/gateway/frames.h"
@@ -27,7 +28,6 @@ constexpr std::string_view kCertificate =
     "uyEnHFwCIQCXjIyeQXHR3NXVrc2eieymBqtZFRLB/jYnVlFP/QUbFQ==";
 
 constexpr std::string_view kDevice = "q7w3Zk1VdY0sPp2cR9nTfA";
-constexpr std::int64_t kNoonNs = 1'767'268'800'000'000'000;  // 2026-01-01 12:00 UTC
 
 [[nodiscard]] ByteView view_of(std::string_view text)
 {
@@ -107,44 +107,6 @@ struct Member {
     stage.has_auto = true;
     stage.in_force_db = 20.7;
     return stage;
-}
-
-[[nodiscard]] SourceState example_source()
-{
-    SourceState s;
-    s.open = true;
-    s.uri = "rtlsdr://00000001?freq=100000000&rate=2400000";
-    s.name = "RTL-SDR Blog V4";
-    s.backend = "rtlsdr";
-    s.center_hz = 100'000'000;
-    s.rate_hz = 2'400'000;
-    s.can_retune = true;
-    s.low_hz = 24'000'000;
-    s.high_hz = 1'766'000'000;
-    s.live = true;
-    s.running = true;
-    s.epoch = 1;
-    s.realtime_factor = 1.0;
-    s.gains = {tuner_stage()};
-    s.native_format = "cu8";
-    return s;
-}
-
-[[nodiscard]] Receiver example_receiver()
-{
-    Receiver r;
-    r.vrx = 3;
-    r.n = 1;
-    r.hz = 99'500'000;
-    r.params.demod = rpc::Demod::Wfm;
-    r.params.bandwidth = 180'000;
-    r.placement.channel_rate = 300'000;
-    r.placement.residual = {12'500, 1};
-    r.placement.granted_low = -90'000;
-    r.placement.granted_high = 90'000;
-    r.demod_rate = 300'000;
-    r.audio_rate = 48'000;
-    return r;
 }
 
 [[nodiscard]] Receiver example_clamped()
@@ -262,6 +224,20 @@ struct Member {
 [[nodiscard]] std::vector<ListenAddress> example_hosts()
 {
     return {{0xC0000218, 24, NetworkKind::Lan}, {0xC6336418, 24, NetworkKind::ZeroTier}};
+}
+
+[[nodiscard]] const Cases& part_cases()
+{
+    static const Cases cases = [] {
+        Cases c;
+        for (const auto add : {add_controls, add_tuning, add_speech, add_decoders, add_rds,
+                               add_images, add_bursts, add_voice, add_library, add_replay,
+                               add_memories, add_plugins}) {
+            add(c);
+        }
+        return c;
+    }();
+    return cases;
 }
 
 [[nodiscard]] std::string message(std::uint64_t id, std::string_view op, std::string_view args = {})
@@ -591,11 +567,8 @@ std::vector<CommandCase> command_cases()
     invalid("args that are a list", "engineInfo", "[]");
     invalid("an empty address", "openSource", R"({"uri":""})");
     invalid("an operation nobody has", "makeTea", "", code::kUnknownOp);
-    for (const std::string_view later :
-         {"setNoise", "setAft", "setTranscription", "listDecoders", "autoDv", "trunkFollow",
-          "listRecordings", "captureSearch", "startReplay", "listMemories", "listPlugins"}) {
-        invalid(std::format("{}, which stage 1 does not serve", later), later, "",
-                code::kUnknownOp);
+    for (const Cases::Command& c : part_cases().commands) {
+        out.push_back({c.name, message(++id, c.op, c.args), c.result, c.error});
     }
     return out;
 }
@@ -627,7 +600,7 @@ std::vector<EventCase> event_cases()
     file.pace = 1.0;
     file.epoch = 2;
 
-    return {
+    std::vector<EventCase> out{
         {"hello", event("hello", JsonObject()
                                      .add_i64("v", kProtocolVersion)
                                      .add_i64("min", kOldestProtocolVersion)
@@ -662,6 +635,10 @@ std::vector<EventCase> event_cases()
                                      {"spectrumSmoothing", "0.5", false, false},
                                      {"oledBlack", "false", false, false}})},
     };
+    for (const Cases::Event& e : part_cases().events) {
+        out.push_back({e.name, e.json});
+    }
+    return out;
 }
 
 std::map<std::string, std::string> all_files()

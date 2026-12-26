@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,14 +47,6 @@ struct HubTiming {
     std::chrono::milliseconds slow_reply{60'000};
 };
 
-// What the desktop has set, read and never written. An empty reader is a
-// desktop that has set nothing, which is what the tests give.
-struct DesktopReaders {
-    webgate::DisplayValueReader display;
-    webgate::DisplayValueReader audio;
-    webgate::DesktopValueReader settings;
-};
-
 // One authenticated connection, as the hub sees it.
 class Line {
 public:
@@ -73,7 +66,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     Hub(RadioConfig radio, HubTiming timing, DeviceStore& devices, DesktopReaders desktop,
-        Post post);
+        Post post, Parts parts = {});
     ~Hub() override;
     Hub(const Hub&) = delete;
     Hub& operator=(const Hub&) = delete;
@@ -155,6 +148,8 @@ private:
         std::string sent_mix;
         std::string sent_detections_error;
         std::map<std::uint32_t, std::string> sent_vrx;
+        // Which of told_ this connection has.
+        std::set<std::string> sent_told;
         std::map<std::uint32_t, Clock::time_point> passband_info_due;
         std::map<std::uint32_t, std::uint32_t> passband_sequence;
     };
@@ -177,7 +172,15 @@ private:
                     const std::string& reason) override;
     void on_sound_fault(std::uint32_t vrx, const std::string& fault) override;
     void on_meter(const std::vector<MeterItem>& items) override;
-    void on_stats(const rpc::SourceStats& stats) override;
+    void on_ready() override;
+    void on_told(const std::string& key, const std::string& whole,
+                 const std::optional<std::string>& change) override;
+    void on_untold(const std::string& key) override;
+    void on_said(const std::string& event) override;
+    void on_image(const ImageRows& rows) override;
+    void on_decoder_fault(std::uint32_t vrx, const std::string& decoder,
+                          const std::string& fault) override;
+    void on_stats(const rpc::SourceStats& stats, bool spur) override;
     void on_detections(const Expected<rpc::DetectionList>& list, std::uint64_t now_index) override;
     void on_frame(const std::shared_ptr<const rpc::SpectrumFrame>& frame,
                   std::int64_t source_center_hz) override;
@@ -257,6 +260,8 @@ private:
     bool have_receivers_ = false;
     std::vector<Receiver> receivers_;
     std::map<std::uint32_t, Mix> mixes_;
+    // The parts' state events in force, by key.
+    std::map<std::string, std::string> told_;
     std::string source_seen_;
     std::string source_saved_;
 

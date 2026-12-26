@@ -28,7 +28,9 @@
 
 #include "audio/audio_ring.h"
 #include "core/rpc/client.h"
+#include "tools/gateway/devices.h"
 #include "tools/gateway/events.h"
+#include "tools/gateway/part.h"
 #include "tools/gateway/wire.h"
 
 namespace revenant::gateway {
@@ -51,14 +53,6 @@ struct RadioConfig {
     std::function<std::string()> first_source;
 };
 
-// What a command came to. One of: a receiver; a new centre and the receivers
-// that went with the old one; or JSON.
-struct Outcome {
-    std::optional<Receiver> receiver;
-    std::optional<std::int64_t> granted_hz;
-    std::vector<Receiver> removed;
-    std::string json = "{}";
-};
 using Reply = std::function<void(Answer<Outcome>)>;
 
 // Called on the loop.
@@ -83,11 +77,21 @@ public:
     // Sent after the reply of the command that caused it.
     virtual void on_removed(std::uint32_t vrx, std::int64_t hz, std::string_view cause,
                             const std::string& reason) = 0;
+    // Everything the session has to say about itself has been told.
+    virtual void on_ready() = 0;
+    // Bench::tell, untell, say and image.
+    virtual void on_told(const std::string& key, const std::string& whole,
+                         const std::optional<std::string>& change) = 0;
+    virtual void on_untold(const std::string& key) = 0;
+    virtual void on_said(const std::string& event) = 0;
+    virtual void on_image(const ImageRows& rows) = 0;
+    virtual void on_decoder_fault(std::uint32_t vrx, const std::string& decoder,
+                                  const std::string& fault) = 0;
     // An empty fault is a recovery.
     virtual void on_sound_fault(std::uint32_t vrx, const std::string& fault) = 0;
 
     virtual void on_meter(const std::vector<MeterItem>& items) = 0;
-    virtual void on_stats(const rpc::SourceStats& stats) = 0;
+    virtual void on_stats(const rpc::SourceStats& stats, bool spur) = 0;
     // now_index is the sample the source was at when the list was made.
     virtual void on_detections(const Expected<rpc::DetectionList>& list,
                                std::uint64_t now_index) = 0;
@@ -102,7 +106,8 @@ class Radio {
 public:
     // Nothing is called on `events` after the destructor returns, as long as
     // `post` drops what is still waiting.
-    Radio(RadioConfig config, Post post, RadioEvents& events);
+    Radio(RadioConfig config, Post post, RadioEvents& events, Parts parts, DeviceStore& devices,
+          DesktopReaders desktop);
     ~Radio();
     // Ends the threads. Nothing given to them afterwards is done.
     void join();
@@ -111,12 +116,17 @@ public:
 
     // Asks for the engine. `keep` puts back the receivers there were; without
     // it they are forgotten first. Answers with on_held, on_in_use or on_down.
-    void claim(rpc::LoginMode mode, std::string holder, bool keep);
+    // `device` is the paired client it is for.
+    void claim(rpc::LoginMode mode, std::string holder, std::string device, bool keep);
     // Gives it up and forgets the receivers.
     void release();
     void look();
 
-    // One of the radio and receiver commands, already checked by check_args().
+    // The command with this name, its own or a part's. Null when there is none.
+    [[nodiscard]] const Operation* operation(std::string_view op) const;
+
+    // One of the radio, receiver and parts' commands, already checked by
+    // check_args().
     // Replies once, on the loop. A tune that is still waiting when the next one
     // for its receiver comes takes the newer frequency and both are answered
     // with it; setCenter the same. One not begun when the claim it was given
@@ -127,7 +137,12 @@ public:
     // Refused unless the gateway started the engine. The reply says the engine
     // was ended; on_down and on_held follow.
     void restart_engine(Reply reply);
-    void stream_stats(Reply reply);
+    // JSON lists.
+    struct StreamStats {
+        std::string audio = "[]";
+        std::string decoders = "[]";
+    };
+    void stream_stats(std::function<void(Answer<StreamStats>)> reply);
 
     // What the client in the foreground wants to see, taken up by the next
     // tick.
@@ -147,6 +162,7 @@ public:
     struct PassbandWish {
         bool raw = false;
         bool audio = false;
+        bool symbols = false;
         friend bool operator==(const PassbandWish&, const PassbandWish&) = default;
     };
     using PassbandWishes = std::map<std::uint32_t, PassbandWish>;

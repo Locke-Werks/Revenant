@@ -84,13 +84,13 @@ constexpr std::string_view kVoiceGain = "voiceGainDb";
 // ---- Construction and connections -----------------------------------------------------
 
 Hub::Hub(RadioConfig radio, HubTiming timing, DeviceStore& devices, DesktopReaders desktop,
-         Post post)
+         Post post, Parts parts)
     : timing_(timing),
       devices_(devices),
       desktop_(std::move(desktop)),
       display_(desktop_.display),
       voice_(desktop_.audio),
-      radio_(std::move(radio), std::move(post), *this)
+      radio_(std::move(radio), std::move(post), *this, std::move(parts), devices, desktop_)
 {
 }
 
@@ -185,6 +185,7 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
     seat.sent_mix.clear();
     seat.sent_detections_error.clear();
     seat.sent_vrx.clear();
+    seat.sent_told.clear();
 
     reply.device = seat.device;
     reply.version = opened.version;
@@ -315,12 +316,13 @@ void Hub::claim(Seat& seat, rpc::LoginMode mode, bool keep)
     reclaim_at_.reset();
     have_receivers_ = false;
     receivers_.clear();
+    told_.clear();
     interest_ = {};
     wished_.clear();
     if (engine_state_ != "up") {
         set_engine("starting", {});
     }
-    radio_.claim(mode, holder_text(seat.name), keep);
+    radio_.claim(mode, holder_text(seat.name), seat.device, keep);
 }
 
 void Hub::let_go()
@@ -339,6 +341,7 @@ void Hub::let_go()
     have_receivers_ = false;
     receivers_.clear();
     mixes_.clear();
+    told_.clear();
     source_ = {};
     source_seen_.clear();
     interest_ = {};
@@ -407,6 +410,7 @@ void Hub::on_held()
     seat->sent_source.clear();
     seat->sent_settings.clear();
     seat->sent_mix.clear();
+    seat->sent_told.clear();
     // Sent again, and still known to be there: one that did not come back is
     // reported as removed.
     for (auto& [vrx, sent] : seat->sent_vrx) {
@@ -442,6 +446,7 @@ void Hub::on_lost(const std::string& by)
     held_ = false;
     have_receivers_ = false;
     outside_ = {.held = true, .holder = by, .since = utc_now()};
+    told_.clear();
     if (seat != nullptr) {
         const std::string text = lease_event("lost", by);
         seat->sent_lease = lease_event("inUse", by, outside_.since);
@@ -526,6 +531,10 @@ void Hub::send_state(Seat& seat)
     send_settings(seat);
     send_receivers(seat);
     send_mix(seat);
+    for (const auto& [key, text_of] : told_) {
+        send(seat, text_of);
+        seat.sent_told.insert(key);
+    }
 }
 
 void Hub::send_receivers(Seat& seat)
@@ -587,8 +596,59 @@ void Hub::on_receivers(const std::vector<Receiver>& receivers)
         send_mix(*seat);
     }
     sync();
+}
+
+void Hub::on_ready()
+{
     for (const Respond& respond : std::exchange(when_ready_, {})) {
         respond(R"({"held":true})");
+    }
+}
+
+void Hub::on_told(const std::string& key, const std::string& whole,
+                  const std::optional<std::string>& change)
+{
+    std::string& last = told_[key];
+    const bool same = last == whole;
+    if (!same) {
+        last = whole;
+    }
+    if (Seat* seat = listener()) {
+        if (seat->sent_told.insert(key).second) {
+            send(*seat, whole);
+        } else if (!same) {
+            send(*seat, change.value_or(whole));
+        }
+    }
+}
+
+void Hub::on_untold(const std::string& key)
+{
+    told_.erase(key);
+    if (Seat* seat = holder()) {
+        seat->sent_told.erase(key);
+    }
+}
+
+void Hub::on_said(const std::string& event)
+{
+    if (Seat* seat = listener()) {
+        send(*seat, event);
+    }
+}
+
+void Hub::on_image(const ImageRows& rows)
+{
+    if (Seat* seat = listener(); seat != nullptr && seat->foreground) {
+        seat->line->queue.image(rows);
+        seat->line->wake();
+    }
+}
+
+void Hub::on_decoder_fault(std::uint32_t vrx, const std::string& decoder, const std::string& fault)
+{
+    if (Seat* seat = listener()) {
+        send(*seat, receiver_status_event(vrx, {}, decoder, fault));
     }
 }
 
@@ -628,13 +688,9 @@ void Hub::on_meter(const std::vector<MeterItem>& items)
     }
 }
 
-void Hub::on_stats(const rpc::SourceStats& stats)
+void Hub::on_stats(const rpc::SourceStats& stats, bool spur)
 {
     if (Seat* seat = listener()) {
-        const bool spur = desktop_.settings
-                              ? webgate::read_desktop_settings(desktop_.settings)
-                                    .spur_cancel.value_or(true)
-                              : true;
         send(*seat, source_stats_event(stats, spur, std::nullopt));
     }
 }
@@ -709,7 +765,7 @@ void Hub::on_passband(std::uint32_t vrx, const std::shared_ptr<const rpc::Passba
     const auto now = Clock::now();
     if (auto& due = seat->passband_info_due[vrx]; now >= due) {
         due = now + 250ms;
-        send(*seat, passband_info_event(vrx, *frame));
+        send(*seat, passband_info_event(vrx, *frame, wish->second.symbols));
     }
     PassbandRow row =
         make_passband(vrx, *frame, source_center_hz, wish->second.raw, wish->second.audio);
@@ -724,7 +780,8 @@ void Hub::on_passband(std::uint32_t vrx, const std::shared_ptr<const rpc::Passba
 Hub::Respond Hub::begin(const Seat& seat, const Command& command)
 {
     const std::uint64_t key = next_pending_++;
-    const bool slow = is_slow_op(command.op) || command.op == "takeOver";
+    const Operation* operation = radio_.operation(command.op);
+    const bool slow = operation != nullptr && operation->slow;
     pending_[key] = {.line = seat.id,
                      .command = command.id,
                      .deadline = Clock::now() + (slow ? timing_.slow_reply : timing_.fast_reply)};
@@ -755,7 +812,7 @@ bool Hub::message(LineId id, std::string_view json)
     const Command& command = parsed->command;
     auto refusal = parsed->refusal;
     if (!refusal) {
-        refusal = check_args(command);
+        refusal = check_args(command, radio_.operation(command.op));
     }
     if (refusal) {
         send(*seat, error_reply(command.id, *refusal));
@@ -896,7 +953,7 @@ void Hub::run(Seat& seat, const Command& command)
             });
         });
     } else if (op == "streamStats") {
-        radio_.stream_stats([this, respond = begin(seat, command)](Answer<Outcome> done) {
+        radio_.stream_stats([this, respond = begin(seat, command)](Answer<Radio::StreamStats> done) {
             Seat* to = listener();
             if (!done || to == nullptr) {
                 respond(refuse(code::kNoEngine, "The engine is not running."));
@@ -905,8 +962,8 @@ void Hub::run(Seat& seat, const Command& command)
             const auto& rows = to->line->queue.counters();
             const SoundMix* mix = to->sound.mix.get();
             respond(JsonObject()
-                        .add_raw("audio", done->json)
-                        .add_raw("decoders", "[]")
+                        .add_raw("audio", done->audio)
+                        .add_raw("decoders", done->decoders)
                         .add_raw("mix", JsonObject()
                                             .add_u64("lateFrames", mix ? mix->late_frames() : 0)
                                             .add_u64("realigned", mix ? mix->realigned() : 0)
@@ -1110,7 +1167,8 @@ Answer<std::string> Hub::set_passband(Seat& seat, const Command& command)
     const bool on = *command.get_bool("on");
     if (on) {
         seat.passbands[vrx] = {.raw = command.get_bool("raw").value_or(false),
-                               .audio = command.get_bool("audio").value_or(false)};
+                               .audio = command.get_bool("audio").value_or(false),
+                               .symbols = command.get_bool("symbols").value_or(false)};
         seat.passband_info_due.erase(vrx);
     } else {
         seat.passbands.erase(vrx);

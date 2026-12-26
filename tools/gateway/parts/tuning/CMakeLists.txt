@@ -1,0 +1,4 @@
+add_library(revenant_gateway_tuning STATIC part.cpp)
+target_link_libraries(revenant_gateway_tuning PUBLIC revenant_gateway_core)
+target_include_directories(revenant_gateway_tuning PUBLIC "${CMAKE_SOURCE_DIR}/ui")
+revenant_apply_warnings(revenant_gateway_tuning)

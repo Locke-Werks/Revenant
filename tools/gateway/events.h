@@ -18,6 +18,11 @@
 namespace revenant::gateway {
 
 [[nodiscard]] std::string json_list(const std::vector<std::string>& items);
+// The same of JSON strings.
+[[nodiscard]] std::string strings(const std::vector<std::string>& values);
+// A number with two decimals: levels and confidences, whose further digits are
+// noise and would make every event look like a change.
+[[nodiscard]] std::string level(double value);
 
 // ---- Session ----------------------------------------------------------------------
 
@@ -95,6 +100,8 @@ struct Receiver {
     rpc::TranscribeChoice transcribe = rpc::TranscribeChoice::Auto;
     bool transcribing = false;
     std::vector<std::string> decoders;
+    bool aft = false;
+    bool auto_filter = false;
     Mix mix;
     std::string opened_by = "client";
 };
@@ -113,7 +120,10 @@ struct Edges {
 [[nodiscard]] std::string receiver_event(const Receiver& receiver);
 [[nodiscard]] std::string receiver_removed_event(std::uint32_t vrx, std::int64_t hz,
                                                  std::string_view cause, std::string_view reason);
-[[nodiscard]] std::string receiver_status_event(std::uint32_t vrx, std::string_view audio_error);
+// Each fault is left out when it is empty.
+[[nodiscard]] std::string receiver_status_event(std::uint32_t vrx, std::string_view audio_error,
+                                                std::string_view decoder = {},
+                                                std::string_view decoder_error = {});
 
 struct MeterItem {
     std::uint32_t vrx = 0;
@@ -130,7 +140,8 @@ struct MixItem {
 [[nodiscard]] JsonObject mix_fields(const std::vector<MixItem>& items, double voice_gain_db);
 [[nodiscard]] std::string mix_event(const std::vector<MixItem>& items, double voice_gain_db);
 
-[[nodiscard]] std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& frame);
+[[nodiscard]] std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& frame,
+                                              bool with_symbols = false);
 
 // The strongest `most` tracks, `keep` deciding which are of interest. to_ns
 // turns a sample index into Unix nanoseconds.

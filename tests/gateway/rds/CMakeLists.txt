@@ -1,0 +1,2 @@
+revenant_gateway_test(test_gateway_rds cases.cpp test_rds.cpp)
+target_link_libraries(test_gateway_rds PRIVATE revenant_gateway_rds gateway_test_support)

@@ -1,0 +1,2 @@
+revenant_gateway_test(test_gateway_replay cases.cpp test_replay.cpp)
+target_link_libraries(test_gateway_replay PRIVATE revenant_gateway_replay gateway_test_support)

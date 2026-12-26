@@ -32,6 +32,7 @@
 #include "tools/gateway/admin_wire.h"
 #include "tools/gateway/firewall.h"
 #include "tools/gateway/hub.h"
+#include "tools/gateway/parts/parts.h"
 #include "tools/gateway/phones.h"
 #include "tools/gateway/server.h"
 #include "tools/webgate/desktop_settings.h"
@@ -384,7 +385,8 @@ private:
     hub = std::make_unique<Hub>(std::move(radio), options.timing, **devices, std::move(desktop),
                                 [&loop](std::function<void()> task) {
                                     loop.post(std::move(task));
-                                });
+                                },
+                                make_parts());
     link->on_state([&loop, &hub](webgate::LinkState state, std::string detail) {
         loop.post([&hub, state, detail = std::move(detail)] { hub->on_link(state, detail); });
     });

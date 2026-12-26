@@ -1,8 +1,6 @@
 #include "tools/gateway/wire.h"
 
-#include <algorithm>
 #include <cmath>
-#include <iterator>
 #include <memory>
 
 #include <capnp/compat/json.h>
@@ -16,29 +14,6 @@ namespace revenant::gateway {
 namespace {
 
 using capnp::JsonValue;
-
-constexpr std::string_view kServedOps[] = {
-    // Session. pair and auth are the opening's own and are unknown after it.
-    "unpair", "rename", "pong", "takeOver", "release", "foreground", "engineInfo", "restartEngine",
-    "streamStats",
-    // Radio
-    "listSources", "labelSource", "openSource", "closeSource", "setCenter", "setGain",
-    "setGainAuto",
-    // View
-    "setView", "history",
-    // Receivers
-    "addVrx", "removeVrx", "tune", "setMode", "setBandwidth", "setEdges", "setSquelch", "setAgc",
-    "setMix", "passband",
-    // Sound and settings
-    "audio", "setSetting",
-};
-
-constexpr std::string_view kSlowOps[] = {
-    "listSources",
-    "openSource",
-    "closeSource",
-    "restartEngine",
-};
 
 [[nodiscard]] std::optional<JsonValue::Reader> field(JsonValue::Reader object, std::string_view key)
 {
@@ -63,16 +38,6 @@ Refusal engine_refusal(const Error& error)
     default:
         return {code::kRefused, error.message};
     }
-}
-
-bool is_served_op(std::string_view op)
-{
-    return std::ranges::find(kServedOps, op) != std::end(kServedOps);
-}
-
-bool is_slow_op(std::string_view op)
-{
-    return std::ranges::find(kSlowOps, op) != std::end(kSlowOps);
 }
 
 Expected<ParsedCommand> parse_client_message(std::string_view json)

@@ -54,17 +54,6 @@
     {"name":"on as a number","message":{"id":51,"op":"audio","args":{"on":1}},"error":"bad_args"},
     {"name":"args that are a list","message":{"id":52,"op":"engineInfo","args":[]},"error":"bad_args"},
     {"name":"an empty address","message":{"id":53,"op":"openSource","args":{"uri":""}},"error":"bad_args"},
-    {"name":"an operation nobody has","message":{"id":54,"op":"makeTea"},"error":"unknown_op"},
-    {"name":"setNoise, which stage 1 does not serve","message":{"id":55,"op":"setNoise"},"error":"unknown_op"},
-    {"name":"setAft, which stage 1 does not serve","message":{"id":56,"op":"setAft"},"error":"unknown_op"},
-    {"name":"setTranscription, which stage 1 does not serve","message":{"id":57,"op":"setTranscription"},"error":"unknown_op"},
-    {"name":"listDecoders, which stage 1 does not serve","message":{"id":58,"op":"listDecoders"},"error":"unknown_op"},
-    {"name":"autoDv, which stage 1 does not serve","message":{"id":59,"op":"autoDv"},"error":"unknown_op"},
-    {"name":"trunkFollow, which stage 1 does not serve","message":{"id":60,"op":"trunkFollow"},"error":"unknown_op"},
-    {"name":"listRecordings, which stage 1 does not serve","message":{"id":61,"op":"listRecordings"},"error":"unknown_op"},
-    {"name":"captureSearch, which stage 1 does not serve","message":{"id":62,"op":"captureSearch"},"error":"unknown_op"},
-    {"name":"startReplay, which stage 1 does not serve","message":{"id":63,"op":"startReplay"},"error":"unknown_op"},
-    {"name":"listMemories, which stage 1 does not serve","message":{"id":64,"op":"listMemories"},"error":"unknown_op"},
-    {"name":"listPlugins, which stage 1 does not serve","message":{"id":65,"op":"listPlugins"},"error":"unknown_op"}
+    {"name":"an operation nobody has","message":{"id":54,"op":"makeTea"},"error":"unknown_op"}
   ]
 }

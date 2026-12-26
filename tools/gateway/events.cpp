@@ -21,34 +21,31 @@ namespace {
     return json_list(out);
 }
 
-[[nodiscard]] std::string strings(const std::vector<std::string>& values)
+
+// More than the desktop's panel draws, and a bound on one event.
+constexpr std::size_t kMostSymbolValues = 1'024;
+constexpr std::size_t kMostEyeValues = 4'096;
+
+[[nodiscard]] std::string thousandth(float value)
 {
-    std::vector<std::string> out;
-    out.reserve(values.size());
-    for (const std::string& v : values) {
-        out.push_back(json_string(v));
+    if (!std::isfinite(value)) {
+        return "0";
     }
-    return json_list(out);
+    std::string text = std::format("{:.3f}", value);
+    text.erase(text.find_last_not_of('0') + 1);
+    if (text.back() == '.') {
+        text.pop_back();
+    }
+    return text == "-0" ? "0" : text;
 }
 
-
-// Two decimals: levels and confidences, whose further digits are noise and
-// would make every event look like a change.
-[[nodiscard]] std::string level(double value)
+[[nodiscard]] std::string thousandths(const std::vector<float>& values, std::size_t most)
 {
-    // Rounding in binary leaves 0.30000000000000004; printing hundredths as a
-    // whole number and a divisor does not.
-    const double hundredths = std::round(value * 100.0);
-    if (!std::isfinite(hundredths) || std::fabs(hundredths) > 1e15) {
-        return json_number(value);
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < std::min(values.size(), most); ++i) {
+        out.push_back(thousandth(values[i]));
     }
-    const auto whole = static_cast<long long>(hundredths);
-    std::string out = std::to_string(std::llabs(whole) / 100);
-    if (const long long part = std::llabs(whole) % 100; part != 0) {
-        out += part % 10 == 0 ? "." + std::to_string(part / 10)
-                              : std::string(part < 10 ? ".0" : ".") + std::to_string(part);
-    }
-    return whole < 0 ? "-" + out : out;
+    return json_list(out);
 }
 
 [[nodiscard]] std::string_view label_kind(rpc::LabelKind kind)
@@ -123,6 +120,33 @@ std::string json_list(const std::vector<std::string>& items)
         out += item;
     }
     return out + "]";
+}
+
+std::string strings(const std::vector<std::string>& values)
+{
+    std::vector<std::string> out;
+    out.reserve(values.size());
+    for (const std::string& v : values) {
+        out.push_back(json_string(v));
+    }
+    return json_list(out);
+}
+
+std::string level(double value)
+{
+    // Rounding in binary leaves 0.30000000000000004; printing hundredths as a
+    // whole number and a divisor does not.
+    const double hundredths = std::round(value * 100.0);
+    if (!std::isfinite(hundredths) || std::fabs(hundredths) > 1e15) {
+        return json_number(value);
+    }
+    const auto whole = static_cast<long long>(hundredths);
+    std::string out = std::to_string(std::llabs(whole) / 100);
+    if (const long long part = std::llabs(whole) % 100; part != 0) {
+        out += part % 10 == 0 ? "." + std::to_string(part / 10)
+                              : std::string(part < 10 ? ".0" : ".") + std::to_string(part);
+    }
+    return whole < 0 ? "-" + out : out;
 }
 
 // ---- Session ----------------------------------------------------------------------
@@ -398,8 +422,8 @@ JsonObject receiver_fields(const Receiver& r)
         .add_raw("decoders", strings(r.decoders))
         .add_raw("mix", mix_object(r.mix).str())
         .add_raw("noise", noise_json(r.params))
-        .add_bool("aft", false)
-        .add_bool("autoFilter", false)
+        .add_bool("aft", r.aft)
+        .add_bool("autoFilter", r.auto_filter)
         .add_bool("replay", r.params.timeshift_replay)
         .add_string("openedBy", r.opened_by);
 }
@@ -419,12 +443,16 @@ std::string receiver_removed_event(std::uint32_t vrx, std::int64_t hz, std::stri
                                    .add_string("reason", reason));
 }
 
-std::string receiver_status_event(std::uint32_t vrx, std::string_view audio_error)
+std::string receiver_status_event(std::uint32_t vrx, std::string_view audio_error,
+                                  std::string_view decoder, std::string_view decoder_error)
 {
     JsonObject o;
     o.add_u64("vrx", vrx);
     if (!audio_error.empty()) {
         o.add_string("audioError", audio_error);
+    }
+    if (!decoder_error.empty()) {
+        o.add_string("decoder", decoder).add_string("decoderError", decoder_error);
     }
     return event("vrxStatus", o);
 }
@@ -465,7 +493,8 @@ std::string mix_event(const std::vector<MixItem>& items, double voice_gain_db)
     return event("mix", mix_fields(items, voice_gain_db));
 }
 
-std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& frame)
+std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& frame,
+                                bool with_symbols)
 {
     std::vector<std::string> notches;
     for (const rpc::PassbandNotchMark& n : frame.notch_marks) {
@@ -490,6 +519,28 @@ std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& fra
         .add_raw("carriers", json_list(carriers));
     if (!frame.audio_power_db.empty()) {
         o.add_double("audioBinHz", frame.audio_bin_hz);
+    }
+    if (with_symbols && frame.symbols && frame.symbols->kind != rpc::SymbolKind::None) {
+        const rpc::SymbolScope& s = *frame.symbols;
+        o.add_raw("symbols",
+                  JsonObject()
+                      .add_string("kind", s.kind == rpc::SymbolKind::Levels ? "levels"
+                                                                            : "constellation")
+                      .add_double("rateHz", s.symbol_rate_hz)
+                      .add_raw("points", thousandths(s.points, kMostSymbolValues))
+                      .add_raw("ideal", thousandths(s.ideal, kMostSymbolValues))
+                      .add_raw("errorRms", thousandth(s.error_rms))
+                      .add_raw("timingOffset", thousandth(s.timing_offset))
+                      .add_raw("rateErrorPpm", level(static_cast<double>(s.rate_error_ppm)))
+                      .str());
+        if (s.eye_trace_length != 0) {
+            const std::size_t whole =
+                kMostEyeValues / s.eye_trace_length * std::size_t{s.eye_trace_length};
+            o.add_raw("eye", JsonObject()
+                                 .add_u64("traceLength", s.eye_trace_length)
+                                 .add_raw("values", thousandths(s.eye, whole))
+                                 .str());
+        }
     }
     return event("passbandInfo", o);
 }

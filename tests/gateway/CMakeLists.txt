@@ -4,7 +4,7 @@
 find_package(OpenSSL REQUIRED)
 
 function(revenant_gateway_test name)
-    add_executable(${name} ../support/no_modal_dialogs.cpp ${ARGN})
+    add_executable(${name} "${CMAKE_SOURCE_DIR}/tests/support/no_modal_dialogs.cpp" ${ARGN})
     target_link_libraries(${name} PRIVATE Catch2::Catch2WithMain)
     target_include_directories(${name} PRIVATE "${CMAKE_SOURCE_DIR}")
     target_compile_definitions(${name} PRIVATE REVENANT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -13,8 +13,20 @@ function(revenant_gateway_test name)
     catch_discover_tests(${name} PROPERTIES LABELS "gateway" TIMEOUT 300)
 endfunction()
 
+# A scripted engine and bench for the parts, and the examples each publishes.
+add_library(gateway_test_support STATIC support/cases.cpp support/fake_bench.cpp)
+target_link_libraries(gateway_test_support PUBLIC revenant_gateway_core Catch2::Catch2)
+target_include_directories(gateway_test_support PUBLIC "${CMAKE_SOURCE_DIR}")
+revenant_apply_warnings(gateway_test_support)
+
+foreach(part controls tuning speech decoders rds images bursts voice library replay memories plugins)
+    add_subdirectory(${part})
+    list(APPEND gateway_part_cases ${part}/cases.cpp)
+endforeach()
+
 # Frames, JSON, cryptography, pairing, devices, and the published fixtures.
 revenant_gateway_test(test_gateway_core
+    ${gateway_part_cases}
     fixtures.cpp
     test_crypto.cpp
     test_devices.cpp
@@ -23,7 +35,7 @@ revenant_gateway_test(test_gateway_core
     test_out_queue.cpp
     test_wire.cpp
 )
-target_link_libraries(test_gateway_core PRIVATE revenant_gateway_core)
+target_link_libraries(test_gateway_core PRIVATE revenant_gateway_parts gateway_test_support)
 
 # Adapters and peers, the firewall rules on a fake, the local pipe.
 revenant_gateway_test(test_gateway_host

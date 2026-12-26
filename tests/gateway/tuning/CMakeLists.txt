@@ -1,0 +1,2 @@
+revenant_gateway_test(test_gateway_tuning cases.cpp test_tuning.cpp)
+target_link_libraries(test_gateway_tuning PRIVATE revenant_gateway_tuning gateway_test_support)

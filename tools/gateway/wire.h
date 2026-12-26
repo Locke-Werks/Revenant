@@ -61,13 +61,6 @@ using Answer = std::expected<T, Refusal>;
 // engine's own words.
 [[nodiscard]] Refusal engine_refusal(const Error& error);
 
-// The operations this gateway serves. One the protocol names and this list does
-// not belongs to a later stage and answers unknown_op.
-[[nodiscard]] bool is_served_op(std::string_view op);
-
-// Marked S in the protocol: may take 60 s and holds up nothing else.
-[[nodiscard]] bool is_slow_op(std::string_view op);
-
 struct ParsedCommand {
     webgate::Command command;
     // Set for an operation this gateway does not serve.

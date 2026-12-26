@@ -1,11 +1,12 @@
 # revenant-gateway: the engine's front for paired clients on the local network
 # or ZeroTier. docs/gateway-protocol.md is what it speaks.
 #
-# Four libraries, so a test links only what it exercises:
+# Libraries, so a test links only what it exercises:
 #
 #   revenant_gateway_core     frames, JSON, cryptography, pairing, devices
 #   revenant_gateway_host     adapters, firewall, the local pipe
 #   revenant_gateway_session  the lease, commands, spectrum rows and sound
+#   revenant_gateway_parts    the features behind the rest of the commands
 #   revenant_gateway_server   TLS, connections, and the pieces joined
 #
 # No web server and no kj-tls: the TLS here is TLS 1.3 only with resumption off,
@@ -16,6 +17,7 @@ find_package(CapnProto CONFIG REQUIRED)
 find_package(Opus CONFIG REQUIRED)
 
 add_library(revenant_gateway_core STATIC
+    arguments.cpp
     commands.cpp
     crypto.cpp
     devices.cpp
@@ -27,6 +29,8 @@ add_library(revenant_gateway_core STATIC
 )
 target_link_libraries(revenant_gateway_core PUBLIC revenant_webgate_shared)
 revenant_apply_warnings(revenant_gateway_core)
+
+add_subdirectory(parts)
 
 add_library(revenant_gateway_host STATIC
     firewall.cpp
@@ -64,7 +68,7 @@ add_library(revenant_gateway_server STATIC
     server.cpp
 )
 target_link_libraries(revenant_gateway_server PUBLIC
-    revenant_gateway_session revenant_gateway_tls revenant_gateway_host)
+    revenant_gateway_parts revenant_gateway_session revenant_gateway_tls revenant_gateway_host)
 revenant_apply_warnings(revenant_gateway_server)
 
 # A Windows program and not a console one, so that starting it at sign-in opens

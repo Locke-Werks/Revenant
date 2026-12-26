@@ -1,0 +1,2 @@
+revenant_gateway_test(test_gateway_bursts cases.cpp test_bursts.cpp)
+target_link_libraries(test_gateway_bursts PRIVATE revenant_gateway_bursts gateway_test_support)

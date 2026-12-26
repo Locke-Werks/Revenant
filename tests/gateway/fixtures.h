@@ -20,7 +20,7 @@
 
 namespace revenant::gateway::fixtures {
 
-inline constexpr int kFixtureRevision = 2;
+inline constexpr int kFixtureRevision = 3;
 
 // A key made from written text, the same every time.
 [[nodiscard]] SigningKey written_key(std::string_view text);

@@ -1,0 +1,2 @@
+revenant_gateway_test(test_gateway_images cases.cpp test_images.cpp)
+target_link_libraries(test_gateway_images PRIVATE revenant_gateway_images gateway_test_support)

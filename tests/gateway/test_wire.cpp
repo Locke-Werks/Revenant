@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -9,6 +10,7 @@
 #include "tests/gateway/fixtures.h"
 #include "tools/gateway/commands.h"
 #include "tools/gateway/events.h"
+#include "tools/gateway/parts/parts.h"
 #include "tools/gateway/wire.h"
 
 using namespace revenant;
@@ -36,6 +38,23 @@ namespace {
     auto out = parse_client_message(json);
     REQUIRE(out.has_value());
     return std::move(*out);
+}
+
+[[nodiscard]] const std::vector<Operation>& operations()
+{
+    static const std::vector<Operation> all = [] {
+        std::vector<Operation> out = part_operations();
+        const auto base = base_operations();
+        out.insert(out.end(), base.begin(), base.end());
+        return out;
+    }();
+    return all;
+}
+
+[[nodiscard]] const Operation* known(std::string_view op)
+{
+    const auto it = std::ranges::find(operations(), op, &Operation::op);
+    return it == operations().end() ? nullptr : &*it;
 }
 
 }  // namespace
@@ -93,28 +112,23 @@ TEST_CASE("Each command example is accepted or refused as published", "[gateway]
     for (const fixtures::CommandCase& c : fixtures::command_cases()) {
         INFO(c.name << ": " << c.message);
         const ParsedCommand p = parsed(c.message);
-        const auto refusal = p.refusal ? p.refusal : check_args(p.command);
+        const auto refusal = p.refusal ? p.refusal : check_args(p.command, known(p.command.op));
         if (c.error.empty()) {
             CHECK_FALSE(refusal.has_value());
-            CHECK(is_served_op(p.command.op));
+            CHECK((known(p.command.op) != nullptr));
             seen.insert(p.command.op);
         } else {
             REQUIRE(refusal.has_value());
             CHECK(refusal->code == c.error);
             CHECK_FALSE(refusal->message.empty());
-            CHECK((c.error != code::kUnknownOp || !is_served_op(p.command.op)));
+            CHECK((c.error != code::kUnknownOp || known(p.command.op) == nullptr));
         }
     }
-    for (const std::string_view op :
-         {"unpair",     "rename",       "pong",        "takeOver",   "release",    "foreground",
-          "engineInfo", "restartEngine", "streamStats", "listSources", "labelSource", "openSource",
-          "closeSource", "setCenter",   "setGain",     "setGainAuto", "setView",    "history",
-          "addVrx",     "removeVrx",    "tune",        "setMode",    "setBandwidth", "setEdges",
-          "setSquelch", "setAgc",       "setMix",      "passband",   "audio",      "setSetting"}) {
-        INFO(op);
-        CHECK(is_served_op(op));
-        CHECK(is_protocol_op(op));
-        CHECK(seen.contains(std::string(op)));
+    std::set<std::string_view> names;
+    for (const Operation& operation : operations()) {
+        INFO(operation.op);
+        CHECK(names.insert(operation.op).second);
+        CHECK(seen.contains(std::string(operation.op)));
     }
 }
 
