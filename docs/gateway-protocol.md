@@ -361,12 +361,12 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 
 | op | served | args | result |
 | --- | --- | --- | --- |
-| `autoDv` | planned | `on` | `{on, follow}`; turning it on ends following |
-| `autoVoice` | planned | `on` | `{on}` |
-| `trunkFollow` | planned | `vrx`, `on`, `maxFollowers`? (1 to 16) | `{vrx, on, maxFollowers, autoDv}`; turning it on ends Auto DV |
-| `setTrunkRules` | planned | `allow`?, `deny`?, `priority`?, `solo`? (one talkgroup, or null) | `{allow, deny, priority, solo, skipped}` |
-| `setTrunkAliases` | planned | `items`: `[{system, talkgroup, alias}]`; none to read | `{items}` |
-| `clearCalls` | planned | none | `{}` |
+| `autoDv` | yes | `on` | `{on, follow}`, `follow` as in the `dv` event; turning it on ends following |
+| `autoVoice` | yes | `on` | `{on}` |
+| `trunkFollow` | yes | `vrx`, `on`, `maxFollowers`? (1 to 16) | `{vrx, on, maxFollowers, autoDv}`; turning it on ends Auto DV |
+| `setTrunkRules` | yes | `allow`?, `deny`?, `priority`?, `solo`? (one talkgroup, or null for none); none to read | `{allow, deny, priority, solo, skipped}` |
+| `setTrunkAliases` | yes | `items`?: `[{system?, talkgroup, alias}]`, the whole table; none to read | `{items}`, each with all three fields |
+| `clearCalls` | yes | none | `{}` |
 
 ### Library
 
@@ -434,10 +434,10 @@ none.
 | `transcript` | planned | `vrx`, `sequence`, `text`, `centerHz`, `lowHz`, `highHz`, `mode`, `confidence`, `noSpeechProb`, `talkgroup`?, `alias`?, `startNs`, `endNs`, `droppedBefore`, `fields`? | per transmission |
 | `transcriptionStatus` | planned | `enabled`, `state`, `model`, `downloadFraction`?, `queued`, `rejected`, `lastLatencyMs`, `fault`? | after opening and when it changes |
 | `image` | planned | `image`, `state` (`open`, `close`), `vrx`, `decoder`, `mode`, `width`, `colour`, `complete`? | when a picture starts or ends |
-| `calls` | planned | `items: [{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}]`, newest first, 500 at most | after opening whole, then changed rows only |
-| `talkgroups` | planned | the same shape, one per talkgroup or station | the same |
-| `trunk` | planned | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{talkgroup, alias?, vrx, startMs, endMs?, skip?, endReason?}]`, `rules` | when it changes, each second at most |
-| `dv` | planned | `autoDv`, `autoVoice`, `follow`, `maxFollowers` | when it changes |
+| `calls` | yes | `whole`, `items: [{id, protocol, system, target, alias?, source, group, encrypted, emergency, frequencyHz, vrx, slot, owner, firstMs, lastMs, state, count}]`, newest first, 500 at most | after opening whole, then changed rows only, 2 a second at most |
+| `talkgroups` | yes | the same shape, one per talkgroup or station | the same |
+| `trunk` | yes | `on`, `vrx`, `maxFollowers`, `tsbks`, `grants`, `note`?, `fault`?, `calls: [{id, talkgroup, alias?, source?, frequencyHz, encrypted, emergency, vrx, startMs, endMs?, skip?, endReason?}]`, 100 at most, `rules`?: `{allow, deny, priority, solo}` | when it changes; while following, each second at most, apart from the start and the end |
+| `dv` | yes | `autoDv`, `autoVoice`, `follow`: `{vrx, maxFollowers}` or null, `maxFollowers` | when it changes |
 | `timeShift` | planned | `available`, `oldestNs`, `newestNs`, `capacitySeconds`, `capacityBytes`, `replaying`, `replayNs`?, `speed`?, `limits` | when it changes, and 4 a second during a replay |
 | `memories` | planned | `revision` | when the file changes, whoever changed it |
 
@@ -718,7 +718,46 @@ than 100 messages a second from one decoder are left out and counted in
 `droppedBefore`.
 
 **Auto DV and following** exclude each other: the reply of each says what became
-of the other.
+of the other. Auto DV opens a receiver for each digital voice signal that no
+receiver covers, and auto voice one for each analog signal on which speech is
+heard. Both go on while the client is in the background or, during the linger,
+away, and stop at 64 receivers in all. Turning either off leaves its receivers
+open. Auto DV closes one of its own, with cause `callEnded`, only when it turns
+out to be on a control channel, and never one the client opened or has tuned or
+changed. A frequency whose receiver the client removes is left alone until the
+switch is turned on anew. While Auto DV is on, plugins open no receivers.
+
+**Following** needs a receiver in `p25p1` on the control channel. It ends by
+itself when that receiver goes or changes its mode, or the control channel leaves
+the span: `trunk` then has `on` false and says why in `note`, or in `fault` when
+the engine refused. `trunkFollow` with `on` false ends following whatever `vrx`
+it names. `maxFollowers` in `dv` is what the next `trunkFollow` uses when it
+gives none. If the client has refused plugin receivers, following can open none
+either.
+
+**Rules** are text: talkgroups in `allow` and `deny`, `talkgroup=priority` in
+`priority`, separated by commas or new lines, `#` before a comment. Each is at
+most 16384 bytes and 1000 entries. One left out or null stays as it is, and an
+empty one clears it. `solo` null ends the solo. `skipped` lists up to 50 entries
+that were not understood. `solo` takes the place of `allow`, wins over `deny`,
+and ends with the following. Rules, aliases and `maxFollowers` start as the
+desktop's, and the client's own are kept in the gateway. `rules` is left out of
+`trunk` while it is as last told.
+
+**Aliases.** 2000 at most, `alias` 1 to 128 bytes, `system` at most 64. `system`
+is written as in `calls`, such as `NAC 293`; empty means any.
+
+**Calls.** With `whole` true, `items` is the full list and replaces what the
+client has; an empty one is a cleared list. With `whole` false, each row replaces
+the one with its `id`, or is new. Newest first is highest `id` first, and a
+client keeps the 500 highest: rows dropped for room are not announced. `state` is
+`live`, `ended` or `granted`, the last a grant on a control channel that no
+receiver took. `owner` is the receiver's `openedBy`, empty for a grant. `id` is a
+number.
+
+**Digital voice.** The sound of a digital voice receiver is the decoded voice:
+silent between calls and for an encrypted call. A mode with no vocoder gives
+`audioError` in `vrxStatus`.
 
 **Replay.** Time shift needs a filled buffer and there is no pause. Changing the
 centre empties the buffer. During a replay the client's own receivers move to
