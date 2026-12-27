@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 
+#include "core/rpc/band_order.h"
 #include "core/rpc/token.h"
 
 #include <QMetaObject>
@@ -1073,6 +1074,7 @@ void EngineLink::adopt()
         error_text_ = handover_error_;
         if (connected_) {
             info_ = handover_info_;
+            rpc::to_band_order(info_.spectrum);
         }
     }
 
@@ -1364,6 +1366,10 @@ void EngineLink::adopt_detections()
         has_pending_detections_ = false;
     }
 
+    // The engine finds signals on the frame as it makes it, so one in the
+    // band's top half channel is listed a sample rate low.
+    rpc::to_band_order(taken, info_.source_center, info_.source_rate);
+
     // Emit only on a real change. An overlay repainting four times a second
     // over a band where nothing is happening is the cost this avoids, and
     // last_decision is the engine's own statement that it has decided
@@ -1615,6 +1621,12 @@ void EngineLink::on_frame(const rpc::SpectrumFrame& frame)
     // reuses its capacity, so the copy is a memcpy after the first frame and
     // allocates nothing on the event loop thread.
     staging_ = frame;
+
+    // The band's bottom edge first, as info_ has it. Turned here because this
+    // is the event loop's thread, so the Qt thread pays nothing for it, and
+    // because every reader of a frame, the waterfall's history included, then
+    // gets the one order.
+    rpc::to_band_order(staging_);
 
     if (!have_span_) {
         first_sequence_ = frame.sequence;

@@ -38,6 +38,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include "core/rpc/band_order.h"
 #include "core/rpc/client.h"
 #include "models/detector_scope.h"
 #include "models/frequency_entry.h"
@@ -508,6 +509,7 @@ void EngineLink::adopt_source_tuning()
             if (has_tuned_info_) {
                 has_tuned_info_ = false;
                 info_ = handover_tuned_info_;
+                rpc::to_band_order(info_.spectrum);
                 geometry_moved = true;
             }
         }
