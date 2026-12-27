@@ -258,7 +258,14 @@ client can put either back.
 | `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
 | `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion, vendor}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
 | `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
-| `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned}, rows: {sent, replaced}}` |
+| `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames, bufferMs?}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned, skippedMs?, overranMs?, missingMs?, gaps?}, rows: {sent, replaced}}` |
+
+In `streamStats`, `bufferMs` is how much of the receiver's sound the engine agreed
+to keep for the gateway. The rest with a question mark is over the receivers
+heard now, since each joined the mix, and absent while the client has no sound:
+`skippedMs` came too late to be played, `overranMs` was pushed out of the
+gateway's full buffer, `missingMs` was lost inside the engine, and `gaps` counts
+the times anything was missing. A gateway up to v0.12.0 sends none of these five.
 
 ### Radio
 
@@ -442,7 +449,7 @@ the client is 48 kHz either way.
 | `lease` | yes | `state` (`held`, `inUse`, `lost`), `holder`?, `since`? | after opening, and on every change |
 | `engine` | yes | `state` (`starting`, `up`, `down`), `detail`?, `exitReason`? | when it changes |
 | `source` | yes | `open`; when open `uri`, `name`, `backend`, `centerHz`, `rateHz`, `lowHz`, `highHz`, `canRetune`, `live`, `running`, `epoch`, `pace`, `loop`, `realtimeFactor`, `gains: [{stage, inForceDb, auto}]`, `nativeFormat`?, `lengthSamples`? | after opening and when it changes; `inForceDb` is null when it is not known |
-| `sourceStats` | yes | `samplesDelivered`, `samplesLost`, `overrunEvents`, `directSampling`, `frontEnd: {state, slope, floorLiftDb}`, `impulse: {on, excised}`, `comb: {on, lock, lines, suppressionDb}`, `spur: {on}`, `peakDbfs`?, `capture: {on, segmentsWritten, bytesWritten, blocksDropped, retainedBytes, lastError}` | each second when changed |
+| `sourceStats` | yes | `samplesDelivered`, `samplesLost`, `overrunEvents`, `directSampling`, `frontEnd: {state, slope, floorLiftDb}`, `impulse: {on, excised}`, `comb: {on, lock, lines, suppressionDb}`, `spur: {on}`, `peakDbfs`?, `spectrumFramesDropped`? (spectrum frames the engine left out because the gateway was behind, since the source opened; absent before the first view and up to v0.12.0), `capture: {on, segmentsWritten, bytesWritten, blocksDropped, retainedBytes, lastError}` | each second when changed |
 | `vrx` | yes | a receiver | for every receiver after opening, and when one changes |
 | `vrxRemoved` | yes | `vrx`, `hz`, `cause` (`client`, `outsideSpan`, `callEnded`, `engine`, `sourceClosed`), `reason` | when one goes |
 | `vrxStatus` | yes | `vrx`, `audioError`?, `decoder`?, `decoderError`? | when sound fails, and with neither `audioError` nor `decoder` when it recovers; when a decoder ends by itself, with `decoder` and `decoderError`, which says nothing about the sound |

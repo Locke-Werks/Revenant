@@ -346,7 +346,8 @@ std::string source_event(const SourceState& source)
 }
 
 std::string source_stats_event(const rpc::SourceStats& s, bool spur_on,
-                               std::optional<double> peak_dbfs)
+                               std::optional<double> peak_dbfs,
+                               std::optional<std::uint64_t> frames_dropped)
 {
     JsonObject o;
     o.add_raw("samplesDelivered", decimal_unsigned(s.samples_delivered))
@@ -373,7 +374,10 @@ std::string source_stats_event(const rpc::SourceStats& s, bool spur_on,
     if (peak_dbfs) {
         o.add_raw("peakDbfs", level(*peak_dbfs));
     }
-    o.add_raw("capture", JsonObject()
+    if (frames_dropped) {
+        o.add_u64("spectrumFramesDropped", *frames_dropped);
+    }
+    o.add_raw("capture",JsonObject()
                              .add_bool("on", s.capture_on)
                              .add_u64("segmentsWritten", s.capture_segments_written)
                              .add_raw("bytesWritten", decimal_unsigned(s.capture_bytes_written))

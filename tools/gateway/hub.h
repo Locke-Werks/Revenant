@@ -191,7 +191,8 @@ private:
     void on_image(const ImageRows& rows) override;
     void on_decoder_fault(std::uint32_t vrx, const std::string& decoder,
                           const std::string& fault) override;
-    void on_stats(const rpc::SourceStats& stats, bool spur) override;
+    void on_stats(const rpc::SourceStats& stats, bool spur,
+                  std::optional<std::uint64_t> frames_dropped) override;
     void on_detections(const Expected<rpc::DetectionList>& list, std::uint64_t now_index) override;
     void on_frame(const std::shared_ptr<const rpc::SpectrumFrame>& frame,
                   std::int64_t source_center_hz) override;

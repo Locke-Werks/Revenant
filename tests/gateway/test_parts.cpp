@@ -716,12 +716,55 @@ TEST_CASE("The passband, the front end and the counters say what the engine said
     }));
     CHECK(rig.count(R"("eye":{"traceLength":2,"values":[0.5,-0.5]})") != 0);
 
-    const std::string counted = rig.ask(id, line, "streamStats");
-    for (const char* field : {R"("audio":[)", R"("decoders":[)", R"("lateFrames":)",
+    CHECK(rig.ask(id, line, "streamStats").find("skippedMs") == std::string::npos);
+    static_cast<void>(rig.ask(id, line, "audio", which + "}"));
+    std::string counted;
+    CHECK(rig.until(line, [&] {
+        counted = rig.ask(id, line, "streamStats");
+        return counted.find(std::format(R"("audio":[{{"vrx":{},)", vrx)) != std::string::npos;
+    }));
+    for (const char* field : {R"("bufferMs":500)", R"("skippedMs":0)", R"("overranMs":0)",
+                              R"("missingMs":0)", R"("gaps":0)",R"("audio":[)", R"("decoders":[)", R"("lateFrames":)",
                               R"("realigned":)", R"("sent":)", R"("replaced":)"}) {
         INFO(counted << " lacks " << field);
         CHECK(counted.find(field) != std::string::npos);
     }
+    rig.hub->detach(id);
+}
+
+TEST_CASE("Spectrum frames the engine left out are counted", "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"sourceStats")"));
+    CHECK(rig.count("spectrumFramesDropped") == 0);
+
+    static_cast<void>(rig.ask(
+        id, line, "setView",
+        R"({"view":"main","centerHz":100000000,"spanHz":1000000,"widthPx":100})"));
+    CHECK(rig.gets(line, R"("spectrumFramesDropped":0,)"));
+
+    rig.on_lane(line, [&](Bench&) {
+        auto& engine = *rig.clients.back();
+        const std::uint64_t nth = engine.spectrum_nth;
+        rpc::SpectrumFrame f;
+        f.power_db.assign(100, -90.0F);
+        f.geometry.bins = 100;
+        f.geometry.bin_width = {.numerator = 24'000, .denominator = 1};
+        f.geometry.bin_zero = {.numerator = -1'200'000, .denominator = 1};
+        // The first is no gap, however late it is. Then one, and two, are missing.
+        for (const std::uint64_t step : {10, 11, 13, 16}) {
+            f.sequence = step * nth;
+            f.start = f.sequence * 1000;
+            engine.spectrum(f);
+        }
+        // Another stream's numbers say nothing about this one's.
+        f.timeshift_replay = true;
+        f.sequence = 900 * nth;
+        engine.spectrum(f);
+    });
+    CHECK(rig.gets(line, R"("spectrumFramesDropped":3,)"));
     rig.hub->detach(id);
 }
 

@@ -97,7 +97,9 @@ public:
     virtual void on_sound_fault(std::uint32_t vrx, const std::string& fault) = 0;
 
     virtual void on_meter(const std::vector<MeterItem>& items) = 0;
-    virtual void on_stats(const rpc::SourceStats& stats, bool spur) = 0;
+    // frames_dropped: source_stats_event()'s.
+    virtual void on_stats(const rpc::SourceStats& stats, bool spur,
+                          std::optional<std::uint64_t> frames_dropped) = 0;
     // now_index is the sample the source was at when the list was made.
     virtual void on_detections(const Expected<rpc::DetectionList>& list,
                                std::uint64_t now_index) = 0;

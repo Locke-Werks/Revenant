@@ -169,6 +169,32 @@ const std::vector<float>& SoundMix::pull(std::int64_t now_ns)
     return out_;
 }
 
+SoundMix::Losses SoundMix::losses() const
+{
+    Losses out;
+    for (const Slot& slot : slots_) {
+        if (!slot.audible || !slot.ring) {
+            continue;
+        }
+        const ui::AudioRing::Snapshot now = slot.ring->snapshot();
+        out.gaps += now.counts.gap_events;
+        if (now.format.sample_rate == 0) {
+            continue;
+        }
+        const auto millis = [&](std::uint64_t frames) {
+            return 1000.0 * static_cast<double>(frames) /
+                   static_cast<double>(now.format.sample_rate);
+        };
+        out.skipped_ms += millis(now.counts.frames_skipped);
+        out.overran_ms += millis(now.counts.frames_overrun);
+        out.missing_ms += millis(now.counts.frames_gap_upstream);
+    }
+    for (double* ms : {&out.skipped_ms, &out.overran_ms, &out.missing_ms}) {
+        *ms = std::round(*ms * 10.0) / 10.0;
+    }
+    return out;
+}
+
 void SoundMix::set_channels(int channels)
 {
     mix_.set_out_channels(channels);

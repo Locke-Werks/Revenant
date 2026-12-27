@@ -79,8 +79,11 @@ struct SourceState {
 [[nodiscard]] bool asks_for_loop(std::string_view uri);
 [[nodiscard]] JsonObject source_fields(const SourceState& source);
 [[nodiscard]] std::string source_event(const SourceState& source);
-[[nodiscard]] std::string source_stats_event(const rpc::SourceStats& stats, bool spur_on,
-                                             std::optional<double> peak_dbfs);
+// frames_dropped: spectrum frames the engine did not send because the gateway was
+// behind. Nothing before a spectrum was watched.
+[[nodiscard]] std::string source_stats_event(
+    const rpc::SourceStats& stats, bool spur_on, std::optional<double> peak_dbfs,
+    std::optional<std::uint64_t> frames_dropped = std::nullopt);
 
 // ---- Receivers ------------------------------------------------------------------------
 

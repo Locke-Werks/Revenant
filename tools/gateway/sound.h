@@ -98,6 +98,16 @@ public:
     [[nodiscard]] std::uint64_t late_frames() const { return late_; }
     [[nodiscard]] std::uint64_t realigned() const { return mix_.alignments(); }
 
+    // What the receivers heard now have lost since each joined the mix, in
+    // milliseconds because their rates differ, to a tenth.
+    struct Losses {
+        double skipped_ms = 0.0;  // came after its instant had been played
+        double overran_ms = 0.0;  // pushed out of a full ring
+        double missing_ms = 0.0;  // lost in the engine before its queue
+        std::uint64_t gaps = 0;   // times anything was missing, there or in the queue
+    };
+    [[nodiscard]] Losses losses() const;
+
 private:
     struct Slot {
         std::uint32_t vrx = 0;  // 0 when free

@@ -62,6 +62,7 @@ public:
     std::uint64_t next_tap = 1;
     std::map<std::uint64_t, PassbandCallback> passbands;
     FrameCallback spectrum;
+    std::uint32_t spectrum_nth = 0;
     TranscriptCallback on_transcript;
     TranscriptEndedCallback on_transcripts_ended;
     VrxEventCallback on_event;
@@ -262,8 +263,9 @@ public:
         return done("set_plugin_receivers");
     }
 
-    Status subscribe_spectrum(std::uint32_t, FrameCallback callback) override
+    Status subscribe_spectrum(std::uint32_t nth, FrameCallback callback) override
     {
+        spectrum_nth = nth;
         spectrum = std::move(callback);
         return {};
     }
@@ -283,7 +285,7 @@ public:
                                             AudioEndedCallback) override
     {
         note("subscribe_audio", vrx);
-        return 48'000U;
+        return 500U;  // milliseconds, the engine's default
     }
     void unsubscribe_audio(std::uint64_t vrx) override { note("unsubscribe_audio", vrx); }
     Expected<rpc::AudioStats> audio_stats(std::uint64_t) override { return rpc::AudioStats{}; }

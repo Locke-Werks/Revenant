@@ -219,6 +219,33 @@ TEST_CASE("a tone comes out as it went in", "[sound]")
     CHECK(mix.late_frames() == 0);
 }
 
+TEST_CASE("what a receiver lost is told by its cause", "[sound]")
+{
+    SoundMix mix(1);
+    Source source{.ring = mix.add(1)};
+    mix.set_strips({{1, strip()}}, 1, 0.0, kLow, kHigh);
+    source.feed(0);
+    CHECK(mix.losses().gaps == 0);
+    CHECK(mix.losses().missing_ms == 0.0);
+
+    source.index += kSoundRate / 10;
+    source.feed(125'000'000);
+    CHECK(mix.losses().gaps == 1);
+    CHECK(mix.losses().missing_ms == 100.0);
+    CHECK(mix.losses().overran_ms == 0.0);
+    CHECK(mix.losses().skipped_ms == 0.0);
+
+    // 150 ms are there, half a second fits, and nobody plays any.
+    for (int i = 0; i < 20; ++i) {
+        source.feed(150'000'000 + i * 25'000'000);
+    }
+    CHECK(mix.losses().overran_ms == Approx(150.0).margin(1.0));
+
+    // Only of those heard.
+    mix.set_strips({{1, strip({.muted = true})}}, 1, 0.0, kLow, kHigh);
+    CHECK(mix.losses().gaps == 0);
+}
+
 TEST_CASE("gain, mute and solo are the client's", "[sound]")
 {
     SoundMix mix(1);

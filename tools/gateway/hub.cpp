@@ -683,10 +683,11 @@ void Hub::on_meter(const std::vector<MeterItem>& items)
     }
 }
 
-void Hub::on_stats(const rpc::SourceStats& stats, bool spur)
+void Hub::on_stats(const rpc::SourceStats& stats, bool spur,
+                   std::optional<std::uint64_t> frames_dropped)
 {
     if (Seat* seat = listener()) {
-        send(*seat, source_stats_event(stats, spur, std::nullopt));
+        send(*seat, source_stats_event(stats, spur, std::nullopt, frames_dropped));
     }
 }
 
@@ -957,13 +958,20 @@ void Hub::run(Seat& seat, const Command& command)
             }
             const auto& rows = to->line->queue.counters();
             const SoundMix* mix = to->sound.stream ? &to->sound.stream->mix() : nullptr;
+            JsonObject mixed;
+            mixed.add_u64("lateFrames", mix ? mix->late_frames() : 0)
+                .add_u64("realigned", mix ? mix->realigned() : 0);
+            if (mix) {
+                const SoundMix::Losses lost = mix->losses();
+                mixed.add_double("skippedMs", lost.skipped_ms)
+                    .add_double("overranMs", lost.overran_ms)
+                    .add_double("missingMs", lost.missing_ms)
+                    .add_u64("gaps", lost.gaps);
+            }
             respond(JsonObject()
                         .add_raw("audio", done->audio)
                         .add_raw("decoders", done->decoders)
-                        .add_raw("mix", JsonObject()
-                                            .add_u64("lateFrames", mix ? mix->late_frames() : 0)
-                                            .add_u64("realigned", mix ? mix->realigned() : 0)
-                                            .str())
+                        .add_raw("mix", mixed.str())
                         .add_raw("rows", JsonObject()
                                              .add_u64("sent", rows.rows_sent)
                                              .add_u64("replaced", rows.rows_replaced)

@@ -534,8 +534,10 @@ std::vector<CommandCase> command_cases()
     valid("engineInfo", "", engine_info_json(example_engine()));
     valid("restartEngine", "");
     valid("streamStats", "",
-          R"({"audio":[{"vrx":3,"framesDropped":0,"dropEvents":0,"backlogFrames":2}],)"
-          R"("decoders":[{"vrx":3,"decoder":"pocsag","messagesDropped":0,"backlog":1}],"mix":{"lateFrames":0,"realigned":0},"rows":{"sent":600,"replaced":3}})");
+          R"({"audio":[{"vrx":3,"framesDropped":0,"dropEvents":0,"backlogFrames":2,"bufferMs":500}],)"
+          R"("decoders":[{"vrx":3,"decoder":"pocsag","messagesDropped":0,"backlog":1}],)"
+          R"("mix":{"lateFrames":0,"realigned":1,"skippedMs":12.5,"overranMs":0,"missingMs":40,)"
+          R"("gaps":2},"rows":{"sent":600,"replaced":3}})");
     valid("listSources", "", example_sources());
     valid("labelSource", R"({"serial":"00000001","label":"Roof"})",
           R"({"serial":"00000001","label":"Roof"})");
@@ -679,7 +681,8 @@ std::vector<EventCase> event_cases()
         {"source open", source_event(example_source())},
         {"source a file", source_event(file)},
         {"source closed", source_event(SourceState{})},
-        {"sourceStats", source_stats_event(stats, false, -12.5)},
+        {"sourceStats", source_stats_event(stats, false, -12.5, 4)},
+        {"sourceStats before a view", source_stats_event(stats, false, std::nullopt)},
         {"vrx", receiver_event(example_receiver())},
         {"vrx clamped", receiver_event(example_clamped())},
         {"vrxRemoved", receiver_removed_event(3, 99'500'000, "outsideSpan",

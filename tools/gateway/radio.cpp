@@ -178,6 +178,7 @@ struct Radio::Impl final : Bench {
         Receiver r;
         std::uint64_t engine = 0;  // 0 while the engine has none
         bool hearing = false;
+        std::uint32_t buffer_ms = 0;  // granted with the sound
         std::string fault;
         std::optional<PassbandWish> showing;
         std::shared_ptr<Newest<rpc::PassbandFrame>> frames;
@@ -305,6 +306,10 @@ struct Radio::Impl final : Bench {
     std::uint32_t every_nth = 0;  // 0 while not subscribed
     std::shared_ptr<Newest<rpc::SpectrumFrame>> frames;
     std::shared_ptr<std::atomic<double>> frame_samples;
+    // Spectrum frames the engine dropped since the source opened, counted from
+    // the gaps in what came: Client::frames_dropped() is always 0. Null until
+    // one is subscribed.
+    std::shared_ptr<std::atomic<std::uint64_t>> frames_dropped;
     Clock::time_point meters_due{};
     Clock::time_point detections_due{};
     Clock::time_point second_due{};
@@ -404,6 +409,7 @@ struct Radio::Impl final : Bench {
         dropped.clear();
         every_nth = 0;
         frames.reset();
+        frames_dropped.reset();
         inbox = std::make_shared<Inbox>();
         for (auto& [vrx, held] : receivers) {
             held.engine = 0;
@@ -625,6 +631,7 @@ struct Radio::Impl final : Bench {
             // The engine ended the subscription with the source before and has
             // no way to say so. This side may never have seen it closed.
             every_nth = 0;
+            frames_dropped.reset();
             if (frame_samples) {
                 *frame_samples = 0.0;
             }
@@ -949,6 +956,7 @@ struct Radio::Impl final : Bench {
                     });
                 });
             held.hearing = granted.has_value();
+            held.buffer_ms = granted.value_or(0);
             sound_fault(held, granted ? std::string() : granted.error().message);
         }
     }
@@ -989,6 +997,9 @@ struct Radio::Impl final : Bench {
             frames = std::make_shared<Newest<rpc::SpectrumFrame>>();
             frame_samples = std::make_shared<std::atomic<double>>(0.0);
         }
+        if (!frames_dropped) {
+            frames_dropped = std::make_shared<std::atomic<std::uint64_t>>(0);
+        }
         struct Mark {
             std::uint64_t sequence = 0;
             std::uint64_t start = 0;
@@ -997,9 +1008,18 @@ struct Radio::Impl final : Bench {
             wanted, [this, t = ticket, at = claim, live = frames,
                      // Beside the live ones, which go on: neither may replace the other.
                      replay = std::make_shared<Newest<rpc::SpectrumFrame>>(),
-                     samples = frame_samples, tuned = tuning,
+                     samples = frame_samples, tuned = tuning, dropped_count = frames_dropped, wanted,
+                     last = std::optional<std::uint64_t>(),
                      mark = Mark{}](const rpc::SpectrumFrame& frame) mutable {
                 const auto& box = frame.timeshift_replay ? replay : live;
+                if (!frame.timeshift_replay) {
+                    // The engine offers each `wanted`th of what it makes, so
+                    // more than one step between two is what it dropped.
+                    if (last && frame.sequence > *last + wanted) {
+                        *dropped_count += (frame.sequence - *last) / wanted - 1;
+                    }
+                    last = frame.sequence;
+                }
                 if (!frame.timeshift_replay && mark.sequence != 0 && frame.sequence > mark.sequence &&
                     frame.start > mark.start) {
                     *samples = static_cast<double>(frame.start - mark.start) /
@@ -1778,7 +1798,11 @@ struct Radio::Impl final : Bench {
             apply_decoders();
             if (source.open) {
                 if (const auto stats = connection->source_stats()) {
-                    emit([s = *stats, on = spur_on](RadioEvents& e) { e.on_stats(s, on); });
+                    emit([s = *stats, on = spur_on,
+                          lost = frames_dropped ? std::optional(frames_dropped->load())
+                                                : std::nullopt](RadioEvents& e) {
+                        e.on_stats(s, on, lost);
+                    });
                 }
             }
         }
@@ -2202,6 +2226,7 @@ void Radio::stream_stats(std::function<void(Answer<StreamStats>)> reply)
                                     .add_u64("framesDropped", s->frames_dropped)
                                     .add_u64("dropEvents", s->drop_events)
                                     .add_u64("backlogFrames", s->backlog_frames)
+                                    .add_u64("bufferMs", held.buffer_ms)
                                     .str());
             }
         }
