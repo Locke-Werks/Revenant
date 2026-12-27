@@ -198,6 +198,7 @@ std::string engine_info_json(const EngineSummary& engine)
     o.add_raw("device", JsonObject()
                             .add_string("name", i.device.name)
                             .add_u64("driverVersion", i.device.driver_version)
+                            .add_string("vendor", i.device.vendor)
                             .str())
         .add_raw("grid", JsonObject()
                              .add_u64("channels", i.grid.channels)
@@ -529,6 +530,7 @@ std::string passband_info_event(std::uint32_t vrx, const rpc::PassbandFrame& fra
                                .add_double("offsetHz", c.offset_hz)
                                .add_double("widthHz", c.width_hz)
                                .add_raw("levelDb", level(static_cast<double>(c.level_db)))
+                               .add_raw("ageSeconds", level(static_cast<double>(c.age_seconds)))
                                .str());
     }
     JsonObject o;
@@ -640,7 +642,11 @@ std::string settings_event(const std::vector<SettingItem>& items)
     std::vector<std::string> out;
     bool black = false;
     for (const SettingItem& item : items) {
-        out.push_back(setting_fields(item).add_string("scope", "all").str());
+        out.push_back(setting_fields(item)
+                          .add_string("scope", "all")
+                          .add_bool("settable", true)
+                          .add_bool("needsRestart", item.needs_restart)
+                          .str());
         black = black || (item.name == "oledBlack" && item.value == "true");
     }
     return event("settings", JsonObject()

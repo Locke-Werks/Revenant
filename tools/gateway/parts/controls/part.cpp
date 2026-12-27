@@ -59,7 +59,8 @@ constexpr Argument kSetDetection[] = {
     {"minMargin", Kind::Number, kOptional, 0, kMostBar},
     {"thresholdDb", Kind::Number, kOptional, ui::kDetectionThresholdFloorDb,
      ui::kDetectionThresholdCeilingDb},
-    {"scope", Kind::Text, kOptional, 0, 16}};
+    {"scope", Kind::Text, kOptional, 0, 16},
+    {"reset", Kind::List, kOptional, 0, 3}};
 constexpr Argument kSetNoise[] = {kVrx};
 
 [[nodiscard]] std::optional<Refusal> check_pace(const Command& command)
@@ -78,6 +79,19 @@ constexpr std::array<std::string_view, 3> kDetectionArguments{"thresholdDb", "mi
 
 [[nodiscard]] std::optional<Refusal> check_detection(const Command& command)
 {
+    const auto reset = given(command, "reset") ? texts_arg(command, "reset")
+                                               : std::optional(std::vector<std::string>());
+    if (!reset) {
+        return bad("reset must be a list of names.");
+    }
+    for (const std::string& name : *reset) {
+        if (std::ranges::find(kDetectionArguments, name) == kDetectionArguments.end()) {
+            return bad("reset takes minConfidence, minMargin and thresholdDb.");
+        }
+        if (given(command, name)) {
+            return bad("A value cannot be set and reset at once.");
+        }
+    }
     if (!given(command, "scope")) {
         return std::nullopt;
     }
@@ -85,7 +99,8 @@ constexpr std::array<std::string_view, 3> kDetectionArguments{"thresholdDb", "mi
     if (scope != "radio" && scope != "all") {
         return bad("scope must be radio or all.");
     }
-    if (std::ranges::none_of(kDetectionArguments,
+    if (reset->empty() &&
+        std::ranges::none_of(kDetectionArguments,
                              [&](std::string_view name) { return given(command, name); })) {
         return bad("scope says where a value is kept, and there is none.");
     }
@@ -671,14 +686,27 @@ private:
         }
         const bool all = command.get_string("scope").value_or("radio") == "all" ||
                          ui::write_scope(radio_id_) == SettingScope::AllRadios;
+        const std::vector<std::string> reset =
+            texts_arg(command, "reset").value_or(std::vector<std::string>());
         bool any = false;
         for (std::size_t i = 0; i < ui::kDetectorFields.size(); ++i) {
+            const DetectorField field = ui::kDetectorFields[i];
+            if (std::ranges::find(reset, kDetectionArguments[i]) != reset.end()) {
+                any = true;
+                put(radio_id_, field, std::nullopt);
+                if (all) {
+                    put({}, field, std::nullopt);
+                }
+                if (field == DetectorField::Threshold) {
+                    apply_detection(bench);
+                }
+                continue;
+            }
             const auto value = command.get_double(kDetectionArguments[i]);
             if (!value) {
                 continue;
             }
             any = true;
-            const DetectorField field = ui::kDetectorFields[i];
             if (all && !radio_id_.empty()) {
                 put(radio_id_, field, std::nullopt);  // it would hide the other
             }
@@ -700,6 +728,10 @@ private:
         now.of_radio = confidence.scope == SettingScope::ThisRadio ||
                        margin.scope == SettingScope::ThisRadio ||
                        threshold.scope == SettingScope::ThisRadio;
+        for (std::size_t i = 0; i < ui::kDetectorFields.size(); ++i) {
+            now.scopes[i] = in_force(bench, ui::kDetectorFields[i]).scope;
+            now.own[i] = mine(ui::kDetectorFields[i]).value.has_value();
+        }
         if (threshold.value) {
             now.threshold_db = *threshold.value;
         } else {
@@ -831,11 +863,24 @@ std::string radio_noise_json(const RadioNoise& noise)
 
 std::string detection_json(const DetectionBars& bars)
 {
+    JsonObject scopes;
+    std::vector<std::string> own;
+    for (std::size_t i = 0; i < kDetectionArguments.size(); ++i) {
+        scopes.add_string(kDetectionArguments[i],
+                          bars.scopes[i] == SettingScope::ThisRadio   ? "radio"
+                          : bars.scopes[i] == SettingScope::AllRadios ? "all"
+                                                                      : "default");
+        if (bars.own[i]) {
+            own.push_back(json_string(kDetectionArguments[i]));
+        }
+    }
     return JsonObject()
         .add_double("minConfidence", bars.min_confidence)
         .add_double("minMargin", bars.min_margin)
         .add_double("thresholdDb", bars.threshold_db)
         .add_string("scope", bars.of_radio ? "radio" : "all")
+        .add_raw("scopes", scopes.str())
+        .add_raw("own", json_list(own))
         .str();
 }
 

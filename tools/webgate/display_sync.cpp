@@ -120,6 +120,7 @@ ui::DisplaySettings read_display_settings(const DisplayValueReader& read)
         ui::clamp_smoothing(read_double(read, "spectrumSmoothing", s.spectrum_smoothing));
     s.spectrum_floor_smoothing =
         read_bool(read, "spectrumFloorSmoothing", s.spectrum_floor_smoothing);
+    s.show_audio_strip = read_bool(read, "showAudioStrip", s.show_audio_strip);
     return s;
 }
 

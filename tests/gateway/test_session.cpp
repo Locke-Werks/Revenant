@@ -1109,6 +1109,12 @@ TEST_CASE("an engine the gateway started is restarted for the client", "[session
     REQUIRE(opened.ok);
     const std::int64_t vrx = add_cw(phone);
 
+    // Another audio rate waits for the next engine.
+    const Reply high =
+        phone->call("setSetting", R"({"name":"highRateAudio","value":true})", Millis(60'000));
+    REQUIRE(high.ok);
+    CHECK(high.result.get("needsRestart").boolean());
+
     const std::size_t mark = phone->event_mark();
     const Reply restarted = phone->call("restartEngine", "{}", Millis(60'000));
     INFO(restarted.code << " " << restarted.message);
@@ -1118,6 +1124,51 @@ TEST_CASE("an engine the gateway started is restarted for the client", "[session
     CHECK(back->json.get("vrx").integer() == vrx);
     CHECK(phone->events("vrxRemoved", mark).empty());
     CHECK(phone->call("tune", R"({"hz":100010,"vrx":)" + std::to_string(vrx) + "}").ok);
+    CHECK_FALSE(phone->call("setSetting", R"({"name":"highRateAudio","value":true})")
+                    .result.get("needsRestart")
+                    .boolean(true));
+    const Reply wide = phone->call("setMode", R"({"mode":"nfm","vrx":)" + std::to_string(vrx) + "}");
+    REQUIRE(wide.ok);
+    CHECK(wide.result.get("audioRateHz").integer() == 96'000);
+    // What the client hears stays as it was.
+    REQUIRE(phone->call("audio", R"({"on":true,"vrx":)" + std::to_string(vrx) + "}").ok);
+    CHECK(phone->wait_frames(FrameType::Sound, 20, kSoon));
+}
+
+TEST_CASE("the top of the widest view is not empty", "[session]")
+{
+    // One station 8 kHz below the top of the band, which the engine's bins have
+    // below its bottom.
+    constexpr double kTopHz = 1'192'000;
+    Rig rig({}, false,
+            "synthetic:wideband?rate=2400032&emitters=1&modes=am&span_low=1187000"
+            "&span_high=1197000&seed=4");
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    REQUIRE(phone->call("setView",
+                        R"({"view":"main","centerHz":0,"spanHz":2400032,"widthPx":1000})")
+                .ok);
+    REQUIRE(phone->wait_frames(FrameType::Spectrum, 60, kSoon));
+    std::size_t there = 0;
+    for (const auto& row : phone->spectrum_rows()) {
+        CHECK(std::ranges::count(row.value.px, std::uint8_t{0}) == 0);
+        const auto peak = std::ranges::max_element(row.value.px) - row.value.px.begin();
+        const double hz = row.value.left_hz + (static_cast<double>(peak) + 0.5) *
+                                                  row.value.span_hz / 1000.0;
+        there += std::abs(hz - kTopHz) <= 5'000.0 ? 1U : 0U;
+    }
+    CHECK(there >= 40);
+
+    const auto found = phone->wait_event(
+        "detections",
+        [&](const Json& j) {
+            const auto hz = j.get("items.0.centerHz").integer();
+            return hz && std::abs(static_cast<double>(*hz) - kTopHz) <= 5'000.0;
+        },
+        Millis(30'000));
+    const auto told = phone->events("detections");
+    INFO((told.empty() ? "no detections" : told.back().json.text()));
+    CHECK(found.has_value());
 }
 
 TEST_CASE("a recording that states nothing plays with a client's values", "[session]")

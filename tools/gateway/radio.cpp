@@ -18,6 +18,7 @@
 #include "models/radio_memory.h"
 #include "models/receiver_rack.h"
 #include "tools/gateway/commands.h"
+#include "tools/gateway/pictures.h"
 #include "tools/gateway/sound.h"
 #include "tools/gateway/worker.h"
 #include "tools/webgate/spectrum_reducer.h"
@@ -1784,7 +1785,10 @@ struct Radio::Impl final : Bench {
         const bool parts_want =
             started && std::ranges::any_of(parts, [](const auto& p) { return p->wants_detections(); });
         if ((interest.detections || parts_want) && source.open && due(detections_due, 500ms)) {
-            const auto list = connection->detections(0.0, 0.0);
+            auto list = connection->detections(0.0, 0.0);
+            if (list) {
+                place_in_band(*list, source.center_hz, source.rate_hz);
+            }
             const auto stats = connection->source_stats();
             const std::uint64_t at = stats ? stats->write_index : 0;
             if (list && parts_want) {
@@ -2150,6 +2154,18 @@ void Radio::restart_engine(Reply reply)
         i.config.restart_engine();
         i.answer(reply, Outcome{});
     });
+}
+
+void Radio::choose_high_rate_audio(std::optional<bool> own)
+{
+    if (impl_->config.choose_high_rate_audio) {
+        impl_->config.choose_high_rate_audio(own);
+    }
+}
+
+std::optional<bool> Radio::high_rate_audio() const
+{
+    return impl_->config.high_rate_audio ? impl_->config.high_rate_audio() : std::nullopt;
 }
 
 void Radio::stream_stats(std::function<void(Answer<StreamStats>)> reply)

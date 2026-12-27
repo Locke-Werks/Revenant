@@ -25,6 +25,7 @@ add_library(revenant_gateway_core STATIC
     frames.cpp
     opening.cpp
     out_queue.cpp
+    settings.cpp
     wire.cpp
 )
 target_link_libraries(revenant_gateway_core PUBLIC revenant_webgate_shared)

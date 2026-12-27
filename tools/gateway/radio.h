@@ -48,6 +48,12 @@ struct RadioConfig {
     // that the link starts it again.
     std::function<bool()> owns_engine;
     std::function<void()> restart_engine;
+    // Whether an engine started from now on makes 96 kHz audio: the client's own
+    // choice, or nothing for the desktop's at that moment. The engine that runs
+    // is left alone. May be empty.
+    std::function<void(std::optional<bool> own)> choose_high_rate_audio;
+    // What the engine running was started with, when this gateway started it.
+    std::function<std::optional<bool>()> high_rate_audio;
     // What to open on an engine with nothing open when no radio has been used
     // yet: the desktop's last. Empty for nothing.
     std::function<std::string()> first_source;
@@ -137,6 +143,9 @@ public:
     // Refused unless the gateway started the engine. The reply says the engine
     // was ended; on_down and on_held follow.
     void restart_engine(Reply reply);
+    // RadioConfig's, any time.
+    void choose_high_rate_audio(std::optional<bool> own);
+    [[nodiscard]] std::optional<bool> high_rate_audio() const;
     // JSON lists.
     struct StreamStats {
         std::string audio = "[]";

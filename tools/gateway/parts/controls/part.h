@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
 
 #include "core/rpc/types.h"
+#include "models/detector_scope.h"
 #include "tools/gateway/part.h"
 
 namespace revenant::gateway {
@@ -34,6 +36,10 @@ struct DetectionBars {
     double threshold_db = 0.0;
     // Whether any of them is this radio's own.
     bool of_radio = false;
+    // Of each, in the order of ui::kDetectorFields: whose value it is, and
+    // whether the client set it, so that `reset` has something to take back.
+    std::array<ui::SettingScope, 3> scopes{};
+    std::array<bool, 3> own{};
 };
 [[nodiscard]] std::string detection_json(const DetectionBars& bars);
 

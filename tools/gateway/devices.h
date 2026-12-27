@@ -59,6 +59,9 @@ public:
     // value nothing goes back to following the desktop.
     [[nodiscard]] Status set_setting(std::string_view id, const std::string& name,
                                      std::optional<std::string> value);
+    // Several at once, all of them or none.
+    [[nodiscard]] Status set_settings(
+        std::string_view id, const std::map<std::string, std::optional<std::string>>& values);
 
     // Where and when a device was last seen. Kept in memory at once and on disk
     // with the next change or flush(), so a phone that reconnects all day does

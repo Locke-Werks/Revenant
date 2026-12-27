@@ -33,6 +33,7 @@ revenant_gateway_test(test_gateway_core
     test_frames.cpp
     test_opening.cpp
     test_out_queue.cpp
+    test_settings.cpp
     test_wire.cpp
 )
 target_link_libraries(test_gateway_core PRIVATE revenant_gateway_parts gateway_test_support)

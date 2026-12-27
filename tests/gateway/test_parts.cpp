@@ -12,8 +12,10 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -115,6 +117,9 @@ public:
     void detections(Bench&, const rpc::DetectionList& list, std::uint64_t) override
     {
         log.push_back(std::format("detections {}", list.detections.size()));
+        for (const rpc::Detection& d : list.detections) {
+            log.push_back(std::format("detection at {}", d.center_hz));
+        }
     }
     Clock::time_point ticked{};
     std::function<void(Bench&)> todo;
@@ -149,8 +154,14 @@ struct Rig {
     std::vector<std::string> received;  // JSON the client got
     std::vector<Device> paired;
     std::uint64_t next_id = 100;
+    // The desktop's stored settings, by "group/name", as they are at the start.
+    std::map<std::string, std::string> desktop;
+    // What the engine was started with, and what the next one is to be.
+    std::optional<bool> running_high_rate;
+    std::optional<bool> own_high_rate;
 
-    explicit Rig(HubTiming timing = {})
+    explicit Rig(HubTiming timing = {}, std::map<std::string, std::string> stored = {})
+        : desktop(std::move(stored))
     {
         std::filesystem::create_directories(folder);
         devices = std::move(*DeviceStore::open(folder));
@@ -171,6 +182,13 @@ struct Rig {
             return ClientPtr(std::move(client));
         };
         config.observe = []() -> Expected<ClientPtr> { return fail("nothing to see"); };
+        config.choose_high_rate_audio = [this](std::optional<bool> own) { own_high_rate = own; };
+        config.high_rate_audio = [this] { return running_high_rate; };
+        const auto read = [this](std::string_view group, std::string_view name) {
+            const auto it = desktop.find(std::format("{}/{}", group, name));
+            return it == desktop.end() ? std::nullopt : std::optional(it->second);
+        };
+        const auto display = [read](std::string_view name) { return read("display", name); };
         const auto nothing = [](std::string_view) { return std::optional<std::string>(); };
         auto part = std::make_unique<Probe>();
         probe = part.get();
@@ -178,7 +196,7 @@ struct Rig {
         parts.push_back(std::move(part));
         parts.push_back(make_bursts());
         hub = std::make_unique<Hub>(
-            std::move(config), timing, *devices, DesktopReaders{nothing, nothing, {}},
+            std::move(config), timing, *devices, DesktopReaders{display, nothing, read},
             [this](std::function<void()> task) {
                 {
                     const std::lock_guard lock(mutex);
@@ -548,6 +566,163 @@ TEST_CASE("A client that sends and never reads is closed as stalled", "[gateway]
     static_cast<void>(rig.attach(0, again));
     CHECK(rig.gets(again, R"("event":"greeting")"));
     CHECK(again.queue.image_bytes() == 0);
+}
+
+TEST_CASE("A client's settings are its own and the desktop's stay", "[gateway][settings]")
+{
+    const std::map<std::string, std::string> stored = {{"display/oledBlack", "true"},
+                                                       {"display/showAudioStrip", "false"},
+                                                       {"display/floorPinned", "true"},
+                                                       {"display/floorDb", "-110"},
+                                                       {"engine/highRateAudio", "true"}};
+    Rig rig({}, stored);
+    rig.running_high_rate = false;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    const auto shown = [&](std::string_view name, std::string_view value, std::string_view source) {
+        return rig.count(std::format(R"({{"name":"{}","value":{},"source":"{}","scope":"all",)"
+                                     R"("settable":true)",
+                                     name, value, source)) != 0;
+    };
+    REQUIRE(rig.gets(line, R"("event":"settings")"));
+    CHECK(shown("oledBlack", "true", "desktop"));
+    CHECK(shown("showAudioStrip", "false", "desktop"));
+    CHECK(shown("floorDb", "-110", "desktop"));
+    CHECK(shown("spectrumFloorSmoothing", "true", "desktop"));
+    CHECK(shown("highRateAudio", R"(true)", "desktop"));
+    // The engine that runs was started otherwise. Nothing restarts it for that.
+    CHECK(rig.count(R"("name":"highRateAudio","value":true,"source":"desktop","scope":"all",)"
+                    R"("settable":true,"needsRestart":true)") == 1);
+    CHECK_FALSE(rig.own_high_rate.has_value());
+
+    rig.received.clear();
+    const std::string off =
+        rig.ask(id, line, "setSetting", R"({"name":"highRateAudio","value":false})");
+    CHECK(off.find(R"("value":false,"source":"client","needsRestart":false)") != std::string::npos);
+    CHECK(rig.own_high_rate == false);
+    CHECK(rig.clients.size() == 1);
+    REQUIRE(rig.gets(line, R"("event":"settings")"));
+
+    // One end of the scale moved: the event has all four as the client's.
+    rig.received.clear();
+    CHECK(rig.ask(id, line, "setSetting", R"({"name":"floorDb","value":-95.5})")
+              .find(R"("value":-95.5,"source":"client","needsRestart":false)") !=
+          std::string::npos);
+    REQUIRE(rig.gets(line, R"("event":"settings")"));
+    CHECK(shown("floorDb", "-95.5", "client"));
+    CHECK(shown("floorPinned", "true", "client"));
+    CHECK(shown("ceilingPinned", "false", "client"));
+    CHECK(shown("oledBlack", "true", "desktop"));
+
+    CHECK(rig.ask(id, line, "setSetting", R"({"name":"oledBlack","value":1})")
+              .find("bad_args") != std::string::npos);
+    CHECK(rig.ask(id, line, "setSetting", R"({"name":"lastSource","value":"x"})")
+              .find("refused") != std::string::npos);
+    CHECK(rig.desktop == stored);
+
+    // Kept for this client, and nobody else's.
+    CHECK(rig.devices->find(rig.paired[0].id)->settings.at("floorDb") == "-95.5");
+    CHECK(rig.devices->find(rig.paired[1].id)->settings.empty());
+    PhoneLine other;
+    const LineId second = rig.attach(1, other);
+    rig.received.clear();
+    static_cast<void>(rig.ask(second, other, "takeOver"));
+    CHECK(shown("floorDb", "-110", "desktop"));
+    CHECK_FALSE(rig.own_high_rate.has_value());
+    rig.hub->detach(second);
+    rig.hub->detach(id);
+}
+
+TEST_CASE("A signal in the half channel below the band is told at its frequency",
+          "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+    rig.on_lane(line, [&](Bench&) {
+        rpc::Detection d;
+        d.id = 7;
+        d.center_hz = 98'790'000;  // 10 kHz below 100 MHz less half of 2.4 MHz
+        d.confidence = d.margin_confidence = 0.9;
+        rig.clients.back()->detection_list.detections = {d};
+        rig.clients.back()->detection_list.decisions = 1;
+        rig.probe->detecting = true;
+    });
+    CHECK(rig.gets(line, R"("centerHz":101190000)"));
+    CHECK(rig.heard(line, "detection at 101190000"));
+    rig.hub->detach(id);
+}
+
+TEST_CASE("The passband, the front end and the counters say what the engine said",
+          "[gateway][parts]")
+{
+    Rig rig;
+    PhoneLine line;
+    const LineId id = rig.attach(0, line);
+    REQUIRE(rig.gets(line, R"("event":"greeting")"));
+
+    rig.on_lane(line, [&](Bench&) {
+        auto& engine = *rig.clients.back();
+        engine.stats.front_end = rpc::FrontEndState::FloorFollowsSignal;
+        engine.stats.front_end_slope = 0.75;
+        engine.stats.front_end_floor_lift_db = 6.5;
+        engine.engine_info.device.name = "Example GPU";
+        engine.engine_info.device.vendor = "Example";
+    });
+    CHECK(rig.gets(line, R"("frontEnd":{"state":"floor-follows-signal","slope":0.75,)"
+                         R"("floorLiftDb":6.5})"));
+    CHECK(rig.until(line, [&] {
+        return rig.ask(id, line, "engineInfo").find(R"("vendor":"Example")") != std::string::npos;
+    }));
+
+    const std::uint32_t vrx =
+        vrx_in(rig.ask(id, line, "addVrx", R"({"hz":100100000,"mode":"nfm"})"));
+    const auto send_passband = [&] {
+        rig.on_lane(line, [&](Bench&) {
+            rpc::PassbandFrame f;
+            f.geometry.bins = 4;
+            f.geometry.bin_width = {.numerator = 100, .denominator = 1};
+            f.power_db = {-90.0F, -80.0F, -70.0F, -90.0F};
+            f.notch_marks = {{1200.0, 100.0, 40.0, 0}};
+            f.carriers = {{-850.0, 30.0, -61.5F, 2.5F}};
+            rpc::SymbolScope s;
+            s.kind = rpc::SymbolKind::Levels;
+            s.symbol_rate_hz = 4800.0;
+            s.points = {1.0F, -1.0F};
+            s.ideal = {-1.0F, 1.0F};
+            s.eye_trace_length = 2;
+            s.eye = {0.5F, -0.5F};
+            f.symbols = s;
+            for (const auto& [engine_vrx, callback] : rig.clients.back()->passbands) {
+                callback(f);
+            }
+        });
+    };
+    const std::string which = std::format(R"({{"vrx":{},"on":true)", vrx);
+    static_cast<void>(rig.ask(id, line, "passband", which + "}"));
+    rig.received.clear();
+    send_passband();
+    REQUIRE(rig.gets(line, R"("event":"passbandInfo")"));
+    CHECK(rig.count(R"("notches":[{"offsetHz":1200,"widthHz":100,"depthDb":40}])") == 1);
+    CHECK(rig.count(R"("carriers":[{"offsetHz":-850,"widthHz":30,"levelDb":-61.5,)"
+                    R"("ageSeconds":2.5}])") == 1);
+    CHECK(rig.count(R"("symbols":)") == 0);
+
+    static_cast<void>(rig.ask(id, line, "passband", which + R"(,"symbols":true})"));
+    CHECK(rig.until(line, [&] {
+        send_passband();
+        return rig.count(R"("symbols":{"kind":"levels")") != 0;
+    }));
+    CHECK(rig.count(R"("eye":{"traceLength":2,"values":[0.5,-0.5]})") != 0);
+
+    const std::string counted = rig.ask(id, line, "streamStats");
+    for (const char* field : {R"("audio":[)", R"("decoders":[)", R"("lateFrames":)",
+                              R"("realigned":)", R"("sent":)", R"("replaced":)"}) {
+        INFO(counted << " lacks " << field);
+        CHECK(counted.find(field) != std::string::npos);
+    }
+    rig.hub->detach(id);
 }
 
 TEST_CASE("Only the client with the radio clears the bursts", "[gateway][parts]")

@@ -303,16 +303,24 @@ Status DeviceStore::remove(std::string_view id)
 Status DeviceStore::set_setting(std::string_view id, const std::string& name,
                                 std::optional<std::string> value)
 {
+    return set_settings(id, {{name, std::move(value)}});
+}
+
+Status DeviceStore::set_settings(std::string_view id,
+                                 const std::map<std::string, std::optional<std::string>>& values)
+{
     const std::lock_guard lock(mutex_);
     const auto it = std::ranges::find(devices_, id, &Device::id);
     if (it == devices_.end()) {
         return fail("There is no such device.");
     }
     const auto before = it->settings;
-    if (value) {
-        it->settings[name] = std::move(*value);
-    } else {
-        it->settings.erase(name);
+    for (const auto& [name, value] : values) {
+        if (value) {
+            it->settings[name] = *value;
+        } else {
+            it->settings.erase(name);
+        }
     }
     if (it->settings == before) {
         return {};

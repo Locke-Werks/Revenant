@@ -256,7 +256,7 @@ client can put either back.
 | `takeOver` | yes | none | `{held:true}`, after the `lease` and state events of the new session |
 | `release` | yes | none | `{}`; gives the engine up at once instead of after the linger |
 | `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
-| `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
+| `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion, vendor}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
 | `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
 | `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned}, rows: {sent, replaced}}` |
 
@@ -276,7 +276,15 @@ client can put either back.
 | `getCalibration` | yes | none | `{open, key, correctionPpb, dcRemoval, iqCorrection, correctionApplied, persisted, note, deviceCenterHz, measured, blocksMeasured, dcDbfs, gainErrorDb, phaseErrorDeg, imageRejectionDb, iqPlausible}` |
 | `setCalibration` | yes | `correctionPpb`?, `dcRemoval`?, `iqCorrection`? | as `getCalibration` |
 | `setRadioNoise` | yes | `impulse`?, `comb`?, `spur`? | `{impulse, comb, spur}`, in force |
-| `setDetection` | yes | `minConfidence`?, `minMargin`?, `thresholdDb`?, `scope`? (`radio`, `all`) | the four in force |
+| `setDetection` | yes | `minConfidence`?, `minMargin`?, `thresholdDb`?, `scope`? (`radio`, `all`), `reset`? (a list of the first three's names) | `{minConfidence, minMargin, thresholdDb, scope, scopes, own}`, in force |
+
+`setDetection` with `scope` `radio`, which is also what it does without one,
+keeps a value for the open radio, and with `all` for every radio. `reset` takes
+this client's own value back: for the open radio, or with `all` the one for every
+radio too. The next one there is then holds, the client's for all radios before
+the desktop's, and last the engine's own. `scopes` says for each of the three
+whether it is this radio's (`radio`), every radio's (`all`) or nobody's
+(`default`), and `own` lists the ones this client has set.
 
 A source in `listSources`:
 
@@ -399,10 +407,30 @@ Settings start as the desktop's own. `setSetting` keeps this client's value in
 the gateway, beside its key, and never writes to the desktop's. `source` says
 which one is in force, `desktop` or `client`.
 
-`setSetting` serves `waterfallTheme`, `waterfallContrast`, `spectrumRangeFit`,
-`spectrumSmoothing` and `voiceGainDb` now. Any other name is refused, though the
-`settings` event may show its value. `spectrumSmoothing` is in seconds, 0 for
-none.
+| name | value |
+| --- | --- |
+| `waterfallTheme` | the `id` of one of `themes` |
+| `waterfallContrast`, `spectrumRangeFit`, `waterfallPivot` | a number, held to the desktop's limits |
+| `spectrumSmoothing` | seconds, 0 for none |
+| `voiceGainDb` | 0 to 30 |
+| `oledBlack`, `waterfallAutoPivot`, `spectrumFloorSmoothing`, `showAudioStrip` | true or false |
+| `floorPinned`, `ceilingPinned` | true or false |
+| `floorDb`, `ceilingDb` | dBFS, -300 to 300, to a tenth |
+| `highRateAudio` | true for 96 kHz audio in the engine |
+
+Any other name is refused. A gateway up to v0.12.0 serves the first theme,
+contrast, range, smoothing and voice gain settings only; an item in the
+`settings` event with `settable` true is one that this gateway lets a client
+change.
+
+`floorPinned`, `floorDb`, `ceilingPinned` and `ceilingDb` go together. Setting one
+makes all four the client's, and null for one gives all four back. While both ends
+are pinned they stay at least 1 dB apart: the end that is set gives way.
+
+`highRateAudio` counts when an engine is started. `needsRestart` is true while the
+engine that runs was started by the gateway with the other value; `restartEngine`
+puts it in force, and nothing else restarts an engine for it. The sound sent to
+the client is 48 kHz either way.
 
 ## Events
 
@@ -420,9 +448,9 @@ none.
 | `vrxStatus` | yes | `vrx`, `audioError`?, `decoder`?, `decoderError`? | when sound fails, and with neither `audioError` nor `decoder` when it recovers; when a decoder ends by itself, with `decoder` and `decoderError`, which says nothing about the sound |
 | `meter` | yes | `items: [{vrx, levelDbfs, squelchOpen, dropped}]` | 10 a second for the lead, 4 for the rest, while in the foreground |
 | `mix` | yes | `items: [{vrx, gainDb, muted, solo, spatial}]`, `voiceGainDb` | when it changes |
-| `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb}]`, `audioBinHz`?, `symbols`?, `eye`? | with the first passband frame, then 4 a second at most |
+| `passbandInfo` | yes | `vrx`, `notches: [{offsetHz, widthHz, depthDb}]`, `notchAudioOnly`, `carriers: [{offsetHz, widthHz, levelDb, ageSeconds}]`, `audioBinHz`?, `symbols`?, `eye`? | with the first passband frame, then 4 a second at most |
 | `detections` | yes | `items: [{id, centerHz, bandwidthHz, snrDb, confidence, marginConfidence, concentration, state, label, labelKind, labelConfidence, mayDrive, symbolRateHz?, hd?, firstSeenNs, lastSeenNs}]`, `thresholdDb`, `noiseFloorDbfs`, `total`, `decisions`; or an empty `items` and `error` | every 500 ms while in the foreground |
-| `settings` | yes | `items: [{name, value, source, scope}]`, `themes` | after opening and when one changes |
+| `settings` | yes | `items: [{name, value, source, scope, settable, needsRestart}]`, `themes` | after opening and when one changes |
 | `calibration` | yes | as `getCalibration` | after opening and when it changes, every 2 s at most for measured values |
 | `aft` | yes | `vrx`, `state` (`noRule`, `yielding`, `noSignal`, `acquiring`, `keyUp`, `averaging`, `jumped`, `locked`, `correcting`), `errorHz` or null | while it is on: after opening and when it changes, 4 a second at most |
 | `autoFilter` | yes | `vrx`, `state` (`fitted`), `from`, `to`, each `{lowHz, highHz}` | when it changes the filter |
@@ -495,6 +523,10 @@ signal is 1 to 255, and its level is `zero + value * step` in dBFS. The gateway
 picks `zero` and `step` for each row, so 8 bits cover the levels that row holds.
 Rows carry measured levels: colour, contrast, smoothing and scale are the
 client's work.
+
+The span is `rateHz` wide around `centerHz`, and a row has a signal in all of it.
+The engine's own bins begin half a channel lower, and the gateway puts those at
+the top of the band, where they were received. `detections` agree with the rows.
 
 A row from `history` has the time it was received, not the time it was sent, and
 has no trace. Replay rows and live rows of one view are told apart by flag 2 and

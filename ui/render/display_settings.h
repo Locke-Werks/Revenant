@@ -29,6 +29,7 @@ struct DisplaySettings {
     double spectrum_range_fit = 0.0;
     double spectrum_smoothing = kDefaultSmoothDecaySeconds;
     bool spectrum_floor_smoothing = true;
+    bool show_audio_strip = true;
 
     [[nodiscard]] bool operator==(const DisplaySettings&) const = default;
 };

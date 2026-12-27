@@ -12,6 +12,7 @@
 #include "tools/gateway/parts/library/capture.h"
 #include "tools/gateway/parts/library/folders.h"
 #include "tools/gateway/parts/library/recordings.h"
+#include "tools/gateway/settings.h"
 
 namespace revenant::gateway {
 
@@ -454,15 +455,25 @@ private:
 
 }  // namespace
 
-EngineCapture::EngineCapture(const LibraryConfig& desktop)
-    : read_(desktop.read), default_folder_(desktop.default_capture_folder)
+EngineCapture::EngineCapture(const LibraryConfig& desktop, webgate::DesktopValueReader settings)
+    : read_(desktop.read),
+      settings_(std::move(settings)),
+      default_folder_(desktop.default_capture_folder)
 {
+}
+
+void EngineCapture::choose_high_rate_audio(std::optional<bool> own)
+{
+    const std::lock_guard lock(mutex_);
+    own_high_rate_ = own;
 }
 
 launch::CaptureChoice EngineCapture::next()
 {
     launch::CaptureChoice choice = saved_capture(read_, default_folder_);
+    const bool desktop_high_rate = desktop_high_rate_audio(settings_);
     const std::lock_guard lock(mutex_);
+    choice.audio_rate = own_high_rate_.value_or(desktop_high_rate) ? kHighAudioRate : 0;
     running_ = choice;
     return choice;
 }

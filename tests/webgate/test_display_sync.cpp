@@ -91,7 +91,14 @@ TEST_CASE("a missing key is the desktop's defaults", "[webgate][display]")
     CHECK(s.spectrum_smoothing == ui::kDefaultSmoothDecaySeconds);
     CHECK(s.waterfall_pivot == ui::kDefaultCurvePivot);
     CHECK(s.spectrum_floor_smoothing);
+    CHECK(s.show_audio_strip);
     CHECK(s.waterfall_theme == colour_map::kDefaultTheme);
+}
+
+TEST_CASE("the audio strip is off where the desktop turned it off", "[webgate][display]")
+{
+    CHECK_FALSE(revenant::webgate::read_display_settings(reader_of({{"showAudioStrip", "false"}}))
+                    .show_audio_strip);
 }
 
 // Rejects trusting a hand-edited value: garbage is the default, and a number

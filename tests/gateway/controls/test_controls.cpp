@@ -279,7 +279,9 @@ TEST_CASE("The radio's noise switches start as the desktop's", "[gateway][contro
         desk.start();
         CHECK(desk.bench.spur == true);
         CHECK(desk.ask("setDetection") ==
-              R"({"minConfidence":0,"minMargin":0,"thresholdDb":6,"scope":"all"})");
+              R"({"minConfidence":0,"minMargin":0,"thresholdDb":6,"scope":"all",)"
+              R"("scopes":{"thresholdDb":"default","minConfidence":"default","minMargin":"default"},)"
+              R"("own":[]})");
     }
     SECTION("with some set, those are")
     {
@@ -361,7 +363,9 @@ TEST_CASE("Thresholds start as the desktop's for this radio", "[gateway][control
     CHECK(desk.bench.shown_confidence == 0.5);
     CHECK(desk.bench.shown_margin == 0.0);
     CHECK(desk.ask("setDetection") ==
-          R"({"minConfidence":0.5,"minMargin":0,"thresholdDb":14.5,"scope":"radio"})");
+          R"({"minConfidence":0.5,"minMargin":0,"thresholdDb":14.5,"scope":"radio",)"
+          R"("scopes":{"thresholdDb":"radio","minConfidence":"all","minMargin":"default"},)"
+          R"("own":[]})");
 
     desk.other_radio("rtlsdr:00000002");
     CHECK(desk.called("set_detection_threshold 8"));
@@ -374,7 +378,9 @@ TEST_CASE("Thresholds are kept for a radio or for all", "[gateway][controls]")
     CHECK_FALSE(desk.called_any("set_detection_threshold"));
 
     CHECK(desk.ask("setDetection", R"({"thresholdDb":12,"minMargin":0.25})") ==
-          R"({"minConfidence":0,"minMargin":0.25,"thresholdDb":12,"scope":"radio"})");
+          R"({"minConfidence":0,"minMargin":0.25,"thresholdDb":12,"scope":"radio",)"
+          R"("scopes":{"thresholdDb":"radio","minConfidence":"default","minMargin":"radio"},)"
+          R"("own":["thresholdDb","minMargin"]})");
     CHECK(desk.bench.shown_margin == 0.25);
 
     // The other radio has none, and must not go on with the first one's.
@@ -383,7 +389,9 @@ TEST_CASE("Thresholds are kept for a radio or for all", "[gateway][controls]")
     CHECK(desk.bench.shown_margin == 0.0);
 
     CHECK(desk.ask("setDetection", R"({"minConfidence":0.75,"scope":"all"})") ==
-          R"({"minConfidence":0.75,"minMargin":0,"thresholdDb":6,"scope":"all"})");
+          R"({"minConfidence":0.75,"minMargin":0,"thresholdDb":6,"scope":"all",)"
+          R"("scopes":{"thresholdDb":"default","minConfidence":"all","minMargin":"default"},)"
+          R"("own":["minConfidence"]})");
     desk.other_radio("rtlsdr:00000001");
     CHECK(desk.called("set_detection_threshold 12"));
     CHECK(desk.bench.shown_confidence == 0.75);
@@ -412,7 +420,39 @@ TEST_CASE("A source without a name keeps its thresholds for all", "[gateway][con
     desk.play("file:C:/Recordings/one.cs16");
     desk.start();
     CHECK(desk.ask("setDetection", R"({"thresholdDb":-10,"scope":"radio"})") ==
-          R"({"minConfidence":0,"minMargin":0,"thresholdDb":-10,"scope":"all"})");
+          R"({"minConfidence":0,"minMargin":0,"thresholdDb":-10,"scope":"all",)"
+          R"("scopes":{"thresholdDb":"all","minConfidence":"default","minMargin":"default"},)"
+          R"("own":["thresholdDb"]})");
+}
+
+TEST_CASE("A threshold put back is the next one's that there is", "[gateway][controls]")
+{
+    Desk desk;
+    desk.desktop["detections/marginBar"] = "0.125";
+    desk.start();
+    desk.ask("setDetection", R"({"thresholdDb":10,"minMargin":0.5,"scope":"all"})");
+    desk.ask("setDetection", R"({"thresholdDb":12,"minMargin":0.25})");
+
+    // This radio's own goes, and the client's for all radios is under it.
+    desk.bench.engine.calls.clear();
+    CHECK(desk.ask("setDetection", R"({"reset":["thresholdDb"]})")
+              .starts_with(R"({"minConfidence":0,"minMargin":0.25,"thresholdDb":10,)"));
+    CHECK(desk.called("set_detection_threshold 10"));
+
+    // For all radios takes both of the client's, and leaves the desktop's.
+    CHECK(desk.ask("setDetection", R"({"reset":["thresholdDb","minMargin"],"scope":"all"})") ==
+          R"({"minConfidence":0,"minMargin":0.125,"thresholdDb":6,"scope":"all",)"
+          R"("scopes":{"thresholdDb":"default","minConfidence":"default","minMargin":"all"},)"
+          R"("own":[]})");
+    CHECK(desk.called("set_detection_threshold 6"));
+    CHECK(desk.bench.shown_margin == 0.125);
+
+    // One set and another put back, and it stays so.
+    desk.ask("setDetection", R"({"minMargin":0.5,"minConfidence":0.5})");
+    desk.ask("setDetection", R"({"minMargin":0.75,"reset":["minConfidence"]})");
+    desk.restart();
+    CHECK(desk.bench.shown_margin == 0.75);
+    CHECK(desk.bench.shown_confidence == 0.0);
 }
 
 TEST_CASE("A threshold the engine refuses changes nothing", "[gateway][controls]")

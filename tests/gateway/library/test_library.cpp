@@ -795,6 +795,28 @@ TEST_CASE("The capture's settings are the desktop's", "[gateway][library]")
     CHECK_FALSE(EngineCapture().next().enabled);
 }
 
+TEST_CASE("An engine is started with the desktop's audio rate or the client's own",
+          "[gateway][library]")
+{
+    std::optional<std::string> stored;
+    EngineCapture starts({}, [&](std::string_view group, std::string_view name) {
+        return group == "engine" && name == "highRateAudio" ? stored : std::nullopt;
+    });
+    CHECK(starts.next().audio_rate == 0);
+    stored = "true";
+    // Read at each start, and the engine that runs keeps what it has.
+    CHECK(starts.running()->audio_rate == 0);
+    CHECK(starts.next().audio_rate == 96'000);
+    starts.choose_high_rate_audio(false);
+    CHECK(starts.running()->audio_rate == 96'000);
+    CHECK(starts.next().audio_rate == 0);
+    stored = "false";
+    starts.choose_high_rate_audio(true);
+    CHECK(starts.next().audio_rate == 96'000);
+    starts.choose_high_rate_audio(std::nullopt);
+    CHECK(starts.next().audio_rate == 0);
+}
+
 TEST_CASE("A stored value nobody can read is reported and can be put right", "[gateway][library]")
 {
     Desk desk;

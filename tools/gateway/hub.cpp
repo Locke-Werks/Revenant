@@ -8,6 +8,7 @@
 #include "models/front_end.h"
 #include "tools/gateway/commands.h"
 #include "tools/gateway/crypto.h"
+#include "tools/gateway/settings.h"
 
 namespace revenant::gateway {
 
@@ -26,8 +27,6 @@ constexpr std::string_view kLabelPrefix = "label:";
 // A serial need not be of a radio that is plugged in, so nothing else bounds
 // what a client can have kept.
 constexpr std::ptrdiff_t kMostLabels = 64;
-
-constexpr std::string_view kVoiceGain = "voiceGainDb";
 
 [[nodiscard]] std::int64_t unix_ns()
 {
@@ -323,6 +322,7 @@ void Hub::claim(Seat& seat, rpc::LoginMode mode, bool keep)
     if (engine_state_ != "up") {
         set_engine("starting", {});
     }
+    choose_audio_rate(seat.device);
     radio_.claim(mode, holder_text(seat.name), seat.device, keep);
 }
 
@@ -1203,95 +1203,51 @@ Answer<std::string> Hub::label_source(const Seat& seat, const Command& command)
 
 double Hub::voice_gain(const std::string& device)
 {
-    for (const SettingItem& item : settings_of(device)) {
-        if (item.name == kVoiceGain) {
-            const auto wrapped = as_args(R"({"value":)" + item.value + "}");
-            return wrapped ? wrapped->get_double("value").value_or(0.0) : 0.0;
-        }
-    }
-    return 0.0;
+    const auto items = settings_of(device);
+    const auto wrapped = as_args(R"({"value":)" + find_setting(items, kVoiceGain)->value + "}");
+    return wrapped ? wrapped->get_double("value").value_or(0.0) : 0.0;
 }
 
 std::vector<SettingItem> Hub::settings_of(const std::string& device)
 {
-    const ui::DisplaySettings d = display_.current();
-    const auto flag = [](bool on) { return std::string(on ? "true" : "false"); };
-    std::vector<SettingItem> items = {
-        {.name = "waterfallTheme",
-         .value = json_string(ui::colour_map::kThemes[d.waterfall_theme].id)},
-        {.name = "waterfallContrast", .value = json_number(d.waterfall_contrast)},
-        {.name = "spectrumRangeFit", .value = json_number(d.spectrum_range_fit)},
-        {.name = "spectrumSmoothing", .value = json_number(d.spectrum_smoothing)},
-        {.name = std::string(kVoiceGain), .value = json_number(voice_.current())},
-    };
-    // Whatever the client has set of these is its own.
-    if (const auto known = devices_.find(device)) {
-        for (SettingItem& item : items) {
-            if (const auto it = known->settings.find(item.name); it != known->settings.end()) {
-                item.value = it->second;
-                item.from_client = true;
-            }
+    const auto known = devices_.find(device);
+    auto items = settings_in_force(display_.current(), voice_.current(),
+                                   desktop_high_rate_audio(desktop_.settings),
+                                   known ? known->settings : KeptSettings());
+    for (SettingItem& item : items) {
+        if (item.name == kHighRateAudio) {
+            const auto running = radio_.high_rate_audio();
+            item.needs_restart = running && *running != (item.value == "true");
         }
     }
-    // The desktop's alone.
-    items.push_back({.name = "oledBlack", .value = flag(d.oled_black)});
-    items.push_back({.name = "waterfallPivot", .value = json_number(d.waterfall_pivot)});
-    items.push_back({.name = "waterfallAutoPivot", .value = flag(d.waterfall_auto_pivot)});
-    items.push_back({.name = "floorPinned", .value = flag(d.pins.floor_pinned)});
-    items.push_back({.name = "floorDb", .value = json_number(d.pins.floor_db)});
-    items.push_back({.name = "ceilingPinned", .value = flag(d.pins.ceiling_pinned)});
-    items.push_back({.name = "ceilingDb", .value = json_number(d.pins.ceiling_db)});
     return items;
+}
+
+void Hub::choose_audio_rate(const std::string& device)
+{
+    const auto items = settings_of(device);
+    const SettingItem& item = *find_setting(items, kHighRateAudio);
+    radio_.choose_high_rate_audio(item.from_client ? std::optional(item.value == "true")
+                                                   : std::nullopt);
 }
 
 Answer<std::string> Hub::set_setting(Seat& seat, const Command& command)
 {
-    const std::string name = *command.get_string("name");
-    std::optional<std::string> value;
-    if (given(command, "value")) {
-        if (name == "waterfallTheme") {
-            const auto id = command.get_string("value");
-            if (!id || std::ranges::none_of(ui::colour_map::kThemes,
-                                            [&](const auto& t) { return *id == t.id; })) {
-                return refuse(code::kBadArgs, "value must be the id of a theme.");
-            }
-            value = json_string(*id);
-        } else {
-            const auto number = command.get_double("value");
-            if (name == "waterfallContrast" || name == "spectrumRangeFit" ||
-                name == "spectrumSmoothing" || name == kVoiceGain) {
-                if (!number || !std::isfinite(*number)) {
-                    return refuse(code::kBadArgs, "value must be a number.");
-                }
-                value = json_number(name == "waterfallContrast"
-                                        ? ui::clamp_waterfall_contrast(*number)
-                                    : name == "spectrumRangeFit" ? ui::clamp_range_fit(*number)
-                                    : name == kVoiceGain
-                                        ? std::clamp(*number, 0.0, kVoiceGainMostDb)
-                                        : ui::clamp_smoothing(*number));
-            }
-        }
+    const auto change = setting_change(command, settings_of(seat.device));
+    if (!change) {
+        return std::unexpected(change.error());
     }
-    const auto items = settings_of(seat.device);
-    const auto known = std::ranges::find(items, name, &SettingItem::name);
-    const bool settable = name == "waterfallTheme" || name == "waterfallContrast" ||
-                          name == "spectrumRangeFit" || name == "spectrumSmoothing" ||
-                          name == kVoiceGain;
-    if (!settable) {
-        return refuse(code::kRefused, known == items.end()
-                                          ? "There is no setting with that name."
-                                          : "That setting can only be changed on the desktop.");
-    }
-    if (const auto kept = devices_.set_setting(seat.device, name, value); !kept) {
+    if (const auto kept = devices_.set_settings(seat.device, *change); !kept) {
         return refuse(code::kRefused, kept.error().message);
     }
     if (held_) {
+        choose_audio_rate(seat.device);
         send_settings(seat);
         send_mix(seat);
         sync_strips();
     }
     const auto after = settings_of(seat.device);
-    return setting_reply(*std::ranges::find(after, name, &SettingItem::name));
+    return setting_reply(*find_setting(after, *command.get_string("name")));
 }
 
 // Where this radio was left, for the client whose radio it is. Written when it is

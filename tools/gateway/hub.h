@@ -236,6 +236,7 @@ private:
     // ---- Settings
     [[nodiscard]] std::vector<SettingItem> settings_of(const std::string& device);
     [[nodiscard]] double voice_gain(const std::string& device);
+    void choose_audio_rate(const std::string& device);
     void remember_source();
 
     // ---- Keeping the radio at what the listener wants

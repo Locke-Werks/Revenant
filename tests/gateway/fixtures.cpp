@@ -10,6 +10,7 @@
 #include "tools/gateway/events.h"
 #include "tools/gateway/frames.h"
 #include "tools/gateway/opening.h"
+#include "tools/gateway/settings.h"
 #include "tools/gateway/wire.h"
 
 namespace revenant::gateway::fixtures {
@@ -138,6 +139,7 @@ struct Member {
     EngineSummary e{true, true, true, rpc::EngineInfo{}};
     e.info->device.name = "Example GPU";
     e.info->device.driver_version = 4'194'304;
+    e.info->device.vendor = "Example";
     e.info->grid = {64, 16, 32};
     e.info->source_rate = 2'400'000;
     e.info->channel_rate = 75'000;
@@ -584,6 +586,10 @@ std::vector<CommandCase> command_cases()
           setting_reply({"waterfallTheme", R"("glacier")", true, false}));
     valid("setSetting", R"({"name":"waterfallTheme","value":null})",
           setting_reply({"waterfallTheme", R"("aurora")", false, false}));
+    valid("setSetting", R"({"name":"floorDb","value":-110.5})",
+          setting_reply({"floorDb", "-110.5", true, false}));
+    valid("setSetting", R"({"name":"highRateAudio","value":true})",
+          setting_reply({"highRateAudio", "true", true, true}));
     valid("removeVrx", R"({"vrx":3})", receiver);
 
     invalid("tune without a receiver", "tune", R"({"hz":99500000})");
@@ -693,10 +699,11 @@ std::vector<EventCase> event_cases()
         {"detections", detections_event(
                            detections, 200, [](const rpc::Detection&) { return true; }, to_ns)},
         {"detections with a fault", detections_error_event("The detector is off.")},
-        {"settings", settings_event({{"waterfallTheme", R"("aurora")", false, false},
-                                     {"waterfallContrast", "1.25", true, false},
-                                     {"spectrumSmoothing", "0.5", false, false},
-                                     {"oledBlack", "false", false, false}})},
+        {"settings", settings_event(settings_in_force(
+                         {}, 6.0, false, {{"waterfallContrast", "1.25"}}))},
+        {"settings with another engine to start",
+         settings_event({{"oledBlack", "false", false, false},
+                         {"highRateAudio", "true", true, true}})},
     };
     for (const Cases::Event& e : part_cases().events) {
         out.push_back({e.name, e.json});

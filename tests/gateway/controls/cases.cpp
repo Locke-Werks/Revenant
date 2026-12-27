@@ -42,9 +42,17 @@ void add_controls(Cases& cases)
                 calibration_fields(calibration).str());
     cases.valid("setRadioNoise", R"({"comb":false})", radio_noise_json({true, false, true}));
     cases.valid("setDetection", R"({"minConfidence":0.9,"thresholdDb":9.5,"scope":"radio"})",
-                detection_json({0.9, 0.0, 9.5, true}));
+                detection_json({0.9, 0.0, 9.5, true,
+                                {ui::SettingScope::ThisRadio, ui::SettingScope::ThisRadio,
+                                 ui::SettingScope::EngineDefault},
+                                {true, true, false}}));
     cases.valid("setDetection", R"({"minMargin":0.5,"scope":"all"})",
-                detection_json({0.0, 0.5, 6.0, false}));
+                detection_json({0.0, 0.5, 6.0, false,
+                                {ui::SettingScope::EngineDefault, ui::SettingScope::EngineDefault,
+                                 ui::SettingScope::AllRadios},
+                                {false, false, true}}));
+    cases.valid("setDetection", R"({"reset":["thresholdDb","minMargin"],"scope":"all"})",
+                detection_json({0.0, 0.0, 6.0, false}));
     cases.valid("setNoise",
                 R"({"vrx":3,"blanker":true,"blankerDb":15,"profile":true,"profileLearn":true})",
                 receiver_fields(receiver).str());
@@ -59,6 +67,9 @@ void add_controls(Cases& cases)
     cases.invalid("a scope that does not exist", "setDetection",
                   R"({"minMargin":0.5,"scope":"engine"})");
     cases.invalid("a scope for nothing", "setDetection", R"({"scope":"all"})");
+    cases.invalid("a reset of something else", "setDetection", R"({"reset":["scope"]})");
+    cases.invalid("a value set and reset", "setDetection",
+                  R"({"minMargin":0.5,"reset":["minMargin"]})");
     cases.invalid("noise without a receiver", "setNoise", R"({"blanker":true})");
     cases.invalid("a notch 5 Hz wide", "setNoise",
                   R"({"vrx":3,"notches":[{"offsetHz":1000,"widthHz":5,"depthDb":40,"on":true}]})");

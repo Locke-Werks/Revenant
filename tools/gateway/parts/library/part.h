@@ -36,20 +36,27 @@ struct LibraryConfig {
 // The registry and this user's folders.
 [[nodiscard]] LibraryConfig desktop_library();
 
-// The capture an engine is started with. The desktop's settings are read at each
-// start, which is how a change comes into force with restartEngine. Any thread.
+// What an engine is started with: its capture, and 96 kHz audio or not. The
+// desktop's settings are read at each start, which is how a change comes into
+// force with restartEngine. Any thread.
 class EngineCapture {
 public:
     // An empty reader is a desktop that has set nothing, so no capture.
-    explicit EngineCapture(const LibraryConfig& desktop = {});
+    // `settings` is DesktopReaders::settings, for the desktop's audio switch.
+    explicit EngineCapture(const LibraryConfig& desktop = {},
+                           webgate::DesktopValueReader settings = {});
+    // The client's own choice of 96 kHz audio, or nothing for the desktop's.
+    void choose_high_rate_audio(std::optional<bool> own);
     // For the engine about to start.
     [[nodiscard]] launch::CaptureChoice next();
     [[nodiscard]] std::optional<launch::CaptureChoice> running() const;
 
 private:
     webgate::DesktopValueReader read_;
+    webgate::DesktopValueReader settings_;
     std::string default_folder_;
     mutable std::mutex mutex_;
+    std::optional<bool> own_high_rate_;
     std::optional<launch::CaptureChoice> running_;
 };
 

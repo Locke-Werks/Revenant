@@ -38,6 +38,7 @@
 #include "tools/gateway/parts/parts.h"
 #include "tools/gateway/phones.h"
 #include "tools/gateway/server.h"
+#include "tools/gateway/settings.h"
 #include "tools/webgate/desktop_settings.h"
 #include "tools/webgate/host.h"
 #include "tools/webgate/protocol.h"
@@ -397,7 +398,8 @@ private:
 
     LibraryConfig library =
         options.desktop ? desktop_library() : library_of(options.recording);
-    const auto capture = std::make_shared<EngineCapture>(library);
+    const auto capture = std::make_shared<EngineCapture>(
+        library, options.desktop ? webgate::registry_desktop_reader() : webgate::DesktopValueReader());
     library.running = [capture, &link]() -> std::optional<revenant::launch::CaptureChoice> {
         return link->owns_engine() ? capture->running() : std::nullopt;
     };
@@ -430,6 +432,13 @@ private:
     };
     radio.owns_engine = [&link] { return link->owns_engine(); };
     radio.restart_engine = [engine] { engine->end_for_restart(); };
+    radio.choose_high_rate_audio = [capture](std::optional<bool> own) {
+        capture->choose_high_rate_audio(own);
+    };
+    radio.high_rate_audio = [capture, &link]() -> std::optional<bool> {
+        const auto running = link->owns_engine() ? capture->running() : std::nullopt;
+        return running ? std::optional(running->audio_rate == kHighAudioRate) : std::nullopt;
+    };
     DesktopReaders desktop;
     if (options.desktop) {
         desktop.display = webgate::registry_display_reader();
