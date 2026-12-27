@@ -75,6 +75,7 @@
 #include "core/detect/groups.h"
 #include "core/detect/label.h"
 #include "core/detect/tier_two.h"
+#include "core/dsp/band_order.h"
 #include "core/dsp/spectrum_reference.h"
 #include "core/dsp/types.h"
 #include "core/dsp/vrx_reference.h"
@@ -1714,7 +1715,17 @@ public:
             return std::unexpected(with_context(ring.error(), "the waterfall's frame ring"));
         }
 
+        // Drawn from the band's bottom edge, where the frame starts half a
+        // coarse channel below it: core/dsp/band_order.h. The bins span one
+        // sample rate, so the first centre is minus half of it.
         view->geometry_ = geometry;
+        view->below_band_ = dsp::bins_below_band(geometry.bin_zero_hz(), geometry.bin_width_hz(),
+                                                 geometry.bins);
+        if (view->below_band_ != 0) {
+            view->geometry_.bin_zero_numerator =
+                -geometry.bin_width_numerator * static_cast<std::int64_t>(geometry.bins);
+            view->geometry_.bin_zero_denominator = 2 * geometry.bin_width_denominator;
+        }
         view->source_center_ = source_center;
         view->columns_ = columns;
         view->stride_ = stride;
@@ -1748,15 +1759,22 @@ public:
         // one bin of the seven hundred a column covers is invisible in the
         // mean and is the whole point of looking. The header comment says
         // what that costs the floor and how it is paid back.
+        //
+        // The frame is the engine's and the detector reads it too, so it is
+        // read in the band's order rather than turned.
+        const auto in_band = [&](std::size_t i) {
+            const std::size_t at = i + below_band_;
+            return frame.power_db[at < bins ? at : at - bins];
+        };
         for (std::size_t c = 0; c < columns_; ++c) {
             const std::size_t begin = bins * c / columns_;
             std::size_t end = bins * (c + 1) / columns_;
             if (end <= begin) {
                 end = begin + 1;
             }
-            float peak = frame.power_db[begin];
+            float peak = in_band(begin);
             for (std::size_t i = begin + 1; i < end && i < bins; ++i) {
-                peak = std::max(peak, frame.power_db[i]);
+                peak = std::max(peak, in_band(i));
             }
             produced_[kRowHeader + c] = peak;
         }
@@ -1938,6 +1956,7 @@ private:
     }
 
     engine::SpectrumGeometry geometry_{};
+    std::size_t below_band_ = 0;
     Hertz source_center_ = 0;
     std::size_t columns_ = 0;
     std::size_t stride_ = 0;
@@ -2160,6 +2179,7 @@ public:
         view->detector_ = std::move(*detector);
         view->ring_ = std::move(*ring);
         view->rate_ = config.source_rate;
+        view->source_center_ = config.source_center;
         return view;
     }
 
@@ -2202,9 +2222,6 @@ public:
         published_ = decided;
         decisions_.fetch_add(1, std::memory_order_relaxed);
 
-        if (annotator_.has_value()) {
-            annotator_->observe(detector_->tracks(), detector_->config().confidence_threshold);
-        }
         const detect::FrontEndObservation front_end = front_end_.observation();
 
         // Tier two, here and nowhere else, because the pool wants one thread
@@ -2217,6 +2234,12 @@ public:
             }
         }
 
+        // After tier two, so the copy carries what it just recorded.
+        place_tracks();
+        if (annotator_.has_value()) {
+            annotator_->observe(placed_, detector_->config().confidence_threshold);
+        }
+
         // The bar is counted past the point the block fills up. A full block
         // is the common case on a broadcast band: the RTL-SDR at 98.1 MHz put
         // 64 rows, which is kRows exactly, in every table of a five second
@@ -2227,7 +2250,7 @@ public:
         const double confidence_bar = detector_->config().confidence_threshold;
         std::size_t used = 0;
         std::uint32_t over_bar = 0;
-        for (const detect::Track& track : detector_->tracks()) {
+        for (const detect::Track& track : placed_) {
             if (track.confidence < confidence_bar) {
                 continue;
             }
@@ -2380,7 +2403,7 @@ public:
     // on them. After the engine has stopped only.
     [[nodiscard]] std::span<const detect::Track> final_tracks() const
     {
-        return detector_->tracks();
+        return placed_;
     }
 
     // Row::tier_status for one track. The completion thread while running,
@@ -2448,7 +2471,7 @@ private:
         produced_.groups_total = 0;
         produced_.groups_listed = 0;
         std::size_t used = 0;
-        if (grouper_.has_value() && grouper_->observe(detector_->tracks(), decided)) {
+        if (grouper_.has_value() && grouper_->observe(placed_, decided)) {
             const auto groups = grouper_->groups();
             produced_.groups_total = static_cast<std::uint32_t>(groups.size());
             for (const detect::LineGroup& group : groups) {
@@ -2478,7 +2501,32 @@ private:
         }
     }
 
+    // The detector's tracks at their true frequency, ascending. It works on
+    // the frame as the engine makes it, which lists a signal in the band's top
+    // half channel one sample rate low (core/dsp/band_order.h), and its own
+    // state has to stay on that axis, so what is shown is a copy. A few
+    // hundred tracks at most, ten times a second.
+    void place_tracks()
+    {
+        const auto tracks = detector_->tracks();
+        placed_.assign(tracks.begin(), tracks.end());
+        bool moved = false;
+        for (detect::Track& track : placed_) {
+            const Hertz placed = dsp::frequency_in_band(track.center, source_center_, rate_);
+            moved = moved || placed != track.center;
+            track.center = placed;
+        }
+        if (moved) {
+            std::ranges::stable_sort(placed_, {}, &detect::Track::center);
+        }
+    }
+
     std::optional<detect::Detector> detector_;
+
+    // Completion thread only while the engine runs; final_tracks() reads it
+    // once it has stopped.
+    std::vector<detect::Track> placed_;
+    Hertz source_center_ = 0;
 
     // Completion thread only, beside the detector whose arrays they read.
     detect::FrontEndMonitor front_end_;

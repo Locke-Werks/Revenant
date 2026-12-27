@@ -51,6 +51,38 @@ if(TARGET revenant_capture_tool)
     )
 endif()
 
+# Where revenant-cli says a signal in the band's top half channel is.
+#
+# One loud carrier 1.190 MHz above DC on a 16 channel grid at 2.4 MS/s, where a
+# half channel is 75 kHz. The engine sends those bins below the band
+# (core/dsp/band_order.h), and labelled as sent the carrier reads -1.210 MHz.
+# The three places the CLI shows a frequency, in the order it prints them: the
+# span's edges, a waterfall row with the carrier in its last columns, and the
+# track list, then the list at the end of the run.
+#
+# At real time, because rows are drawn off the wall clock and an unpaced run is
+# over before the first.
+if(TARGET revenant-cli)
+    add_test(
+        NAME cli_draws_the_top_half_channel
+        COMMAND revenant-cli
+                "synthetic:wideband?rate=2400000&emitters=1&modes=am&seed=424242&noise_dbfs=-120&snr_min=60&snr_max=60&samples=9600000&span_low=1188400&span_high=1191600"
+                --channels 16 --spectrum --detect --quiet --realtime
+    )
+    string(CONCAT cli_top_channel
+        "span +-1\\.2000[0-9]+ MHz to 1\\.1999[0-9]+ MHz"
+        ".*[0-9]s [^@\n]+@+[^@\n]?[^@\n]?[^@\n]?[^@\n]?\r?\n"
+        ".*live +1\\.1900[0-9]+ MHz"
+        ".*at the end [^@]* 1\\.1900[0-9]+ MHz"
+    )
+    set_tests_properties(cli_draws_the_top_half_channel PROPERTIES
+        LABELS "tools"
+        TIMEOUT 300
+        PASS_REGULAR_EXPRESSION "${cli_top_channel}"
+        FAIL_REGULAR_EXPRESSION "live +-|revenant-cli: "
+    )
+endif()
+
 # The BER harness against closed-form theory.
 #
 # Registered as a CTest entry running the tool itself rather than as a C++ case,
