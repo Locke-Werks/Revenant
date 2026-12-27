@@ -8,8 +8,11 @@
 //
 // THE SCENE is two pairs. An idling DMR repeater and a bare carrier in mid
 // band, and the same two samples for sample in the top half channel, 75 kHz
-// wide on this grid. The mid band pair is the control: a name or a frequency
-// that is right there and wrong at the top is the band order and neither the
+// wide on this grid. The mid band pair is the control, and what makes it one is
+// that each signal has the same place in its coarse channel as its twin at the
+// top: the carriers 50 kHz below their channel's centre, the DMR 20 kHz below.
+// A name can depend on that place. With it equal, a name or a frequency that is
+// right in mid band and wrong at the top is the band order and neither the
 // classifier nor the level.
 //
 // Its own file because it links tools/siggen's scene library, as
@@ -70,10 +73,10 @@ struct Placed {
     dsp::Hertz offset;
 };
 
-constexpr Placed kMidDmr{"DMR in mid band", 400'000};
+constexpr Placed kMidDmr{"DMR in mid band", 430'000};
 constexpr Placed kMidCarrier{"carrier in mid band", 250'000};
-constexpr Placed kTopDmr{"DMR in the top half channel", 1'150'000};
-constexpr Placed kTopCarrier{"carrier in the top half channel", 1'180'000};
+constexpr Placed kTopDmr{"DMR in the top half channel", 1'180'000};
+constexpr Placed kTopCarrier{"carrier in the top half channel", 1'150'000};
 constexpr std::array kAll = {kMidDmr, kMidCarrier, kTopDmr, kTopCarrier};
 
 static_assert(kTopDmr.offset > kRate / 2 - kHalfChannel);
@@ -260,7 +263,7 @@ TEST_CASE("the engine names and files a signal in the top half channel where it 
     };
     const std::string mid_carrier = label_at(kMidCarrier);
     REQUIRE(label_at(kMidDmr) == "DMR");
-    REQUIRE_FALSE(mid_carrier.empty());
+    REQUIRE(mid_carrier == "CW");
     CHECK(label_at(kTopDmr) == "DMR");
     CHECK(label_at(kTopCarrier) == mid_carrier);
 
