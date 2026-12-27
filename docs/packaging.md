@@ -112,9 +112,9 @@ says what the gateway is.
 **The phone web app was in the payload from 2026-11-02 to 2026-12-26**:
 `revenant-webgate.exe` and the fifteen files of `web/` that it served. The
 extracted payload measured 160.1 MB on 2026-11-02, with the web app and without
-`revenant-gateway.exe`, and `installer.toml` sizes its free-space preflight from
-that. It has not been measured since, and the table above and the counts under
-it are earlier still.
+`revenant-gateway.exe`, and 161.1 MB in 205 files on 2026-12-26, the other way
+round. `installer.toml` sizes its free-space preflight from that. The table
+above and the counts under it are earlier and were not redone.
 
 ### The licence material
 

@@ -114,9 +114,8 @@ min  = 22000
 fail = "Revenant needs Windows 11. This machine reports an older build."
 
 [[preflight]]
-# 160.1 MB extracted, measured 2026-11-02 by scripts/stage-payload.ps1 with the
-# web app since removed in the payload, plus the installer's own copy of
-# the container and the rollback journal beside it. 512 MB is that with room
+# 161.1 MB extracted, measured 2026-12-26 by scripts/stage-payload.ps1 after the
+# phone web app was removed, plus the installer's own copy of the container and the rollback journal beside it. 512 MB is that with room
 # for a payload that grows before anyone revisits the number, and it is small
 # enough that no real machine fails it by surprise.
 type  = "free_disk_space"
