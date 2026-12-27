@@ -474,8 +474,9 @@ struct SpectrumGeometry {
     // lowest channel is centred on the Nyquist frequency and owns the half
     // channel either side of it. The part below -rate/2 is the same physical
     // spectrum as the part below +rate/2, since a sampled band is periodic,
-    // and on any real receiver both are the front end's roll-off. A display
-    // labels it as written and the axis stays continuous.
+    // so those bins hold the band's top half channel. A display that labels
+    // them as written puts a signal there one sample rate low; it turns the
+    // frame first, with core/dsp/band_order.h.
     [[nodiscard]] constexpr double bin_zero_hz() const {
         return bin_zero_denominator == 0 ? 0.0
                                          : static_cast<double>(bin_zero_numerator) /
