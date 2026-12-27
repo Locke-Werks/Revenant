@@ -896,13 +896,21 @@ struct Spread {
             widths[static_cast<std::size_t>(0.1 * end)]};
 }
 
-// Tracks whose band holds a line, but for the lines `skip` names.
+// Tracks whose band holds a line, but for the lines `skip` names and for a track
+// that reaches past the outermost line judged: its power can be that of a line
+// out there. In the scene with another spacing it is. The stage leaves a line at
+// +1196.15 kHz, and the track that begins with it is 164 kHz wide at 6.1 dB, over
+// a 6 dB threshold. Until the detector took the top half channel at its true
+// frequency, nothing in it was near any line of the grid.
 [[nodiscard]] std::size_t tracks_on_lines(const View& view, const Grid& grid,
                                           std::span<const double> skip) {
     std::size_t count = 0;
     for (const detect::Track& track : view.tracks) {
         const auto center = static_cast<double>(track.center);
         const double half = std::max(static_cast<double>(track.bandwidth) / 2.0, 200.0);
+        if (std::abs(center) + half > kJudgedHz) {
+            continue;
+        }
         bool on_line = false;
         bool excused = false;
         for (const Line& line : grid.lines) {

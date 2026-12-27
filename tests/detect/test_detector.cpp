@@ -81,6 +81,15 @@ constexpr std::uint32_t kChannels = 8;
 constexpr std::uint32_t kTransform = 256;
 constexpr std::size_t kBins = 1024;
 
+// A frame's first half channel is the top of the band, and the detector turns
+// the frame by it (core/dsp/band_order.h). So its bin zero is this bin of the
+// frame. A Scene counts in the frame's bins and a Candidate in the detector's.
+constexpr std::size_t kBandBottom = kTransform / 4;
+
+[[nodiscard]] constexpr std::uint32_t detector_bin(std::size_t frame_bin) {
+    return static_cast<std::uint32_t>((frame_bin + kBins - kBandBottom) % kBins);
+}
+
 // 8192 source samples between frames is 125 frames a second, which is close
 // enough to the engine's 305 that the integration behaves the same and small
 // enough that a few seconds of scene is a few hundred frames.
@@ -1549,7 +1558,8 @@ TEST_CASE("a transmitter beside one that stopped is not withheld with it", "[det
 
         covered_at_end = false;
         for (const detect::Candidate& candidate : detector.candidates()) {
-            if (candidate.last_bin >= kQuietFirstBin && candidate.first_bin <= kQuietLastBin) {
+            if (candidate.last_bin >= detector_bin(kQuietFirstBin) &&
+                candidate.first_bin <= detector_bin(kQuietLastBin)) {
                 covered_at_end = true;
                 break;
             }
@@ -1656,9 +1666,10 @@ TEST_CASE("a narrow candidate at bin zero is measured in parts of itself", "[det
 
     // Six bins, under the eight kResidualParts wants, which is what puts
     // part zero's quotient at zero and reaches the underflow. Centred so the
-    // emitter occupies bins 0..5 at the edge and 497..502 in the middle.
+    // emitter occupies the detector's bins 0..5 at the edge, and the frame's
+    // 497..502 in the middle.
     constexpr std::size_t kWidth = 6;
-    constexpr std::size_t kEdgeCentre = 3;
+    constexpr std::size_t kEdgeCentre = kBandBottom + 3;
     constexpr std::size_t kMiddleCentre = 500;
     constexpr double kSnrDb = 18.0;
 
@@ -1721,7 +1732,8 @@ TEST_CASE("a narrow candidate at bin zero is measured in parts of itself", "[det
         // transmitting. This is the half of the case that says the shape is
         // reachable rather than hypothetical.
         for (const detect::Candidate& candidate : detector.candidates()) {
-            if (candidate.last_bin < first_bin || candidate.first_bin > last_bin) {
+            if (candidate.last_bin < detector_bin(first_bin) ||
+                candidate.first_bin > detector_bin(last_bin)) {
                 continue;
             }
             outcome.saw_candidate = true;
@@ -1761,7 +1773,8 @@ TEST_CASE("a narrow candidate at bin zero is measured in parts of itself", "[det
             // band and not on the global counter, which a noise crossing
             // anywhere in the span also increments.
             for (const detect::Candidate& candidate : detector.candidates()) {
-                if (candidate.last_bin >= first_bin && candidate.first_bin <= last_bin) {
+                if (candidate.last_bin >= detector_bin(first_bin) &&
+                    candidate.first_bin <= detector_bin(last_bin)) {
                     outcome.candidate_seconds = now;
                     break;
                 }
