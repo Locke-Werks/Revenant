@@ -1,6 +1,7 @@
 // Spectrum rows as a client gets them: levels in the right pixel, nothing where
 // there is nothing, and no more of them than were asked for.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -238,6 +239,59 @@ TEST_CASE("a replay and the live band are never in one picture", "[pictures][rep
     live();
     CHECK(rows.size() == 1);
     CHECK((rows.front().flags & kRowReplay) == 0);
+}
+
+TEST_CASE("the widest view has a signal at every pixel of the band", "[pictures]")
+{
+    // The engine's layout: 1000 bins that begin 25 below the band. Bin 5 is 20
+    // short of the band's bottom, so it is 20 short of its top.
+    auto f = frame(5);
+    f.geometry.bin_zero = {.numerator = -525'000, .denominator = 1};
+    CHECK(bins_below_band(f.geometry, 1000) == 25);
+    CHECK(bins_below_band(frame(5).geometry, 1000) == 0);
+
+    Views views;
+    OutQueue queue;
+    views.set(kMainView, {.at = {.center_hz = 100e6, .span_hz = 1e6, .width_px = 1000}});
+    const auto now = Views::Clock::now();
+    views.take(f, kCenter, 1, now, 60.0, queue);
+    REQUIRE(views.history(kMainView, 1, queue) == 1);
+    for (const std::uint8_t history : {std::uint8_t{0}, kRowHistory}) {
+        const auto row = next_row(queue);
+        REQUIRE(row.has_value());
+        CHECK((row->flags & kRowHistory) == history);
+        CHECK(std::ranges::count(row->px, std::uint8_t{0}) == 0);
+        CHECK(level(*row, 980) == Approx(-40.0).margin(0.6));
+        CHECK(level(*row, 5) == Approx(-100.0).margin(0.6));
+    }
+
+    // One inside the band stays where it is.
+    f = frame(525);
+    f.geometry.bin_zero = {.numerator = -525'000, .denominator = 1};
+    views.take(f, kCenter, 2, now + 1s, 60.0, queue);
+    const auto row = next_row(queue);
+    REQUIRE(row.has_value());
+    CHECK(level(*row, 500) == Approx(-40.0).margin(0.6));
+}
+
+TEST_CASE("a detection is where its signal is in the row", "[pictures]")
+{
+    rpc::DetectionList list;
+    list.detections.resize(3);
+    list.detections[0].id = 1;
+    list.detections[0].center_hz = 99'480'000;
+    list.detections[1].id = 2;
+    list.detections[1].center_hz = 99'500'000;
+    list.detections[2].id = 3;
+    list.detections[2].center_hz = 100'400'000;
+    place_in_band(list, kCenter, 1'000'000);
+    REQUIRE(list.detections.size() == 3);
+    CHECK(list.detections[0].id == 2);
+    CHECK(list.detections[0].center_hz == 99'500'000);
+    CHECK(list.detections[1].id == 3);
+    CHECK(list.detections[1].center_hz == 100'400'000);
+    CHECK(list.detections[2].id == 1);
+    CHECK(list.detections[2].center_hz == 100'480'000);
 }
 
 TEST_CASE("a passband has one scale for both of its rows", "[pictures]")

@@ -37,6 +37,17 @@ inline constexpr std::uint8_t kMainView = 0;
 inline constexpr std::uint8_t kLensView = 1;
 [[nodiscard]] std::optional<std::uint8_t> view_from(std::string_view name);
 
+// The engine's bins begin half a channel below the band and end half a channel
+// short of its top. What it measures below the band is the band's own top, seen
+// one sample rate lower. How many bins that is, which belong after the last one.
+[[nodiscard]] std::size_t bins_below_band(const rpc::SpectrumGeometry& geometry,
+                                          std::size_t bins);
+
+// The same for the detector, which reads those bins: a signal found below the
+// band gets the frequency it is received at.
+void place_in_band(rpc::DetectionList& list, std::int64_t source_center_hz,
+                   std::int64_t source_rate_hz);
+
 // One row of a view: the greatest bin under each pixel, and in the trace the
 // mean power. 0 is a pixel outside the bins; the rest use 1 to 255.
 [[nodiscard]] SpectrumRow make_row(std::span<const float> power_db, double first_bin_hz,

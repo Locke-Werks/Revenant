@@ -100,6 +100,30 @@ std::optional<std::uint8_t> view_from(std::string_view name)
                             : std::nullopt;
 }
 
+std::size_t bins_below_band(const rpc::SpectrumGeometry& geometry, std::size_t bins)
+{
+    // The bins cover the sample rate exactly.
+    const double below = -geometry.bin_zero.hertz() / geometry.bin_width.hertz() -
+                         static_cast<double>(bins) / 2.0;
+    // More than half would be another layout than the engine's.
+    if (!(below >= 0.5) || below > static_cast<double>(bins) / 2.0) {
+        return 0;
+    }
+    return static_cast<std::size_t>(std::llround(below));
+}
+
+void place_in_band(rpc::DetectionList& list, std::int64_t source_center_hz,
+                   std::int64_t source_rate_hz)
+{
+    const std::int64_t bottom = source_center_hz - source_rate_hz / 2;
+    for (rpc::Detection& d : list.detections) {
+        if (d.center_hz < bottom) {
+            d.center_hz += source_rate_hz;
+        }
+    }
+    std::ranges::stable_sort(list.detections, {}, &rpc::Detection::center_hz);
+}
+
 SpectrumRow make_row(std::span<const float> power_db, double first_bin_hz, double bin_hz,
                      const webgate::View& view, bool with_trace)
 {
@@ -214,11 +238,22 @@ void Views::take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz,
                  std::int64_t time_ns, Clock::time_point now, double rate, OutQueue& out)
 {
     const double bin_hz = frame.geometry.bin_width.hertz();
-    const double first_bin_hz =
-        static_cast<double>(source_center_hz) + frame.geometry.bin_zero.hertz();
     if (frame.power_db.empty() || !(bin_hz > 0.0)) {
         return;
     }
+    const std::size_t below = bins_below_band(frame.geometry, frame.power_db.size());
+    const double first_bin_hz = static_cast<double>(source_center_hz) +
+                                frame.geometry.bin_zero.hertz() +
+                                static_cast<double>(below) * bin_hz;
+    std::vector<float> moved;
+    if (below != 0) {
+        moved.resize(frame.power_db.size());
+        std::ranges::rotate_copy(
+            frame.power_db, frame.power_db.begin() + static_cast<std::ptrdiff_t>(below),
+            moved.begin());
+    }
+    const std::span<const float> power_db =
+        below != 0 ? std::span<const float>(moved) : std::span<const float>(frame.power_db);
 
     // Due by a clock that moves on by whole periods, so 60 a second out of an
     // engine making 73 is 60 and not 73 with every other one skipped.
@@ -244,10 +279,10 @@ void Views::take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz,
         Past past{.time_ns = time_ns,
                   .first_bin_hz = first_bin_hz,
                   .bin_hz = bin_hz,
-                  .bins = std::vector<std::uint8_t>(frame.power_db.size())};
+                  .bins = std::vector<std::uint8_t>(power_db.size())};
         Range range;
-        range.widen(frame.power_db);
-        quantise(frame.power_db, range, 0, past.zero_db, past.step_db, past.bins);
+        range.widen(power_db);
+        quantise(power_db, range, 0, past.zero_db, past.step_db, past.bins);
         past_bytes_ += past.bins.size();
         stream.past.push_back(std::move(past));
         if (stream.past.size() > kMostHistoryRows) {
@@ -268,7 +303,7 @@ void Views::take(const rpc::SpectrumFrame& frame, std::int64_t source_center_hz,
             continue;
         }
         SpectrumRow row =
-            make_row(frame.power_db, first_bin_hz, bin_hz, shown.wanted->at, true);
+            make_row(power_db, first_bin_hz, bin_hz, shown.wanted->at, true);
         row.view = i;
         row.flags = frame.timeshift_replay ? kRowReplay : 0;
         row.sequence = shown.sequence++;
