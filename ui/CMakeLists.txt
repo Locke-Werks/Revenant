@@ -914,6 +914,8 @@ if(REVENANT_UI_TESTS)
                 LABELS "ui"
                 TIMEOUT 60
         )
+
+        include(tests/engine_axis/engine_axis.cmake)
     else()
         message(STATUS
             "Catch2 was not found in this triplet, so ui/tests is skipped. "
