@@ -708,9 +708,11 @@ receiver took); `firstMs` and `lastMs` are wall clock milliseconds.
 `tools/webgate/dv_feed.h` is the authority for all four.
 
 `dataLowHz` and `dataHighHz` are the outer edges of the spectrum's first and
-last bins. The spectrum starts half a coarse channel below the band, so these
-are narrower than `centerHz` plus or minus half of `rateHz`, and the phone
-draws nothing outside them.
+last bins, which is `centerHz` plus or minus half of `rateHz` to within half a
+bin. The engine's own frame starts half a coarse channel below the band and
+holds the band's top there; the gateway puts those bins, and the detections
+made on them, back at the top (`core/dsp/band_order.h`). The phone draws
+nothing outside the two edges.
 
 `detections` ids are decimal strings, since a UInt64 does not survive a JSON
 number. `state` is `live` or `held`. `labelKind` is `modulation` or `protocol`;

@@ -9,6 +9,7 @@
 #include <utility>
 #include <variant>
 
+#include "core/rpc/band_order.h"
 #include "models/rds_text.h"
 #include "models/trunk_aliases.h"
 #include "tools/webgate/dispatch.h"
@@ -585,11 +586,10 @@ std::string PhoneStreams::source_event() const
             .add_u64("epoch", source_epoch_)
             .add_double("realtimeFactor", realtime_factor_)
             .add_double("pacedBy", paced_by_);
-        // The spectrum starts half a coarse channel below the band and so
-        // stops half a channel short of its top (SpectrumGeometry::bin_zero_hz),
-        // and the reducer fills pixels past it with the floor. These are the
-        // edges reduce() treats as the spectrum's: bin j spans half a bin
-        // either side of first_bin_hz + j * bin_hz.
+        // Where the bins lie once they are in the band's order
+        // (core/rpc/band_order.h), past which the reducer fills pixels with
+        // the floor. These are the edges reduce() treats as the spectrum's:
+        // bin j spans half a bin either side of first_bin_hz + j * bin_hz.
         const double bin_hz = spectrum_.bin_width.hertz();
         if (spectrum_.enabled() && bin_hz > 0.0) {
             const double first_bin_hz =
@@ -674,11 +674,14 @@ void PhoneStreams::refresh_detections()
     // until a phone is actually looking.
     const double bar = session_.min_confidence();
     const bool listen = session_.auto_voice();
-    const auto list = config_.detections ? config_.detections(bar, 0.0, listen)
-                                         : session_.client().detections(bar, 0.0, listen);
+    auto list = config_.detections ? config_.detections(bar, 0.0, listen)
+                                   : session_.client().detections(bar, 0.0, listen);
     if (!list) {
         return;
     }
+    // Before auto DV and auto voice as well: a receiver opened a sample rate
+    // away from its signal hears nothing.
+    rpc::to_band_order(*list, source_center_, source_rate_);
     if (session_.auto_dv()) {
         run_auto_dv(*list);
     }
@@ -793,6 +796,7 @@ void PhoneStreams::refresh_source()
     source_epoch_ = info->source_epoch;
     spectrum_enabled_ = info->spectrum.enabled();
     spectrum_ = info->spectrum;
+    rpc::to_band_order(spectrum_);
     realtime_factor_ = info->realtime_factor;
     paced_by_ = info->source_paced_by;
 
@@ -1071,6 +1075,9 @@ void PhoneStreams::pump()
             opus_.pop_front();
             ++counters_.opus_sent;
         } else if (pending_spectrum_) {
+            // Here rather than on arrival, so a frame that is skipped is never
+            // turned.
+            rpc::to_band_order(*pending_spectrum_);
             auto bytes = cut_spectrum(*pending_spectrum_);
             pending_spectrum_.reset();
             if (!bytes) {

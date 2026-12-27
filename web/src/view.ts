@@ -57,9 +57,9 @@ export function clampView(view: View, band: Band): View {
 }
 
 // The band the view may cover: the source's band, trimmed to where the
-// engine's spectrum has bins when the gateway says so. The spectrum starts
-// half a coarse channel low and stops that much short of the top, and past
-// it the gateway sends floor, so an untrimmed view shows an empty strip.
+// engine's spectrum has bins when the gateway says so. Past them the gateway
+// sends floor, so an untrimmed view shows an empty strip. That is half a bin
+// now and was half a coarse channel at the top with gateways up to 0.12.
 export function viewBand(
   centerHz: number,
   rateHz: number,

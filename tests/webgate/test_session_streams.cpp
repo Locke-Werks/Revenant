@@ -195,6 +195,29 @@ struct Rig {
 
 constexpr std::int64_t kCentre = 100'000'000;
 
+// A frame in the order the engine sends it on a 16 channel grid, with one
+// carrier `offset_hz` from DC. Its first bins lie half a coarse channel below
+// the band and hold the band's top.
+[[nodiscard]] revenant::rpc::SpectrumFrame engine_frame(std::uint64_t start, std::int64_t rate,
+                                                        std::int64_t offset_hz)
+{
+    constexpr std::int64_t kBins = 8192;
+    revenant::rpc::SpectrumFrame frame = synthetic_frame(start);
+    frame.geometry.bins = kBins;
+    frame.geometry.channels = 16;
+    frame.geometry.bin_width = {rate, kBins};
+    frame.geometry.bin_zero = {-rate * 17, 32};
+    frame.power_db.assign(kBins, -90.0F);
+    const double bin_hz = frame.geometry.bin_width.hertz();
+    auto bin = std::llround((static_cast<double>(offset_hz) - frame.geometry.bin_zero.hertz()) /
+                            bin_hz);
+    if (bin >= kBins) {
+        bin -= kBins;
+    }
+    frame.power_db[static_cast<std::size_t>(bin)] = -20.0F;
+    return frame;
+}
+
 [[nodiscard]] revenant::test::HarnessOptions still_engine()
 {
     revenant::test::HarnessOptions o;
@@ -418,13 +441,107 @@ TEST_CASE("the source event carries the spectrum's real edges", "[gpu][webgate][
     const auto high = number_field(text, "dataHighHz");
     REQUIRE(low.has_value());
     REQUIRE(high.has_value());
-    CHECK(std::abs(*low - (first - bin / 2.0)) < 1e-3);
-    CHECK(std::abs(*high - (first + (static_cast<double>(info->spectrum.bins) - 0.5) * bin)) < 1e-3);
-    // The edges are where the bins lie, which is not the band: the low edge
-    // sits below centre - rate/2 and the high one short of centre + rate/2.
+    // The engine's own first bin is half a coarse channel below the band. Those
+    // bins hold the band's top, and the phone is told where they really are,
+    // so the edges are the band's to within the half bin a centre has either
+    // side of it.
+    const double centre = static_cast<double>(info->source_center);
     const double half_rate = static_cast<double>(info->source_rate) / 2.0;
-    CHECK(*low <= static_cast<double>(info->source_center) - half_rate);
-    CHECK(*high < static_cast<double>(info->source_center) + half_rate);
+    REQUIRE(first < centre - half_rate - bin);
+    CHECK(std::abs(*low - (centre - half_rate - bin / 2.0)) < 1e-3);
+    CHECK(std::abs(*high - (centre + half_rate - bin / 2.0)) < 1e-3);
+}
+
+TEST_CASE("the phone's columns lie at their true frequency", "[gpu][webgate][streams]")
+{
+    REVENANT_NEEDS_GPU();
+    Rig rig;
+    rig.open(still_engine());
+    rig.attach();
+    const auto info = rig.harness.client().info();
+    REQUIRE(info.has_value());
+    const auto rate = static_cast<std::int64_t>(info->source_rate);
+
+    // The last three lie in the band's top half channel, 75 kHz on this grid,
+    // which the engine sends in the frame's first bins. The last view is
+    // zoomed in on it.
+    struct Case {
+        std::int64_t offset_hz;
+        std::int64_t view_offset_hz;
+        std::int64_t span_hz;
+    };
+    const Case cases[] = {{-1'190'000, 0, rate}, {100'000, 0, rate},       {1'100'000, 0, rate},
+                          {1'130'000, 0, rate},  {1'190'000, 0, rate}, {1'190'000, 1'150'000, 90'000}};
+    std::uint64_t start = 0;
+    for (const Case& c : cases) {
+        constexpr int kWidth = 800;
+        CAPTURE(c.offset_hz, c.view_offset_hz, c.span_hz);
+        rig.command(R"({"id":1,"op":"setView","args":{"centerHz":)" +
+                    std::to_string(kCentre + c.view_offset_hz) + R"(,"spanHz":)" +
+                    std::to_string(c.span_hz) + R"(,"widthPx":)" + std::to_string(kWidth) + "}}");
+        const std::size_t before = rig.socket.sent.size();
+        rig.streams->deliver_spectrum(engine_frame(start += 16384, rate, c.offset_hz));
+        rig.strand.run_pending();
+
+        const auto frame = std::find_if(
+            rig.socket.sent.begin() + static_cast<std::ptrdiff_t>(before), rig.socket.sent.end(),
+            [](const auto& m) { return m.kind == Kind::Spectrum; });
+        REQUIRE(frame != rig.socket.sent.end());
+        REQUIRE(frame->binary.size() >= revenant::webgate::kSpectrumHeaderSize + kWidth);
+        const auto px = std::span(frame->binary)
+                            .subspan(revenant::webgate::kSpectrumHeaderSize, kWidth);
+        const auto loudest = std::max_element(px.begin(), px.end()) - px.begin();
+        const double px_hz = static_cast<double>(c.span_hz) / kWidth;
+        const double drawn_at = static_cast<double>(c.view_offset_hz) +
+                                (static_cast<double>(loudest) + 0.5 - kWidth / 2.0) * px_hz;
+        CHECK(std::abs(drawn_at - static_cast<double>(c.offset_hz)) <=
+              px_hz + static_cast<double>(rate) / 8192.0);
+    }
+}
+
+TEST_CASE("the phone's detections lie at their true frequency", "[gpu][webgate][streams]")
+{
+    REVENANT_NEEDS_GPU();
+    Rig rig;
+    std::int64_t rate = 0;
+    rig.detections = [&rate](double, double, bool) {
+        // As the engine lists them: made on the unturned frame, so the one in
+        // the band's top half channel is a sample rate low and comes first.
+        revenant::rpc::DetectionList list;
+        list.detections.resize(2);
+        list.detections[0].id = 7;
+        list.detections[0].center_hz = kCentre + 1'190'000 - rate;
+        list.detections[1].id = 8;
+        list.detections[1].center_hz = kCentre + 1'100'000;
+        for (auto& d : list.detections) {
+            d.bandwidth_hz = 10'000;
+            d.confidence = 1.0;
+            d.state = revenant::rpc::TrackState::Live;
+        }
+        return list;
+    };
+    rig.open(still_engine());
+    const auto info = rig.harness.client().info();
+    REQUIRE(info.has_value());
+    rate = static_cast<std::int64_t>(info->source_rate);
+    rig.attach();
+    // A view a detection a sample rate away would not be sent to.
+    rig.command(R"({"id":1,"op":"setView","args":{"centerHz":101150000,"spanHz":100000,"widthPx":800}})");
+    rig.streams->tick();
+    rig.strand.run_pending();
+
+    std::string text;
+    for (const auto& m : rig.socket.sent) {
+        if (m.kind == Kind::Text && contains(m.text, R"("event":"detections")")) {
+            text = m.text;
+        }
+    }
+    INFO(text);
+    const auto low = text.find(R"("centerHz":101100000)");
+    const auto high = text.find(R"("centerHz":101190000)");
+    REQUIRE(low != std::string::npos);
+    REQUIRE(high != std::string::npos);
+    CHECK(low < high);
 }
 
 TEST_CASE("no spectrum, no edges in the source event", "[gpu][webgate][streams]")

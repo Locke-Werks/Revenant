@@ -289,9 +289,10 @@ export interface SourceEvent {
   epoch?: number;
   realtimeFactor?: number;
   pacedBy?: number;
-  // Where the engine's spectrum bins really lie, which is not the band: it
-  // starts half a coarse channel low and stops that much short of the top.
-  // Absent from older gateways and when the spectrum is off.
+  // The outer edges of the spectrum's bins: the band, to within half a bin.
+  // Gateways up to 0.12 sent the engine's own order, which starts half a
+  // coarse channel low and stops that much short of the top. Absent from
+  // older ones still and when the spectrum is off.
   dataLowHz?: number;
   dataHighHz?: number;
 }
