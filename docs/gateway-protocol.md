@@ -368,7 +368,7 @@ Modes are `raw am sam nfm wfm usb lsb dsb cw p25p1 dmr dstar tetra`.
 | `listDecoders` | yes | none | S. `{decoders: [{name, description, input, modes, wideband}], voiceModes}`; `input` is `realAudio` or `complexBaseband`, `voiceModes` is null when the engine does not say |
 | `setDecoders` | yes | `vrx`, `names` (48 at most) | `{vrx, decoders}` |
 | `widebandDecode` | yes | `decoder`, `on`, `hz`? | `{decoder, on, tap, hz, rateHz}`; only the first two when off |
-| `clearBursts` | yes | none | `{}`, after a `bursts` event with an empty list |
+| `clearBursts` | yes | none | `{}`, after a `bursts` event with `whole` true and an empty list, unless it was empty already |
 | `setRdsRegion` | yes | `vrx`, `region` (`rds`, `rbds`) | `{vrx, region}`; `wfm` receivers only |
 | `listImages` | yes | none | `{items: [{image, vrx?, decoder, mode, width, height, colour, atMs, complete?}]}`, oldest first |
 | `getImage` | yes | `image` | `{image}`, then its rows as image frames |
@@ -850,7 +850,15 @@ list and replaces what the client has. With `whole` false, put each of `items` i
 place of the row with the same `id`, or add it, and delete the rows whose ids are
 in `removed`. `total` is the number of rows the client then has. Items are newest
 first by `startNs`. The list holds at most 500 rows and 1 MiB: those on the air
-first, then the newest. `endNs` is left out while `onAir` is true. `hz`,
+first, then those that ended last. An id in `removed` means only that the gateway
+has let the burst go to stay within its limits: 500 rows, 1 MiB in total, 24 h
+after its end. It never means that the burst was not valid, and a client may keep
+it. The end of a burst is told with its `endNs` before it is let go for others. A
+row that is still `onAir` is removed only when more than 500 are on the air, when
+1 MiB is reached, or when 2000 others have begun since it did, and is then to be
+taken as no longer followed. A clear is never told by `removed`: it is an event
+with `whole` true and `items` empty, and when the list was empty already there is
+only the reply. `endNs` is left out while `onAir` is true. `hz`,
 `bandwidthHz` and `snrDb` move while a burst is on the air and do not cause an
 event by themselves; `snrDb` is the peak, and 0 for a burst known only from a
 receiver that a plugin or another session opened. `mode` is empty until the
@@ -1020,7 +1028,11 @@ time, the last one first, each with the latest `revision`.
 `scanLists` are `{name, kind: "memories", ids}` or `{name, kind: "range", lowHz,
 highHz, stepHz, mode?}`. `presets` are `{key, lowHz, highHz, notch, updatedNs?}`.
 Both are for reading only. In a removed item `scanLists` is `[{name, position}]`,
-empty if it was in none.
+empty if it was in none. Every release that serves the memories, from v0.12.0 on,
+sends the field; v0.11.0 answers their ops with `unknown_op`. Its presence, even
+when empty, tells a client that this gateway never gives the id of a deleted
+memory to another one and puts a memory back under its own `id` where that is
+still free.
 
 `importMemories` reads the desktop's own file, CHIRP CSV and the other lists the
 desktop reads. `name` only helps to tell the format. `data` is at most 2000000
@@ -1058,6 +1070,10 @@ with more than ten, and one it cannot read every 10 s. `pi`, `callSign`, `ps`,
 `rt`, `pty`, `tp`, `ta` and `music` are null until received, and so are `ps`, `ta`
 and `ptyCode` in `eon`. A character of `ps`, `rt` or `ptyn` that has not arrived
 is `·` (U+00B7), which no station can send; `segments` counts the parts that have.
+Its `total` is fixed for `ps` and `ptyn`. For `rt` it is the number of parts known
+so far, up to the last one received or to the mark that ends the text, and can
+grow while a text arrives. So `received` equal to `total` does not yet mean that
+an `rt` is whole.
 `ptyn.corrected` says some of its characters came through a repaired block and
 may be wrong. `health.state` is `stopped`, `retuning`, `noSubcarrier`,
 `acquiring`, `syncing` or `decoding`; `lock` is `unlocked`, `acquiring` or

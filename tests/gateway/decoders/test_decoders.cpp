@@ -306,7 +306,7 @@ TEST_CASE("A list with one decoder that cannot start changes nothing", "[gateway
     REQUIRE(parsed.has_value());
     const auto refused = f.part->run(parsed->command, picky);
     REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().message == "there is no such decoder");
+    CHECK(refused.error().message == "The engine refused that. The gateway's log says why.");
     CHECK(f.bench.decoders.at(vrx) == std::set<std::string>{"rtty"});
     CHECK(f.bench.held.at(vrx).decoders == std::vector<std::string>{"rtty"});
 }

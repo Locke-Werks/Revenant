@@ -780,7 +780,10 @@ TEST_CASE("Only the client with the radio clears the bursts", "[gateway][parts]"
     const LineId second = rig.attach(1, other);
 
     CHECK(rig.ask(second, other, "clearBursts").find("no_lease") != std::string::npos);
+    // Of a list that is empty already there is the reply and no event.
+    const auto told = rig.count(R"("event":"bursts")");
     CHECK(rig.ask(id, line, "clearBursts").find(R"("ok":true)") != std::string::npos);
+    CHECK(rig.count(R"("event":"bursts")") == told);
 
     // Whoever has the radio next is told the list as it is then.
     rig.received.clear();

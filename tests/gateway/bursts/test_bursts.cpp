@@ -306,6 +306,64 @@ TEST_CASE("A station on the air stays listed however many come and go", "[gatewa
     CHECK(*band.row("1").get_bool("onAir"));
 }
 
+TEST_CASE("A long burst is told with its end when 500 younger ones exist", "[gateway][bursts]")
+{
+    Band band;
+    auto station = band.signal(1, 99'500'000);
+    bool on_air = true;
+    std::uint64_t track = 10;
+    // 500 short ones, ten at a time, each over before the next on its frequency.
+    const auto five_hundred = [&] {
+        for (int round = 0; round < 50; ++round) {
+            std::vector<rpc::Detection> list;
+            for (std::int64_t i = 0; i < 10; ++i) {
+                list.push_back(band.signal(track++, 100'100'000 + 50'000 * i));
+            }
+            for (int second = 0; second < 3; ++second) {
+                if (on_air) {
+                    station.last_detected = band.sample();
+                    list.push_back(station);
+                }
+                band.hear(std::exchange(list, {}));
+                band.pass(1'000);
+            }
+        }
+    };
+    band.hear({station});
+    five_hundred();
+    REQUIRE(band.client.size() == 500);
+    REQUIRE(band.client.contains("1"));
+    REQUIRE(*band.row("1").get_bool("onAir"));
+
+    // Its end is the newest though its start is the oldest.
+    on_air = false;
+    band.pass(3'000);
+    REQUIRE(band.client.size() == 500);
+    REQUIRE(band.client.contains("1"));
+    CHECK_FALSE(*band.row("1").get_bool("onAir"));
+    CHECK(band.row("1").has("endNs"));
+
+    // It is let go once 500 others have ended after it, and by `removed`.
+    five_hundred();
+    band.pass(3'000);
+    CHECK(band.client.size() == 500);
+    CHECK_FALSE(band.client.contains("1"));
+    CHECK_FALSE(*band.row("1").get_bool("onAir"));
+}
+
+TEST_CASE("clearBursts is a whole empty list and names nothing removed", "[gateway][bursts]")
+{
+    Band band;
+    band.hear({band.signal(7, 100'250'000)});
+    band.pass(3'000);
+    REQUIRE(band.client.size() == 1);
+    REQUIRE(band.bench->send("clearBursts"));
+    const auto& cleared = band.bench->told.back();
+    CHECK_FALSE(cleared.change);
+    CHECK(cleared.whole == bursts_event({}));
+    CHECK(cleared.whole.find("removed") == std::string::npos);
+}
+
 TEST_CASE("clearBursts empties the list, and what is on the air comes back", "[gateway][bursts]")
 {
     Band band;

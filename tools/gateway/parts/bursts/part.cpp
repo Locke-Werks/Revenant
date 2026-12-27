@@ -226,8 +226,9 @@ private:
         feed_.forget_tracks();
     }
 
-    // What the client is to have: those on the air, then the newest others, and
-    // all of them in one order, newest first.
+    // What the client is to have: those on the air, then those that ended last,
+    // and all of them in one order, newest first. By their start, a long one
+    // would be gone at its end, before the client is told of the end.
     [[nodiscard]] std::vector<Row> rows() const
     {
         std::vector<const ui::Burst*> shown;
@@ -235,7 +236,7 @@ private:
             shown.push_back(&b);
         }
         std::ranges::sort(shown, std::ranges::greater{}, [](const ui::Burst* b) {
-            return std::tuple(b->open, b->start_ns, b->id);
+            return std::tuple(b->open, b->open ? b->start_ns : b->end_ns, b->id);
         });
         if (shown.size() > config_.most) {
             shown.resize(config_.most);
