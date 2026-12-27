@@ -41,7 +41,7 @@ inline constexpr std::int64_t kMostAge = 10LL * 365 * 86'400;
 [[nodiscard]] std::string capture_settings_json(const launch::CaptureChoice& choice,
                                                 bool needs_restart);
 // What is saved, by the desktop's rules, without its audio rate.
-[[nodiscard]] launch::CaptureChoice saved_capture(const webgate::DesktopValueReader& read,
+[[nodiscard]] launch::CaptureChoice saved_capture(const base::DesktopValueReader& read,
                                                   const std::string& default_folder);
 // The limits as the desktop's fields and the engine's flags spell them. 0 is no
 // limit, an empty text.

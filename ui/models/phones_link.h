@@ -15,9 +15,7 @@
 // left showing, because the gateway ties a code to its connection.
 //
 // REVENANT_GATEWAY_PIPE names another pipe, for a stand-in gateway in a test
-// or a photograph. The old gateway is then looked for under that pipe's name
-// with "-webgate" after it, so a stand-in decides about that as well. The
-// server still has to be this user's.
+// or a photograph. The server still has to be this user's.
 //
 // GUI thread only.
 
@@ -87,12 +85,6 @@ class PhonesLink : public QObject {
     Q_PROPERTY(QString firewallProblem READ firewallProblem NOTIFY changed)
     Q_PROPERTY(bool firewallBusy READ firewallBusy NOTIFY changed)
 
-    // The gateway without pairing, revenant-webgate.exe.
-    Q_PROPERTY(bool oldGateway READ oldGateway NOTIFY changed)
-    Q_PROPERTY(bool oldGatewayStoppable READ oldGatewayStoppable NOTIFY changed)
-    Q_PROPERTY(bool oldGatewayStopping READ oldGatewayStopping NOTIFY changed)
-    Q_PROPERTY(QString oldGatewayProblem READ oldGatewayProblem NOTIFY changed)
-
     // "none", "starting", "showing" or "over".
     Q_PROPERTY(QString pairing READ pairing NOTIFY changed)
     Q_PROPERTY(bool paired READ paired NOTIFY changed)
@@ -126,10 +118,6 @@ public:
     [[nodiscard]] QString startProblem() const { return start_problem_; }
     [[nodiscard]] QString firewallProblem() const { return firewall_problem_; }
     [[nodiscard]] bool firewallBusy() const { return firewall_busy_; }
-    [[nodiscard]] bool oldGateway() const { return old_gateway_; }
-    [[nodiscard]] bool oldGatewayStoppable() const { return webgate_beside_; }
-    [[nodiscard]] bool oldGatewayStopping() const { return old_stop_.started(); }
-    [[nodiscard]] QString oldGatewayProblem() const { return old_problem_; }
     [[nodiscard]] QString pairing() const;
     [[nodiscard]] bool paired() const { return state_.pairing().view == PairingView::Paired; }
     [[nodiscard]] QString pairingText() const;
@@ -151,7 +139,6 @@ public:
     Q_INVOKABLE void rename(const QString& device, const QString& name);
     Q_INVOKABLE void revoke(const QString& device);
     Q_INVOKABLE void startGateway();
-    Q_INVOKABLE void stopOldGateway();
     Q_INVOKABLE void addFirewallRule();
     Q_INVOKABLE void setStartAtSignIn(bool on);
 
@@ -172,9 +159,7 @@ private:
     bool acting_;
     std::wstring pipe_name_;
     bool stand_in_ = false;
-    std::wstring old_mutex_;
     std::filesystem::path gateway_;
-    std::filesystem::path webgate_;
 
     std::unique_ptr<PhonesPipe> pipe_;
 
@@ -192,20 +177,16 @@ private:
     QElapsedTimer clock_;
 
     bool gateway_beside_ = false;
-    bool webgate_beside_ = false;
-    bool old_gateway_ = false;
     bool sign_in_ = false;
     bool sign_in_turned_off_ = false;
     bool pair_when_ready_ = false;
 
     StartedProcess started_;
     qint64 started_ms_ = 0;
-    StartedProcess old_stop_;
     bool firewall_busy_ = false;
 
     QString start_problem_;
     QString firewall_problem_;
-    QString old_problem_;
     QString sign_in_problem_;
 };
 

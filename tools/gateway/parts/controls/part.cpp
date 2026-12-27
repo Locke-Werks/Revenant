@@ -153,13 +153,13 @@ constexpr Operation kOperations[] = {
 
 struct Switch {
     std::string_view name;
-    std::optional<bool> webgate::DesktopSettings::*desktop;
+    std::optional<bool> base::DesktopSettings::*desktop;
     Status (rpc::Client::*set)(bool);
 };
 constexpr std::array<Switch, 3> kSwitches{{
-    {"impulse", &webgate::DesktopSettings::impulse_excision, &rpc::Client::set_impulse_excision},
-    {"comb", &webgate::DesktopSettings::comb_cancel, &rpc::Client::set_comb_cancel},
-    {"spur", &webgate::DesktopSettings::spur_cancel, &rpc::Client::set_spur_cancel},
+    {"impulse", &base::DesktopSettings::impulse_excision, &rpc::Client::set_impulse_excision},
+    {"comb", &base::DesktopSettings::comb_cancel, &rpc::Client::set_comb_cancel},
+    {"spur", &base::DesktopSettings::spur_cancel, &rpc::Client::set_spur_cancel},
 }};
 constexpr std::size_t kSpur = 2;
 // The engine's own setting for each of them.
@@ -195,7 +195,7 @@ static_assert(slot(ui::kDetectorFields[0]) == 0 && slot(ui::kDetectorFields[1]) 
     return ui::restore_detection_bar(stored, kMostBar);
 }
 
-[[nodiscard]] std::optional<double> desktop_value(const webgate::DesktopValueReader& read,
+[[nodiscard]] std::optional<double> desktop_value(const base::DesktopValueReader& read,
                                                   DetectorField field, std::string_view radio)
 {
     if (!read) {
@@ -279,7 +279,7 @@ public:
     void leaving(Bench& bench) override
     {
         rpc::Client& client = *bench.client();
-        const auto desktop = webgate::read_desktop_settings(bench.desktop().settings);
+        const auto desktop = base::read_desktop_settings(bench.desktop().settings);
         for (std::size_t i = 0; i < kSwitches.size(); ++i) {
             if (switches_[i]) {
                 const bool back = (desktop.*kSwitches[i].desktop).value_or(kSwitchDefault);
@@ -570,7 +570,7 @@ private:
     // The client's own, else the desktop's, else none, and then nothing is sent.
     [[nodiscard]] std::array<std::optional<bool>, 3> wanted_switches(const Bench& bench) const
     {
-        const auto desktop = webgate::read_desktop_settings(bench.desktop().settings);
+        const auto desktop = base::read_desktop_settings(bench.desktop().settings);
         std::array<std::optional<bool>, 3> out;
         for (std::size_t i = 0; i < kSwitches.size(); ++i) {
             out[i] = switches_[i] ? switches_[i] : desktop.*kSwitches[i].desktop;

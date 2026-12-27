@@ -26,7 +26,7 @@
 
 if(TARGET revenant_rpc_server)
     # The in-process engine, server and client. A library of its own so
-    # tests/webgate drives the same engine and does not carry a copy.
+    # tests/gateway drives the same engine and does not carry a copy.
     add_library(revenant_rpc_fixture STATIC rpc_fixture.cpp)
     target_link_libraries(revenant_rpc_fixture PUBLIC revenant_rpc_server)
     target_include_directories(revenant_rpc_fixture PUBLIC "${CMAKE_SOURCE_DIR}")

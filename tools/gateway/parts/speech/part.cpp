@@ -155,7 +155,7 @@ public:
             } else {
                 // Nothing when the desktop has never set it either: the engine is
                 // then left as it is.
-                wanted_ = webgate::read_desktop_settings(bench.desktop().settings).transcribe;
+                wanted_ = base::read_desktop_settings(bench.desktop().settings).transcribe;
             }
         }
         switch_due_ = wanted_.has_value();

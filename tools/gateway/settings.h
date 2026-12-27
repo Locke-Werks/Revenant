@@ -15,7 +15,7 @@
 #include "render/display_settings.h"
 #include "tools/gateway/commands.h"
 #include "tools/gateway/events.h"
-#include "tools/webgate/desktop_settings.h"
+#include "tools/gateway/base/desktop_settings.h"
 
 namespace revenant::gateway {
 
@@ -40,10 +40,10 @@ using SettingChange = std::map<std::string, std::optional<std::string>>;
 // What setSetting changes in what is kept. The two ends of the scale go together,
 // because where one may be depends on the other: naming any of the four makes all
 // four the client's, and null gives all four back.
-[[nodiscard]] Answer<SettingChange> setting_change(const webgate::Command& command,
+[[nodiscard]] Answer<SettingChange> setting_change(const base::Command& command,
                                                    const std::vector<SettingItem>& now);
 
 // The desktop's switch for 96 kHz audio, off when it has set none.
-[[nodiscard]] bool desktop_high_rate_audio(const webgate::DesktopValueReader& read);
+[[nodiscard]] bool desktop_high_rate_audio(const base::DesktopValueReader& read);
 
 }  // namespace revenant::gateway

@@ -732,6 +732,13 @@ and `typescript` as `devDependencies`: they bundle and type-check the web app
 on the build machine, MIT and Apache-2.0, and no npm package reaches the
 shipped page.
 
+**Removed on 2026-12-26, with the phone web app.** `revenant-webgate.exe`,
+`web/`, the opus-decoder file and its notice, and the two npm tools are gone from
+the tree and from every release after it. The two paragraphs above describe the
+releases that carried them. opus and openssl stay: `revenant-gateway.exe` links
+both, and `vcpkg.json` still asks for capnproto's `openssl` feature, which is
+what brings openssl in.
+
 **Qt, which the engine does not link and the UI does.** `ui/` is a separate
 CMake project against the dynamic triplet, requiring Qt6 6.8 or newer, and it
 links `Qt6::Core`, `Qt6::Gui`, `Qt6::Quick` and `Qt6::QuickControls2`. The open

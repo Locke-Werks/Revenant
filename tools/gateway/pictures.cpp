@@ -58,10 +58,10 @@ void quantise(std::span<const float> db, const Range& range, std::uint8_t least,
 // The mean power under each pixel, over the bins the reducer took the peak of.
 // A pixel narrower than a bin has one bin, whose mean is its peak.
 [[nodiscard]] std::vector<float> mean_columns(std::span<const float> power_db, double first_bin_hz,
-                                              double bin_hz, const webgate::ReducedColumns& peaks)
+                                              double bin_hz, const base::ReducedColumns& peaks)
 {
     std::vector<float> out = peaks.db;
-    const webgate::View& view = peaks.view;
+    const base::View& view = peaks.view;
     const double px_bins = view.span_hz / static_cast<double>(view.width_px) / bin_hz;
     if (px_bins <= 1.0) {
         return out;
@@ -125,10 +125,10 @@ void place_in_band(rpc::DetectionList& list, std::int64_t source_center_hz,
 }
 
 SpectrumRow make_row(std::span<const float> power_db, double first_bin_hz, double bin_hz,
-                     const webgate::View& view, bool with_trace)
+                     const base::View& view, bool with_trace)
 {
-    const webgate::ReducedColumns peaks =
-        webgate::reduce_columns(power_db, first_bin_hz, bin_hz, view);
+    const base::ReducedColumns peaks =
+        base::reduce_columns(power_db, first_bin_hz, bin_hz, view);
     SpectrumRow row;
     row.left_hz = view.center_hz - view.span_hz / 2.0;
     row.span_hz = view.span_hz;

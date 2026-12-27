@@ -126,7 +126,7 @@ TEST_CASE("a claim against a held lease is refused naming the holder and the tim
     auto held = desk->lease_status();
     REQUIRE(held.has_value());
 
-    auto refused = harness.connect_as(rpc::LoginMode::Claim, "phone 10.1.10.57 via webgate");
+    auto refused = harness.connect_as(rpc::LoginMode::Claim, "phone 10.1.10.57 via gateway");
     REQUIRE_FALSE(refused.has_value());
     const std::string text = refused.error().message;
     INFO(text);
@@ -156,10 +156,10 @@ TEST_CASE("a login with no mode is a claim by an unknown client", "[gpu][rpc][le
     // And an older client is refused cleanly while somebody else holds it.
     old->reset();
     REQUIRE(eventually([&] { return lease_free(*observer); }));
-    auto phone = must_connect(harness, rpc::LoginMode::Claim, "phone via webgate");
+    auto phone = must_connect(harness, rpc::LoginMode::Claim, "phone via gateway");
     auto refused = harness.connect_another();
     REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().message.find("in use: phone via webgate since ") != std::string::npos);
+    CHECK(refused.error().message.find("in use: phone via gateway since ") != std::string::npos);
 }
 
 TEST_CASE("an observer may read the engine and nothing else", "[gpu][rpc][lease][dongle]") {
@@ -216,7 +216,7 @@ TEST_CASE("a takeover evicts the holder, tells it who, and keeps its receivers",
     REQUIRE(desk->subscribe_vrx_events([](const rpc::VrxEvent&) {}, [](const std::string&) {})
                 .has_value());
 
-    auto phone = must_connect(harness, rpc::LoginMode::TakeOver, "phone via webgate");
+    auto phone = must_connect(harness, rpc::LoginMode::TakeOver, "phone via gateway");
 
     REQUIRE(eventually([&] {
         const std::scoped_lock held(lock);
@@ -224,7 +224,7 @@ TEST_CASE("a takeover evicts the holder, tells it who, and keeps its receivers",
     }));
     {
         const std::scoped_lock held(lock);
-        CHECK(*lost_to == "phone via webgate");
+        CHECK(*lost_to == "phone via gateway");
     }
 
     // The old holder can do nothing more: refused while its connection is
@@ -241,7 +241,7 @@ TEST_CASE("a takeover evicts the holder, tells it who, and keeps its receivers",
 
     auto status = phone->lease_status();
     REQUIRE(status.has_value());
-    CHECK(status->holder == "phone via webgate");
+    CHECK(status->holder == "phone via gateway");
 
     // The evicted desk's connection closing must not end the new lease or
     // take the receiver with it.

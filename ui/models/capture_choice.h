@@ -26,7 +26,7 @@
 
 namespace revenant::ui {
 
-// The command-line half moved to core/launch so webgate builds the same line.
+// The command-line half moved to core/launch so the gateway builds the same line.
 using launch::CaptureChoice;
 using launch::CaptureProblems;
 using launch::capture_problems;

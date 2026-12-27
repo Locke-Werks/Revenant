@@ -30,7 +30,7 @@
 #include "core/rpc/client.h"
 #include "core/rpc/token.h"
 #include "tests/gateway/client/test_client.h"
-#include "tools/webgate/host.h"
+#include "tools/gateway/base/host.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1479,8 +1479,8 @@ TEST_CASE("a gateway told to stop says goodbye", "[session]")
     Rig rig;
     const Phone phone = rig.pair("Test phone");
     REQUIRE(lease(phone, "held"));
-    REQUIRE(revenant::webgate::signal_gateway(rig.gateway->pid, "Revenant-gateway-stop-") ==
-            revenant::webgate::StopSignal::Set);
+    REQUIRE(revenant::gateway::base::signal_gateway(rig.gateway->pid, "Revenant-gateway-stop-") ==
+            revenant::gateway::base::StopSignal::Set);
     CHECK(phone->wait_closed(kSoon));
     CHECK(phone->bye_reason() == "stopping");
     CHECK(rig.gateway->ended(kSoon));

@@ -22,7 +22,7 @@ namespace {
     Command out;
     out.id = from.id;
     out.op = from.op;
-    out.args = webgate::JsonArgs(std::move(message));
+    out.args = base::JsonArgs(std::move(message));
     return out;
 }
 

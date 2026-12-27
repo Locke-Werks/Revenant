@@ -1457,7 +1457,7 @@ struct VrxOwner {
 // sessions maps each claiming session of the holder to the connection it
 // arrived on, which is what a takeover closes. A lease is joined by a claim
 // carrying the same holder text from any connection, which is how a client
-// that opens one connection per session, as webgate does for its phones,
+// that opens one connection per session, as the gateway does for its clients,
 // stays one user.
 struct Lease {
     std::string holder;

@@ -96,7 +96,7 @@ AliasTable aliases_in_force(const Bench& bench)
         }
     }
     AliasTable table;
-    const auto saved = webgate::read_desktop_settings(bench.desktop().settings);
+    const auto saved = base::read_desktop_settings(bench.desktop().settings);
     std::size_t taken = 0;
     for (auto& [talkgroup, alias] :
          ui::parse_trunk_aliases(saved.trunk_aliases.value_or("")).value) {

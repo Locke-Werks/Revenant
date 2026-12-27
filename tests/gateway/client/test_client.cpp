@@ -35,7 +35,7 @@
 
 #include <opus.h>
 
-#include "tools/webgate/protocol.h"
+#include "tools/gateway/base/protocol.h"
 
 namespace revenant::gateway::test {
 namespace {
@@ -737,7 +737,7 @@ struct TestClient::Impl {
     {
         const std::uint64_t id = next_id.fetch_add(1);
         const std::string text = std::format(R"({{"id":{},"op":{},"args":{}}})", id,
-                                             webgate::json_string(op), args);
+                                             base::json_string(op), args);
         static_cast<void>(send_frame(0, bytes_of(text)));
         return id;
     }
@@ -990,7 +990,7 @@ Reply TestClient::pair(const PairingUrl& url, std::string_view name, const Signi
     if (!greeting) {
         return {.message = "no hello came"};
     }
-    webgate::JsonObject args;
+    base::JsonObject args;
     args.add_i64("v", forgery.version)
         .add_string("code", url.code)
         .add_string("name", name)
@@ -1016,7 +1016,7 @@ Reply TestClient::auth(std::string_view device, const SigningKey& key, std::stri
     if (!greeting) {
         return {.message = "no hello came"};
     }
-    webgate::JsonObject args;
+    base::JsonObject args;
     args.add_i64("v", forgery.version)
         .add_string("device", device)
         .add_string("sig", impl_->sign("auth", greeting->nonce, key, forgery));

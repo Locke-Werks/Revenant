@@ -114,9 +114,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rpc/CMakeLists.txt")
 endif()
 
 # Guarded on the tool existing, which is itself guarded on REVENANT_BUILD_TOOLS.
-if(TARGET revenant_webgate_lib)
-    add_subdirectory(webgate)
-endif()
 if(TARGET revenant_gateway_core)
     add_subdirectory(gateway)
 endif()

@@ -130,7 +130,7 @@ const SettingItem* find_setting(const std::vector<SettingItem>& items, std::stri
     return it == items.end() ? nullptr : &*it;
 }
 
-Answer<SettingChange> setting_change(const webgate::Command& command,
+Answer<SettingChange> setting_change(const base::Command& command,
                                      const std::vector<SettingItem>& now)
 {
     const std::string name = *command.get_string("name");
@@ -169,7 +169,7 @@ Answer<SettingChange> setting_change(const webgate::Command& command,
                         : SettingChange{{name, json_number(within(name, *number))}};
 }
 
-bool desktop_high_rate_audio(const webgate::DesktopValueReader& read)
+bool desktop_high_rate_audio(const base::DesktopValueReader& read)
 {
     const auto text = read ? read("engine", kHighRateAudio) : std::nullopt;
     return text && (*text == "true" || *text == "1");

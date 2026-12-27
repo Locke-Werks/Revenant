@@ -42,7 +42,7 @@ public:
     std::string_view name() const override { return "probe"; }
     std::span<const Operation> operations() const override { return kOps; }
 
-    Answer<Outcome> run(const webgate::Command& c, Bench& bench) override
+    Answer<Outcome> run(const base::Command& c, Bench& bench) override
     {
         if (c.op == "addOne") {
             auto opened = bench.open({}, 100'250'000);
@@ -55,7 +55,7 @@ public:
                    R"({"event":"echo","changed":true})");
         return Outcome{.json = R"({"done":true})"};
     }
-    Answer<Job> begin(const webgate::Command&, Bench&) override
+    Answer<Job> begin(const base::Command&, Bench&) override
     {
         return Job{.work = [](rpc::Client& client) -> Answer<std::string> {
                        return client.info() ? Answer<std::string>("fetched")
@@ -84,7 +84,7 @@ public:
     {
         log.push_back(std::format("gone {} {}", vrx, cause));
     }
-    void commanded(Bench&, const webgate::Command& c, const Outcome&) override
+    void commanded(Bench&, const base::Command& c, const Outcome&) override
     {
         log.push_back("commanded " + c.op);
     }

@@ -9,7 +9,7 @@
 #include "audio/spatial.h"
 #include "audio/voice_gain.h"
 #include "models/receiver_rack.h"
-#include "tools/webgate/voice_gain.h"
+#include "tools/gateway/base/voice_gain.h"
 
 namespace revenant::gateway {
 
@@ -122,7 +122,7 @@ void SoundMix::set_strips(const std::map<std::uint32_t, Strip>& strips, std::uin
         const Strip& strip = it->second;
         slots_[i].audible = !strip.mix.muted && (!any_solo || strip.mix.solo);
         double gain = std::pow(10.0, strip.mix.gain_db / 20.0);
-        if (webgate::is_digital_voice(strip.mode)) {
+        if (base::is_digital_voice(strip.mode)) {
             gain *= static_cast<double>(ui::voice_gain_amplitude(voice_gain_db));
         }
         strips_[i].gain = static_cast<float>(gain);

@@ -51,7 +51,7 @@ never touched and its source is never changed. The rules are in
 `core/launch/engine_start.h` and the command line in
 `core/launch/engine_command.h`, with cases in `ui/tests/test_engine_start.cpp`,
 and `core/launch/engine_launcher.cpp` is the part that talks to Windows. They
-moved out of `ui/` so `revenant-webgate` starts an engine by the same rules;
+moved out of `ui/` so `revenant-gateway` starts an engine by the same rules;
 `ui/models/engine_start.h` and `ui/models/engine_launcher.h` are thin headers
 that keep the client's names. A development build of `ui/` has no engine beside
 it and waits for one as it always did.
@@ -575,7 +575,8 @@ mix is the one described above, bit for bit.
 
 `ui/tests/test_spatial_audio.cpp` holds all of this against real rings. Those
 are measurements of the output: nobody had listened to it when this was
-written. The phone gateway's mix is its own and does not place anything.
+written. `revenant-gateway` compiles in the same mix, and a paired client can
+switch the placing on for itself.
 
 The mix reads all 64 slots. WHAT IT DID UNTIL 2026-12-23: it kept its per-pull
 state in arrays of sixteen, from when the rack held eight, so a receiver in
@@ -2209,10 +2210,6 @@ ephemeral loopback port with a token file of its own, runs the client as a
 smoke run (no sound card, no settings written) that exits on its own, and
 stops the engine. Without `-Visible` it runs offscreen. `-NoReceiverWindow`
 leaves the receiver window closed, which is a control and not the load.
-`-Phone` also runs `revenant-webgate` against the same engine with a simulated
-phone connected (`-PhonePort`, default 27700). Since the single-user lease
-(2026-11-03) the simulated phone holds the engine and the client draws no
-frames, so `-Phone` no longer measures the client under phone load.
 
 Since the receivers dock in the main window by default, 2026-09-23, the
 script's full load pops them out with `--grab-receivers`, so it measures what

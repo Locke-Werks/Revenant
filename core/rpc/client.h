@@ -56,8 +56,8 @@ namespace revenant::rpc {
 // Every call made through a Client gives up after a deadline and fails with
 // ErrorCategory::TimedOut, "<call>: the engine did not answer within N s".
 // Until 2026-11-03 a call waited for as long as the engine took, and an
-// engine whose RPC thread stalled under load parked the webgate's event loop
-// with it: no HTTP, no pings, a phone showing "not reachable" while both
+// engine whose RPC thread stalled under load parked the phone gateway's event
+// loop with it: no HTTP, no pings, a phone showing "not reachable" while both
 // processes were alive.
 //
 // The pending call is cancelled on its own loop (Cap'n Proto sends the

@@ -15,7 +15,7 @@ namespace revenant::gateway {
 namespace {
 
 using namespace std::chrono_literals;
-using webgate::Command;
+using base::Command;
 
 constexpr std::size_t kMostDetections = 200;
 // How often an engine that went away is asked for again.
@@ -377,14 +377,14 @@ void Hub::set_engine(std::string state, std::string detail)
     }
 }
 
-void Hub::on_link(webgate::LinkState state, const std::string& detail)
+void Hub::on_link(base::LinkState state, const std::string& detail)
 {
     if (held_ || holder_.empty()) {
         return;
     }
-    if (state == webgate::LinkState::Starting) {
+    if (state == base::LinkState::Starting) {
         set_engine("starting", {});
-    } else if (state == webgate::LinkState::Refused) {
+    } else if (state == base::LinkState::Refused) {
         set_engine("down", engine_sentence(detail, "The engine did not accept this gateway."));
     }
 }
@@ -1040,7 +1040,7 @@ void Hub::list_sources(const Seat& seat, Respond respond)
         const auto known = devices_.find(device).value_or(Device{});
         const std::string desktop_last =
             desktop_.settings
-                ? webgate::read_desktop_settings(desktop_.settings).last_source.value_or("")
+                ? base::read_desktop_settings(desktop_.settings).last_source.value_or("")
                 : std::string();
         std::vector<ListedSource> out;
         for (const rpc::SourceDescriptor& source : *list) {

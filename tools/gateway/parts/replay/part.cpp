@@ -78,7 +78,7 @@ public:
     std::string_view name() const override { return "replay"; }
     std::span<const Operation> operations() const override { return replay_operations(); }
 
-    Answer<Outcome> run(const webgate::Command& c, Bench& bench) override
+    Answer<Outcome> run(const base::Command& c, Bench& bench) override
     {
         return c.op == "setTimeShift" ? set_limits(c, bench) : stop(bench);
     }
@@ -86,7 +86,7 @@ public:
     // The engine builds a second graph for a replay, which takes longer than the
     // lane has, so that is the job's. It belongs to no connection. Moving one
     // that runs is quick and is done at once, for a drag along the time line.
-    Answer<Job> begin(const webgate::Command& c, Bench& bench) override
+    Answer<Job> begin(const base::Command& c, Bench& bench) override
     {
         if (!bench.radio().open) {
             return refuse(code::kNoSource, "No radio is open.");
@@ -191,7 +191,7 @@ public:
 
     // One the client opens during a replay goes there too, unless it says where
     // it wants it. One that will not go stays live, and says so in `replay`.
-    void commanded(Bench& bench, const webgate::Command& c, const Outcome& done) override
+    void commanded(Bench& bench, const base::Command& c, const Outcome& done) override
     {
         if (c.op == "addVrx" && replaying_ && !ending_ && done.receiver && !given(c, "replay") &&
             !done.receiver->params.timeshift_replay) {

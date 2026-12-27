@@ -2,6 +2,7 @@
 # touches %LOCALAPPDATA%\Revenant: each has its own folder, pipe name and port.
 
 find_package(OpenSSL REQUIRED)
+find_package(Opus CONFIG REQUIRED)
 
 function(revenant_gateway_test name)
     add_executable(${name} "${CMAKE_SOURCE_DIR}/tests/support/no_modal_dialogs.cpp" ${ARGN})
@@ -24,6 +25,8 @@ foreach(part controls tuning speech decoders rds images bursts voice library rep
     list(APPEND gateway_part_cases ${part}/cases.cpp)
 endforeach()
 
+add_subdirectory(base)
+
 # Frames, JSON, cryptography, pairing, devices, and the published fixtures.
 revenant_gateway_test(test_gateway_core
     ${gateway_part_cases}
@@ -38,17 +41,20 @@ revenant_gateway_test(test_gateway_core
 )
 target_link_libraries(test_gateway_core PRIVATE revenant_gateway_parts gateway_test_support)
 
-# Adapters and peers, the firewall rules on a fake, the local pipe.
+# Adapters and peers, the firewall rules on a fake, the local pipe, and what an
+# upgrade clears away.
 revenant_gateway_test(test_gateway_host
     test_firewall.cpp
     test_local_admin.cpp
     test_networks.cpp
+    test_web_gateway_removal.cpp
 )
 target_link_libraries(test_gateway_host PRIVATE revenant_gateway_host)
 
 # A paired client on Winsock and OpenSSL, for the tests that need the other end.
 add_library(gateway_test_client STATIC client/test_client.cpp)
-target_link_libraries(gateway_test_client PUBLIC revenant_gateway_core OpenSSL::SSL ws2_32)
+target_link_libraries(gateway_test_client PUBLIC
+    revenant_gateway_core OpenSSL::SSL Opus::opus ws2_32)
 revenant_apply_warnings(gateway_test_client)
 
 revenant_gateway_test(test_gateway_tls test_tls.cpp)

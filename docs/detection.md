@@ -2413,8 +2413,9 @@ unidentified signal means hold still, not guess.
 
 ### Which detection tier two looks at first
 
-Decided 2026-11-03, after the phone gateway began starting one engine per
-phone session, so every phone session met a cold engine. Measured on the
+Decided 2026-11-03, after the phone gateway (the web one, removed on
+2026-12-26) began starting one engine per phone session, so every phone
+session met a cold engine. Measured on the
 owner's band: detections at about 3.7 s and the first label at 26.7 s, and
 after 90 s two or three of about twenty detections labelled. Tier two took the
 oldest unlabelled track first, four probes at a time, each look a 2 s dwell

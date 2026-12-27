@@ -12,7 +12,7 @@ facts about this machine rather than about Qt.
 
 | | |
 | --- | --- |
-| `installer.toml` | The Forge config at the repository root. Product identity, install directory, preflights, the two options, the shortcuts, the sign-in entry and the two gateway-stop hooks |
+| `installer.toml` | The Forge config at the repository root. Product identity, install directory, preflights, the desktop shortcut option, the shortcuts and the gateway's hooks |
 | `scripts/stage-payload.ps1` | Assembles the payload directory out of the two build trees, licence material included |
 | `scripts/generate_notices.py` | Writes each program's third-party notices from the tree that built it |
 | `scripts/corresponding_source.py` | Records which copyleft sources went into the engine, then fetches, checks and zips them. Also fetches and checks the Qt and FFmpeg source archives, and fails a payload holding a DLL none of them covers |
@@ -104,22 +104,17 @@ on, and the installer neither fetches it nor removes it. `docs/clean-room.md`,
 "Speech to text, and the first model file", has the pin and the licence
 position.
 
-**The phone gateway, 2026-11-02, added three things to the engine half.**
-`scripts/stage-payload.ps1 -Only engine` now also stages
-`revenant-rtl-serial.exe`, `revenant-webgate.exe`, and the `web/` directory
-the gateway serves (`index.html`, `app.js`, `sw.js`, `manifest.webmanifest`
-and the rest of the bundle), taken from `build/ci/tools/webgate/`. The script
-fails when `web/` is not built, which is what happens to a tree configured
-without Node. `installer.toml` measures the extracted payload at 160.1 MB on
-2026-11-02 and sizes its free-space preflight from that. The table above and
-the counts under it are the earlier measurements and were not redone.
-`docs/webgate.md` says what the gateway is.
+**Since 2026-11-02 the engine half carries `revenant-rtl-serial.exe`, and since
+2026-12-25 `revenant-gateway.exe`**, the gateway for paired clients, from
+`build/ci/tools/gateway/`. No other file comes with either. `docs/gateway.md`
+says what the gateway is.
 
-**The gateway for paired clients, 2026-12-25, adds one file.**
-`revenant-gateway.exe`, from `build/ci/tools/gateway/`, sits beside
-`revenant-webgate.exe`, which stays as it was and has no pairing. No other file
-comes with it. The 160.1 MB above was measured before it.
-`docs/gateway-protocol.md` is what it speaks.
+**The phone web app was in the payload from 2026-11-02 to 2026-12-26**:
+`revenant-webgate.exe` and the fifteen files of `web/` that it served. The
+extracted payload measured 160.1 MB on 2026-11-02, with the web app and without
+`revenant-gateway.exe`, and `installer.toml` sizes its free-space preflight from
+that. It has not been measured since, and the table above and the counts under
+it are earlier still.
 
 ### The licence material
 
@@ -267,10 +262,9 @@ carries the reasoning for each of these inline; the summary:
 
 - **Preflights.** Windows 11 by build number, 512 MB free on the install
   volume, and neither `revenant-engine.exe` nor `revenant-ui.exe` running.
-  `revenant-webgate.exe` and `revenant-gateway.exe` are deliberately not
-  preflights: they run from sign-in with no window, so the `pre_install` hooks
-  below stop them instead. A
-  running copy refuses the install with exit 1603 and the person has to close
+  `revenant-gateway.exe` is deliberately not a preflight: it runs in the
+  background with no window, so the `pre_install` hook below stops it instead. A
+  running engine or client refuses the install with exit 1603 and the person has to close
   it: `restart_manager = true` is set on both and Forge v0.4.0 does nothing
   with it, see the comment in `installer.toml`. The name matches any process
   on the machine, from any path, so an engine running out of a build tree
@@ -280,41 +274,49 @@ carries the reasoning for each of these inline; the summary:
   `vulkan-1.dll` and would genuinely fail without it, but the client is a
   remote user interface with every reason to be installed on a machine that
   will never open a GPU.
-- **Actions.** An Add/Remove Programs entry and Start Menu shortcuts to the
-  client and to "Revenant phone gateway". A desktop shortcut behind the option
-  `desktop_shortcut`, defaulted off and answerable unattended with
-  `/O:desktop_shortcut=off`. An `HKLM\...\Run` value, "Revenant phone
-  gateway", behind the option `gateway_at_signin`, defaulted on (the owner's
-  request of 2026-11-03), which starts `revenant-webgate.exe` at every user's
-  sign-in in that user's session. HKLM and not HKCU because the installer runs
-  elevated and HKCU would be the administrator's hive. The gateway starts no
-  engine until a phone connects (`docs/webgate.md`, "Cold start").
-- **The paired gateway has no sign-in option and no shortcut.** The desktop's
+- **Actions.** An Add/Remove Programs entry and a Start Menu shortcut to the
+  client. A desktop shortcut behind the option `desktop_shortcut`, defaulted off
+  and answerable unattended with `/O:desktop_shortcut=on`. It is the only option.
+- **The gateway has no sign-in option and no shortcut.** The desktop's
   Phones and tablets page starts it and has the switch for starting it at
   sign-in, a per-user `HKCU\...\Run` value, "Revenant gateway", which starts
-  off. An HKLM value would contradict the switch. A "Pair a phone" shortcut would need
-  arguments, which a Forge shortcut does not have; `revenant-ui.exe --pair` opens the pairing window alone. Uninstall
-  clears the value for the person who uninstalls. Anyone else who had switched
-  it on keeps one naming a program that is gone.
-- **Two hooks stop the phone gateway.** `pre_install` and
-  `pre_uninstall` run `revenant-webgate.exe --stop` as the installer
-  (`as = "installer"`, `vital`, 30 s), which signals each running gateway on
-  the machine through its own stop event, waits 10 s and terminates stragglers,
-  so no image is held open while files are swapped or removed. `pre_install`
-  places that one binary first, so it loads nothing from the payload; it
-  depends on Windows DLLs only. Hook phases need Forge v0.4.0 or later.
-- **Five hooks for the paired gateway.** `revenant-gateway.exe --stop` in
-  `pre_install` and `pre_uninstall`, on the same terms.
-  `revenant-gateway.exe firewall add` in `post_install` writes its inbound
-  rules for TCP 17702, one for the local network and one for ZeroTier when the
-  machine has a ZeroTier adapter, and `firewall remove` in `pre_uninstall`
-  takes them away. `revenant-gateway.exe sign-in off` in `pre_uninstall` runs
-  as the user (`as = "user"`) and clears the sign-in value. The firewall hooks
-  are not vital: a refused rule shows as a
-  warning, and the desktop page says when one is missing and offers to add it.
-- **No firewall rule for the phone gateway.** Forge has no firewall action and a hook
-  can only run a payload member. The first start raises Windows' own prompt;
-  `docs/webgate.md` has the `netsh` line.
+  off. An HKLM value would contradict the switch. A "Pair a phone" shortcut
+  would need arguments, which a Forge shortcut does not have;
+  `revenant-ui.exe --pair` opens the pairing window alone. Uninstall clears the
+  value for the person who uninstalls. Anyone else who had switched it on keeps
+  one naming a program that is gone.
+- **Six hooks, all of them `revenant-gateway.exe`.** Hook phases need Forge
+  v0.4.0 or later.
+  - `--stop` in `pre_install` and `pre_uninstall`, as the installer, `vital`,
+    60 s, so no image is held open while files are swapped or removed.
+    docs/gateway.md, "Stopping it", has what it does. It also stops every
+    running `revenant-webgate.exe` that an earlier version left. `pre_install`
+    places that one binary first, so it loads nothing from the payload; it
+    depends on Windows DLLs only.
+  - `firewall add` in `post_install` and `firewall remove` in `pre_uninstall`,
+    for the inbound rules on TCP 17702. Not vital: a refused rule shows as a
+    warning, and the desktop page says when one is missing and offers to add
+    it.
+  - `remove-web-gateway`, last in `post_install`, below.
+  - `sign-in off` in `pre_uninstall`, as the user (`as = "user"`), which clears
+    the sign-in value.
+- **What an upgrade no longer declares, Forge leaves.** `run_install` in Forge
+  v0.4.1 (`src/stub/ops.cpp`) never reads the previous `install.manifest`. A
+  payload file, a shortcut or a registry value that the old version declared and
+  the new one does not stays on the machine, and the new manifest does not list
+  it, so a later uninstall leaves it too. Anything dropped from `installer.toml`
+  or from the payload needs code of its own to remove it.
+- **`remove-web-gateway` is that code for the web app removed on 2026-12-26.** It
+  runs as the installer and is not vital. It removes `revenant-webgate.exe` and
+  the fifteen files of `web/` beside it, then the web folders if they are empty;
+  the common Start Menu entry "Revenant phone gateway" when it points at
+  `revenant-webgate.exe`; and the `HKLM\...\Run` value of the same name when it
+  names that program. A fresh install has none of them, and it exits 0. It
+  leaves each person's `%LOCALAPPDATA%\Revenant\webgate`, which holds the web
+  gateway's certificates and log, and any Windows Firewall rule for
+  `revenant-webgate.exe` made by hand or by Windows' own prompt. The
+  certificate profile a phone installed stays on the phone until its owner
+  removes it.
 - **No service, no file associations.** The reasons are in
   `installer.toml`. The short form: the engine holds a GPU and a radio, so it
   runs while somebody is using it rather than as a service, `.wav` belongs to
@@ -350,8 +352,8 @@ carries the reasoning for each of these inline; the summary:
 - **No speech model.** Whisper's weights, 1.6 GB, are fetched by the engine
   on first use into `%LOCALAPPDATA%\Revenant\models` of whoever turned speech
   to text on, under their own token, and verified there. The installer does
-  not carry them and does not check for the space, and an uninstall, whose
-  only hook stops the gateway, does not reach them: they stay until somebody deletes the folder.
+  not carry them and does not check for the space, and no uninstall hook
+  touches them: they stay until somebody deletes the folder.
 - **Nothing per-user.** The RPC token the client hands `Authenticator.login`
   lives at `%LOCALAPPDATA%\Revenant\rpc-token` and is created by the engine on
   first run under the invoking user's own token. An elevated installer writing
@@ -408,9 +410,8 @@ not commit the generated file; `guards` fails the build if it appears.
 
 The `release` job first ran on the v0.1.0 tag, 2026-09-27, and signed
 `revenant-engine.exe`, `revenant-ui.exe` and the installer. It now signs
-`revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-webgate.exe`,
-`revenant-gateway.exe` and
-`revenant-ui.exe`, and the check after it expects exactly those five to be
+`revenant-engine.exe`, `revenant-rtl-serial.exe`, `revenant-gateway.exe` and
+`revenant-ui.exe`, and the check after it expects exactly those four to be
 ours and every other binary to keep its publisher's signature. "Release
 readiness", "Owed, not blocking", has what was checked.
 
@@ -668,7 +669,7 @@ pushed or published.
 | Icon in the installer | The same seven images, stamped by `lwforge` from `product.icon` |
 | Icon in the README | The header block points at `assets/revenant.ico`. The release badge was added with the install section on 2026-09-27, in the commit the first tag is made on; this row used to say "No release badge, which is right until there is a release" |
 | Uninstall | Install directory, Add/Remove Programs key and Start Menu shortcut gone. `PendingFileRenameOperations` 60 entries before and after. One file left, `%TEMP%\lwu847B.tmp.exe`, 489,872 bytes: the stub's copy that finishes the removal, which cannot schedule its own deletion without administrator rights. Forge documents it. An elevated machine-scope uninstall queues it for deletion at the next restart instead. Deleted by hand |
-| `FORGE_VERSION` | v0.4.1 in both jobs, moved from v0.4.0 after the second run below. `installer.toml` uses `[[options]]` and `when`, which need v0.3.0, and no hooks, so no key it carries is one either pin would drop. Since 2026-11-02 it declares two hooks, whose phases v0.4.0 and v0.4.1 both know |
+| `FORGE_VERSION` | v0.4.1 in both jobs, moved from v0.4.0 after the second run below. `installer.toml` uses `[[options]]` and `when`, which need v0.3.0, and no hooks, so no key it carries is one either pin would drop. Since 2026-11-02 it declares hooks, whose phases v0.4.0 and v0.4.1 both know |
 | Hooks as the user | None declared, so there is nothing to mark `as = "user"`. Nothing in the install writes into a user profile: the RPC token is made by the engine on first run |
 | Release job | Now checks `installer.toml`'s version against `cmake/RevenantVersion.cmake`, which only the `package` job did and the `release` job does not wait for, and runs `--check-only` on the signed installer it publishes |
 

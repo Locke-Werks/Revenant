@@ -26,7 +26,7 @@
 
 #include "tests/gateway/client/test_client.h"
 #include "tools/gateway/tls.h"
-#include "tools/webgate/protocol.h"
+#include "tools/gateway/base/protocol.h"
 
 namespace {
 
@@ -422,7 +422,7 @@ TEST_CASE("the test client opens, calls, and keeps what arrives", "[gateway][cli
             // than the opening allows straight after it.
             Bytes out = encode_json_frame(R"({"event":"lease","state":"held"})");
             for (const Bytes& next :
-                 {encode_json_frame(revenant::webgate::ok_reply(id, R"({"resume":"secret"})")),
+                 {encode_json_frame(revenant::gateway::base::ok_reply(id, R"({"resume":"secret"})")),
                   encode_json_frame(R"({"event":"long","text":")" + std::string(8000, 'x') + "\"}"),
                   encode_frame(FrameType::Spectrum, encode_spectrum(row))}) {
                 out.insert(out.end(), next.begin(), next.end());

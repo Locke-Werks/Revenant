@@ -118,7 +118,7 @@ struct Band {
         }
         REQUIRE(*event->get_u64("total") == client.size());
     }
-    std::map<std::string, webgate::Command> last;
+    std::map<std::string, base::Command> last;
 
     [[nodiscard]] static std::vector<std::string> ids_of(
         const std::map<std::string, std::string>& rows)
@@ -131,7 +131,7 @@ struct Band {
     }
     [[nodiscard]] std::vector<std::string> ids() const { return ids_of(client); }
     [[nodiscard]] std::size_t events() const { return bench->told.size(); }
-    [[nodiscard]] const webgate::Command& row(const std::string& id) { return last.at(id); }
+    [[nodiscard]] const base::Command& row(const std::string& id) { return last.at(id); }
 };
 
 [[nodiscard]] rpc::DecodedMessage message(std::string text)

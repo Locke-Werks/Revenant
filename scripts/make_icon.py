@@ -113,7 +113,7 @@ def main() -> None:
         append_images=frames[:-1],
     )
 
-    # A 512px PNG for anywhere that cannot take an .ico: the web page, a
+    # A 512px PNG for anywhere that cannot take an .ico: a web page, a
     # markdown README on a host that will not render one, a Linux .desktop.
     render(512).save(assets / "revenant.png", format="PNG")
 

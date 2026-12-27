@@ -1,6 +1,6 @@
 # The rules for starting an engine beside a client, and the Job object that
 # ties it to the client's life. Shared by the Qt client (ui/, a separate CMake
-# project that adds this directory itself) and webgate. No Qt in here.
+# project that adds this directory itself) and the gateway. No Qt in here.
 #
 # The include root is found from this file and not from CMAKE_SOURCE_DIR,
 # because ui/ is its own project and its source dir is not the tree's.

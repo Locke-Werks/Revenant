@@ -1,7 +1,7 @@
 // The command line for an engine a client starts for itself, and the capture
 // choice that shapes it.
 //
-// Shared by the Qt client (ui/) and webgate, which both start the engine
+// Shared by the Qt client (ui/) and the gateway, which both start the engine
 // beside themselves under core/launch/engine_launcher. The capture flags are
 // the engine's own, --capture <dir> and the three that shape it
 // (docs/capture.md), in the text forms the engine accepts, checked here with

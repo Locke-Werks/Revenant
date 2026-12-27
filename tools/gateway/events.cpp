@@ -5,7 +5,7 @@
 
 #include "render/colour_map.h"
 #include "tools/gateway/commands.h"
-#include "tools/webgate/display_sync.h"
+#include "tools/gateway/base/display_sync.h"
 
 namespace revenant::gateway {
 
@@ -665,7 +665,7 @@ std::string themes_json(bool black)
         constexpr char kHex[] = "0123456789abcdef";
         std::string colours;
         colours.reserve(256 * 6);
-        for (const auto& c : webgate::spectrum_palette(i, black)) {
+        for (const auto& c : base::spectrum_palette(i, black)) {
             for (const std::uint8_t part : {c.r, c.g, c.b}) {
                 colours += kHex[part >> 4];
                 colours += kHex[part & 15];

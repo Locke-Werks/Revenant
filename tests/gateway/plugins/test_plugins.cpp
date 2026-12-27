@@ -27,7 +27,7 @@ struct Rig {
     [[nodiscard]] Calls told() { return std::exchange(bench.engine.calls, {}); }
     void commanded(const std::string& op, std::string result)
     {
-        webgate::Command command;
+        base::Command command;
         command.op = op;
         part->commanded(bench, command, Outcome{.json = std::move(result)});
     }

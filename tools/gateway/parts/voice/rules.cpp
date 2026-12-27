@@ -120,7 +120,7 @@ TrunkRules rules_in_force(const Bench& bench)
             return out;
         }
     }
-    const auto saved = webgate::read_desktop_settings(bench.desktop().settings);
+    const auto saved = base::read_desktop_settings(bench.desktop().settings);
     out.allow = bounded(saved.trunk_allow);
     out.deny = bounded(saved.trunk_deny);
     out.priority = bounded(saved.trunk_priority);

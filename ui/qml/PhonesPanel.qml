@@ -108,22 +108,6 @@ ColumnLayout {
     // What stands in the way
     // ------------------------------------------------------------------
 
-    Notice {
-        visible: phones.oldGateway
-        tone: Theme.inkBad
-        heading: "The old phone gateway is running"
-        body: "It has no pairing: anybody on your network can use the radio through it, and hear "
-              + "what it hears."
-              + (phones.oldGatewayStoppable ? ""
-                 : " Its program is not beside this one, so end revenant-webgate.exe in Task "
-                   + "Manager.")
-        problem: phones.oldGatewayProblem
-        action: !phones.oldGatewayStoppable ? ""
-                : phones.oldGatewayStopping ? "stopping" : "stop it"
-        busy: phones.oldGatewayStopping
-        onActed: phones.stopOldGateway()
-    }
-
     Words {
         visible: phones.notice === "connecting"
         text: "Looking for the gateway."

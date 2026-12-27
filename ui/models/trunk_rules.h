@@ -2,7 +2,7 @@
 // reports them: the allow, deny and priority texts made into one rule set,
 // and the order-blind comparison that decides whether the engine's copy has
 // drifted. One copy for the desktop's trunking panel (models/trunk_link.cpp)
-// and the phone gateway (tools/webgate/dv_feed.h), so the two reconcile to
+// and the gateway (tools/gateway/base/dv_feed.h), so the two reconcile to
 // the same rules.
 //
 // No Qt, so ui/tests/test_trunk_aliases.cpp links without it.

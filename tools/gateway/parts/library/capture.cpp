@@ -157,7 +157,7 @@ std::string folder_text(const launch::CaptureChoice& choice)
     return text_from(std::filesystem::path(choice.folder)).value_or(std::string());
 }
 
-launch::CaptureChoice saved_capture(const webgate::DesktopValueReader& read,
+launch::CaptureChoice saved_capture(const base::DesktopValueReader& read,
                                     const std::string& default_folder)
 {
     const auto text = [&](std::string_view name) {

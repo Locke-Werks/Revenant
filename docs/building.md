@@ -13,7 +13,6 @@ machine and what CI runs against.
 | LunarG Vulkan SDK | 1.4.350 | `VULKAN_SDK` must be set. `glslangValidator` and `spirv-val` come from here, and since 2026-10-03 the `glslc` that compiles ggml's shaders. |
 | vcpkg | at `C:\vcpkg` | `VCPKG_ROOT` must be set. Manifest mode, so dependencies come from `vcpkg.json`. |
 | Qt | 6.8.3, kit `msvc2022_64` | The `ui/` build only. The engine, the tools and the tests do not need it and must never find it. |
-| Node and npm | Node 22.23.1, npm 10.9.0 on the development machine | The phone web app, below. No minimum is declared (`web/package.json` has no `engines`). Without them everything else still configures and builds. |
 
 C++23, through `/std:c++latest`. `std::expected`, `std::format` and
 `std::print` are in use across the engine and the tools. `std::mdspan` is the
@@ -97,48 +96,23 @@ fixture enables. Twenty runs with `DISABLE_CH_LAYER=1`, that layer's own off
 switch, crashed none. Release contexts enable no validation and the Release
 runs did not crash. `tests/transcribe/test_whisper.cpp` has the record.
 
-### The phone gateway and its web app
-
-`tools/webgate` builds `revenant-webgate`, the HTTPS and WebSocket front for
-the engine that docs/webgate.md describes. It is part of the main tree and the
-`/MT` triplet. Its dependencies are in `vcpkg.json`: `capnproto` with the
-`openssl` feature (kj-tls, and the certificate code uses the same OpenSSL) and
-`opus`. The AAC encoder for the HLS path is Windows' own Media Foundation
-(`MFPlat.dll`, delay-loaded, so a Windows N machine with no Media Foundation
-still starts the gateway and its `--stop`).
-
-The phone app in `web/` is TypeScript bundled by esbuild. The `revenant_web`
-target builds it as part of `ALL`, in three steps keyed on different inputs:
-`npm ci` when `web/package-lock.json` changes, `node build.mjs` into
-`build/<preset>/tools/webgate/web-dist` when anything under `web/src` or
-`web/static` changes, and a copy to `web/` beside `revenant-webgate.exe` on
-every build of the target. `web/dist` and `web/node_modules` are gitignored.
-
-**A tree configured without Node and npm on `PATH` builds a gateway with no
-phone app.** `tools/webgate/CMakeLists.txt` finds both at configure time and,
-when either is missing, skips the target with one STATUS line. The exe starts
-and serves 404s. `scripts/stage-payload.ps1` is where that fails loudly: it
-refuses to stage an engine half whose `web/` lacks `index.html`, `app.js`,
-`sw.js` or `manifest.webmanifest`. Install Node, reconfigure and build again;
-the first configure after that is the one that runs `npm ci`.
-
-`test_webgate` (label `webgate`) is in the `ci` suite and needs no radio. Its
-`listSources` case opens a dongle that is attached, to describe it, so it
-carries the label `dongle` as well.
-`test_webgate_twoprocess` runs the gateway against a real engine, each in its
-own process. The web app's own tests are `npm test` from `web/`
-(`tsc --noEmit`, then `node test.mjs`). Neither ctest nor `ci.yml` runs them.
-
 ### The gateway for paired clients
 
 `tools/gateway` builds `revenant-gateway`, which serves paired clients over TLS
-1.3 on TCP 17702 with the protocol in docs/gateway-protocol.md. It is a second
-program beside `revenant-webgate`, which remains and has no pairing. It is in
-the main tree, uses the same `capnproto`, `openssl` and `opus` ports, and needs
-no Node. It drives OpenSSL itself rather than through kj-tls, which has no
-switch for turning session resumption and early data off.
+1.3 on TCP 17702. docs/gateway.md is about running it and
+docs/gateway-protocol.md is the protocol. It is part of the main tree and the
+`/MT` triplet. Its dependencies in `vcpkg.json` are `opus` and `capnproto` with
+the `openssl` feature, which is what brings OpenSSL in. It drives OpenSSL itself
+rather than through kj-tls, which has no switch for turning session resumption
+and early data off.
+
+`tools/gateway/base` is the library `revenant_gateway_base`: the link to the
+engine and its launcher, the log and the stop signal, the JSON reader and
+writer, and the desktop's saved settings.
 
 Its tests are the `test_gateway_*` binaries, label `gateway`.
+`test_gateway_base` covers that library, and runs a real engine on a synthetic
+source, so it needs a GPU.
 `test_gateway_session` runs the gateway in front of a real engine on a synthetic
 source and connects to it with the test client in `tests/gateway/client`. The firewall
 rules are tested on a stand-in, so no test changes the machine's firewall.
@@ -407,7 +381,7 @@ exactly as it did before. Start one yourself, or stage the payload with
 `scripts/stage-payload.ps1`, which puts the two side by side.
 `core/launch/engine_start.h` has the rules, and `core/launch/engine_launcher.cpp`
 the Job object that ends the engine with the window. They moved there so
-`revenant-webgate` starts an engine on the same rules when a phone connects;
+`revenant-gateway` starts an engine on the same rules when a phone connects;
 `ui/models/engine_start.h` and `engine_launcher.h` forward to them.
 
 The engine loads vocoder plugins from a folder named `vocoders` beside
@@ -482,10 +456,11 @@ sentences somebody looking for a certificate needs.
 
 The `release` job in `.github/workflows/ci.yml` signs, on a `v*` tag, and has
 signed every release from v0.1.0 on 2026-09-27 on: `revenant-engine.exe`,
-`revenant-rtl-serial.exe`, `revenant-webgate.exe`, `revenant-ui.exe` and the
-installer, with `revenant-gateway.exe` on the list since 2026-12-25. `package` produces an unsigned development
-installer on every build. Nothing built locally is signed unless somebody signs
-it.
+`revenant-rtl-serial.exe`, `revenant-ui.exe` and the installer, with
+`revenant-gateway.exe` on the list since 2026-12-25. `revenant-webgate.exe` was
+on it until the web app was removed on 2026-12-26. `package` produces an
+unsigned development installer on every build. Nothing built locally is signed
+unless somebody signs it.
 
 WHAT THIS PARAGRAPH USED TO SAY: "Nothing is signed yet. The `release` job in
 `.github/workflows/ci.yml` can sign and has never run". It first ran on the

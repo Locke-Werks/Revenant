@@ -68,7 +68,7 @@ public:
     std::string_view name() const override { return "images"; }
     std::span<const Operation> operations() const override { return images_operations(); }
 
-    Answer<Outcome> run(const webgate::Command& c, Bench& bench) override
+    Answer<Outcome> run(const base::Command& c, Bench& bench) override
     {
         if (c.op == "listImages") {
             std::vector<ImageItem> items;
@@ -138,7 +138,7 @@ public:
     }
 
     // A decoder that is turned off ends without a word.
-    void commanded(Bench& bench, const webgate::Command& c, const Outcome&) override
+    void commanded(Bench& bench, const base::Command& c, const Outcome&) override
     {
         if (c.op == "setDecoders") {
             const auto vrx = c.get_u64("vrx");

@@ -49,7 +49,7 @@ struct Rig {
     {
         return std::ranges::count(bench.engine.calls, call);
     }
-    [[nodiscard]] webgate::Command status() const
+    [[nodiscard]] base::Command status() const
     {
         return as_args(bench.states.at("transcriptionStatus")).value();
     }

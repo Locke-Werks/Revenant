@@ -122,7 +122,7 @@ public:
     std::string_view name() const override { return "bursts"; }
     std::span<const Operation> operations() const override { return bursts_operations(); }
 
-    Answer<Outcome> run(const webgate::Command&, Bench& bench) override
+    Answer<Outcome> run(const base::Command&, Bench& bench) override
     {
         feed_.clear();
         tell_whole(bench);

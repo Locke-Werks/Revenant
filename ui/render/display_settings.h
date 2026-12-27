@@ -1,11 +1,11 @@
 // The span displays' settings as plain values, with the rules that bound them.
 //
 // models/scale_settings.h holds these for the desktop and stores them in
-// QSettings; tools/webgate reads the same stored values back for the phone,
-// which follows the desktop's display. Both apply the same clamps from here,
+// QSettings; tools/gateway reads the same stored values back for a paired
+// client, which follows the desktop's display. Both apply the same clamps from here,
 // so a hand-edited or out-of-range value reads the same on either.
 //
-// This header holds no Qt; ui/tests and tools/webgate link it.
+// This header holds no Qt; ui/tests and tools/gateway link it.
 
 #pragma once
 

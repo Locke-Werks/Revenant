@@ -9,7 +9,7 @@
 #include "models/capture_saved.h"
 #include "tools/gateway/parts/library/folders.h"
 #include "tools/gateway/parts/library/part.h"
-#include "tools/webgate/display_sync.h"
+#include "tools/gateway/base/display_sync.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -75,7 +75,7 @@ LibraryConfig desktop_library()
         if (group != ui::kCaptureGroup && group != "recordings") {
             return std::nullopt;
         }
-        return webgate::registry_key_reader(group)(name);
+        return base::registry_key_reader(group)(name);
     };
     out.write = write_capture;
     out.default_capture_folder = default_folder();

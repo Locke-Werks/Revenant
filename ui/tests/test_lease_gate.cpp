@@ -55,7 +55,7 @@ struct FakeLink {
 };
 
 const std::string kDesktop = desktop_holder("VALKYRIE");
-const std::string kPhone = "phone 10.1.10.57 via webgate";
+const std::string kPhone = "phone 10.1.10.57 via gateway";
 
 }  // namespace
 
@@ -95,7 +95,7 @@ TEST_CASE("a refused claim shows the refusal screen with Take over")
     CHECK(lease_login(gate, kDesktop, link) == LoginOutcome::Refused);
     CHECK(gate.screen() == LeaseScreen::Refused);
     CHECK(gate.notice() ==
-          "Revenant is in use by phone 10.1.10.57 via webgate since 2026-11-03T09:15:00-05:00");
+          "Revenant is in use by phone 10.1.10.57 via gateway since 2026-11-03T09:15:00-05:00");
     CHECK(gate.action() == "Take over");
     // Retrying is still a claim: the operator has not chosen to evict anyone.
     CHECK(gate.may_connect());
@@ -136,7 +136,7 @@ TEST_CASE("a takeover shows the taken-over screen and stops logging in")
     gate.on_lease_lost(kPhone);
     link.holder = kPhone;
     CHECK(gate.screen() == LeaseScreen::TakenOver);
-    CHECK(gate.notice() == "Taken over by phone 10.1.10.57 via webgate");
+    CHECK(gate.notice() == "Taken over by phone 10.1.10.57 via gateway");
     CHECK(gate.action() == "Take back");
 
     const auto calls = link.modes.size();

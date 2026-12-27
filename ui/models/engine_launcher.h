@@ -1,4 +1,4 @@
-// The launcher lives in core/launch so webgate shares it; this keeps the
+// The launcher lives in core/launch so the gateway shares it; this keeps the
 // Qt client's unqualified names and include path working.
 
 #pragma once

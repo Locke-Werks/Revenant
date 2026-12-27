@@ -3,18 +3,22 @@
 #
 # Libraries, so a test links only what it exercises:
 #
+#   revenant_gateway_base     the engine link, the log and stop signal, JSON
 #   revenant_gateway_core     frames, JSON, cryptography, pairing, devices
-#   revenant_gateway_host     adapters, firewall, the local pipe
+#   revenant_gateway_host     adapters, firewall, the local pipe, the upgrade's
+#                             clearing away of the web page
 #   revenant_gateway_session  the lease, commands, spectrum rows and sound
 #   revenant_gateway_parts    the features behind the rest of the commands
 #   revenant_gateway_server   TLS, connections, and the pieces joined
 #
-# No web server and no kj-tls: the TLS here is TLS 1.3 only with resumption off,
+# No kj-tls: the TLS here is TLS 1.3 only with resumption off,
 # which kj-tls has no switch for, so tls.cpp drives OpenSSL itself.
 
 find_package(OpenSSL REQUIRED)
 find_package(CapnProto CONFIG REQUIRED)
 find_package(Opus CONFIG REQUIRED)
+
+add_subdirectory(base)
 
 add_library(revenant_gateway_core STATIC
     arguments.cpp
@@ -29,7 +33,7 @@ add_library(revenant_gateway_core STATIC
     settings.cpp
     wire.cpp
 )
-target_link_libraries(revenant_gateway_core PUBLIC revenant_webgate_shared)
+target_link_libraries(revenant_gateway_core PUBLIC revenant_gateway_base)
 revenant_apply_warnings(revenant_gateway_core)
 
 add_subdirectory(parts)
@@ -38,9 +42,10 @@ add_library(revenant_gateway_host STATIC
     firewall.cpp
     local_admin.cpp
     networks.cpp
+    web_gateway_removal.cpp
 )
 target_include_directories(revenant_gateway_host PUBLIC "${CMAKE_SOURCE_DIR}")
-target_link_libraries(revenant_gateway_host PUBLIC iphlpapi ws2_32 ole32 oleaut32 advapi32)
+target_link_libraries(revenant_gateway_host PUBLIC iphlpapi ws2_32 ole32 oleaut32 advapi32 shell32 uuid)
 revenant_apply_warnings(revenant_gateway_host)
 
 # opening.cpp writes addresses with networks.h's ipv4_text.

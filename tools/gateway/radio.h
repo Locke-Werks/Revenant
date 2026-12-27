@@ -139,7 +139,7 @@ public:
     // for its receiver comes takes the newer frequency and both are answered
     // with it; setCenter the same. One not begun when the claim it was given
     // under ends is refused, and so is one past kMostWaiting.
-    void command(webgate::Command command, Reply reply);
+    void command(base::Command command, Reply reply);
     void list_sources(
         std::function<void(Answer<std::vector<rpc::SourceDescriptor>>)> reply);
     // Refused unless the gateway started the engine. The reply says the engine

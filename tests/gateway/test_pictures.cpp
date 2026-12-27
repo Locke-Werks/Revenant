@@ -93,7 +93,7 @@ TEST_CASE("pixels outside the source are nothing", "[pictures]")
 
 TEST_CASE("a flat row and one with no numbers in it are still rows", "[pictures]")
 {
-    const webgate::View view{.center_hz = 100e6, .span_hz = 1e6, .width_px = 64};
+    const base::View view{.center_hz = 100e6, .span_hz = 1e6, .width_px = 64};
     const SpectrumRow flat =
         make_row(std::vector<float>(1000, -90.0F), 99.5e6, 1000.0, view, false);
     CHECK(level(flat, 30) == Approx(-90.0));

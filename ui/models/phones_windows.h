@@ -52,9 +52,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-// Whether a named mutex exists in this sign-in session.
-[[nodiscard]] bool mutex_exists(const std::wstring& name);
-
 // Whether this process holds an administrator's token that User Account
 // Control raised. False where there is nothing to raise.
 [[nodiscard]] bool raised_by_uac();

@@ -21,7 +21,7 @@
 #include "tools/gateway/pictures.h"
 #include "tools/gateway/sound.h"
 #include "tools/gateway/worker.h"
-#include "tools/webgate/spectrum_reducer.h"
+#include "tools/gateway/base/spectrum_reducer.h"
 
 namespace revenant::gateway {
 
@@ -29,7 +29,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-using webgate::Command;
+using base::Command;
 
 // What the protocol gives an ordinary command.
 constexpr std::chrono::milliseconds kFastDeadline{2'000};
@@ -975,7 +975,7 @@ struct Radio::Impl final : Bench {
     [[nodiscard]] std::uint32_t wanted_every_nth() const
     {
         const double samples = frame_samples ? frame_samples->load() : 0.0;
-        return webgate::every_nth_at_most(
+        return base::every_nth_at_most(
             static_cast<double>(source.rate_hz) / (samples > 0.0 ? samples : kAssumedBlock),
             kMostFrames);
     }
@@ -2038,7 +2038,7 @@ void Radio::look()
     });
 }
 
-void Radio::command(webgate::Command command, Reply reply)
+void Radio::command(base::Command command, Reply reply)
 {
     Impl& i = *impl_;
     // The one command that can be megabytes, so only one waits at a time.

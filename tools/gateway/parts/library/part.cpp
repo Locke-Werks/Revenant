@@ -329,7 +329,7 @@ public:
     }
 
 private:
-    [[nodiscard]] const webgate::DesktopValueReader& reader(const Bench& bench) const
+    [[nodiscard]] const base::DesktopValueReader& reader(const Bench& bench) const
     {
         return config_.read ? config_.read : bench.desktop().settings;
     }
@@ -455,7 +455,7 @@ private:
 
 }  // namespace
 
-EngineCapture::EngineCapture(const LibraryConfig& desktop, webgate::DesktopValueReader settings)
+EngineCapture::EngineCapture(const LibraryConfig& desktop, base::DesktopValueReader settings)
     : read_(desktop.read),
       settings_(std::move(settings)),
       default_folder_(desktop.default_capture_folder)

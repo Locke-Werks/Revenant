@@ -271,7 +271,7 @@ std::optional<Refusal> apply_noise(const Command& noise, rpc::VrxParams& params)
         auto message = std::make_shared<capnp::MallocMessageBuilder>();
         message->setRoot(item);
         Command notch;
-        notch.args = webgate::JsonArgs(std::move(message));
+        notch.args = base::JsonArgs(std::move(message));
         if (auto refusal = check_all(notch, kNotch)) {
             return refusal;
         }

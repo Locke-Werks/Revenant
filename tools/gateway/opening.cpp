@@ -203,7 +203,7 @@ Opening::Result Opening::answer(std::string_view json, SteadyTime now, std::int6
     if (!parsed) {
         return {};
     }
-    const webgate::Command& command = parsed->command;
+    const base::Command& command = parsed->command;
     const bool pairing = command.op == "pair";
     if (parsed->refusal || (!pairing && command.op != "auth")) {
         return {};

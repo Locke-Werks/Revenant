@@ -41,7 +41,7 @@ namespace {
 [[nodiscard]] std::string event(std::string_view name, std::string_view member,
                                 const std::string& json)
 {
-    return webgate::event(name, JsonObject().add_raw(member, json));
+    return base::event(name, JsonObject().add_raw(member, json));
 }
 
 void text_or_null(JsonObject& out, std::string_view key, const std::string& text)
@@ -119,7 +119,7 @@ void Phones::answer(AdminClientId client, std::string_view text)
 }
 
 Answer<std::string> Phones::run(AdminClientId client, const std::string& op,
-                                const webgate::Command& args)
+                                const base::Command& args)
 {
     if (op == "list") {
         return JsonObject().add_raw("items", items()).str();
@@ -269,7 +269,7 @@ void Phones::pairing_over(std::string_view state, const std::string& device_json
     if (!device_json.empty()) {
         out.add_raw("device", device_json);
     }
-    send_(*pairing_for_, webgate::event("pairing", out));
+    send_(*pairing_for_, base::event("pairing", out));
     pairing_for_.reset();
 }
 

@@ -153,7 +153,7 @@ struct Stage {
     return d;
 }
 
-[[nodiscard]] webgate::DesktopValueReader desktop(std::map<std::string, std::string> values)
+[[nodiscard]] base::DesktopValueReader desktop(std::map<std::string, std::string> values)
 {
     return [values = std::move(values)](std::string_view group, std::string_view name) {
         const auto it = values.find(std::format("{}/{}", group, name));
@@ -215,7 +215,7 @@ TEST_CASE("Auto DV takes back only its own receivers from a control channel", "[
                              return entry.second.hz == 100'500'000;
                          })->first;
     const auto tune = as_args(std::format(R"({{"vrx":{},"hz":100500000}})", touched));
-    webgate::Command command = *tune;
+    base::Command command = *tune;
     command.op = "tune";
     s.part->commanded(s.bench, command, {});
 
@@ -235,7 +235,7 @@ TEST_CASE("A receiver the client removes is not opened again", "[gateway][voice]
     REQUIRE(s.bench.held.size() == 1);
     const Receiver was = s.bench.held.begin()->second;
     s.bench.remove(was.vrx);
-    webgate::Command command;
+    base::Command command;
     command.op = "removeVrx";
     s.part->commanded(s.bench, command, Outcome{.receiver = was});
     s.detect({digital(100'300'000)});
@@ -654,7 +654,7 @@ TEST_CASE("Giving the radio up leaves the engine as it was", "[gateway][voice]")
 TEST_CASE("Auto DV leaves the client's own word on plugins alone", "[gateway][voice]")
 {
     Stage s;
-    webgate::Command command = *as_args(R"({"allowed":false})");
+    base::Command command = *as_args(R"({"allowed":false})");
     command.op = "setPluginReceivers";
     s.part->commanded(s.bench, command, {});
     s.send("autoDv", R"({"on":true})");

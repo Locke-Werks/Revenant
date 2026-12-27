@@ -5,8 +5,8 @@ M1 to M4 are done: v0.1.0, the first public release, shipped on
 capture, was done on 2026-10-16: recording, retention, search and replay work
 from the command line and the client. M5, device support, is next.
 There are three things to run: a command line, a Qt client that reaches a
-running engine over a socket, and, since 0.4.0, a gateway that serves the same
-engine to an iPhone web app.
+running engine over a socket, and a gateway that serves the same engine to a
+paired phone or tablet.
 
 ```
 revenant-cli "rtlsdr://0?freq=98.1M&rate=2400000&gain=20" \
@@ -155,19 +155,15 @@ receivers of its own on detections, to name a signal's family; they are
 internal, nothing on the wire can add or see one, and `docs/detection.md` has
 what they get right and wrong.
 
-The phone web app, since 0.4.0, runs through `revenant-webgate`, which sits
-between an iPhone and the engine ([webgate.md](webgate.md)). It draws the
-waterfall and spectrum in the desktop's colours, tunes and adds receivers by
-touch, lists detections and decoded text, shows RDS, runs the speech switch,
-and plays audio: the active receiver and every digital voice receiver mixed
-into one stream. It has Auto DV and Auto voice switches, a DV tab with trunk
-Follow and the call log, and screens for "in use by" and "taken over" when the
-lease moves. The gateway
-starts at sign-in by default, starts an engine when a phone connects and none
-is running, stops that engine once no phone holds it, and gives every engine
-call a deadline so a stalled engine cannot hang it. It has no authentication
-of its own and is for a trusted home network. Android is not supported. `docs/webgate.md`
-has its cost to the engine.
+`revenant-gateway` sits between a phone or tablet app and the engine. A client
+pairs once, by scanning a code on the desktop's Phones and tablets page, and
+then connects over TLS 1.3 with its own key, on the local network or ZeroTier.
+The gateway starts an engine when a client asks for the radio and none is
+running, stops that engine once nobody holds it, and gives every engine call a
+deadline so a stalled engine cannot hang it. [gateway.md](gateway.md) is about
+running it, and [gateway-protocol.md](gateway-protocol.md) has what a client can
+do through it. The web app that `revenant-webgate` served to an iPhone from
+0.4.0 was removed on 2026-12-26.
 
 Signal identification ranks what it probes: viewed, strong and new detections
 first with a starvation bound, identification dwells ahead of re-looks, and

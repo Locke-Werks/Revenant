@@ -21,15 +21,11 @@ namespace revenant::ui {
 namespace {
 
 // The countdown's step, and how often the page looks for the things no event
-// tells it of: the old gateway, the files beside this one, the sign-in entry.
+// tells it of: the files beside this one, the sign-in entry.
 constexpr std::chrono::milliseconds kTick{1000};
 
 // How long a gateway started from here has to answer.
 constexpr qint64 kStartMs = 15'000;
-
-// The mutex revenant-webgate holds for the port it always serves;
-// tools/webgate/host.cpp, instance_name.
-constexpr wchar_t kOldGatewayMutex[] = L"Local\\Revenant-webgate-17700";
 
 [[nodiscard]] QString text(const std::string& utf8) { return QString::fromStdString(utf8); }
 
@@ -123,17 +119,14 @@ void PhonesModel::show(const std::vector<PhoneDevice>& devices, std::int64_t now
 // ---------------------------------------------------------------------------
 
 PhonesLink::PhonesLink(bool acting, QObject* parent)
-    : QObject(parent), acting_(acting), pipe_name_(gateway_pipe_name()),
-      old_mutex_(kOldGatewayMutex)
+    : QObject(parent), acting_(acting), pipe_name_(gateway_pipe_name())
 {
     if (const QString other = qEnvironmentVariable("REVENANT_GATEWAY_PIPE"); !other.isEmpty()) {
         stand_in_ = true;
         pipe_name_ = L"\\\\.\\pipe\\" + other.toStdWString();
-        old_mutex_ = L"Local\\" + other.toStdWString() + L"-webgate";
     }
     const std::filesystem::path here(QCoreApplication::applicationDirPath().toStdWString());
     gateway_ = (here / L"revenant-gateway.exe").make_preferred();
-    webgate_ = (here / L"revenant-webgate.exe").make_preferred();
 
     clock_.start();
     timer_.setInterval(kTick);
@@ -158,7 +151,6 @@ void PhonesLink::setWatching(bool on)
         link_ = GatewayLink::Connecting;
         start_problem_.clear();
         firewall_problem_.clear();
-        old_problem_.clear();
         sign_in_problem_.clear();
         show_devices();
         emit watchingChanged();
@@ -254,26 +246,12 @@ void PhonesLink::tick()
             start_problem_ = QStringLiteral("It was started and has not answered.");
         }
     }
-    if (const auto code = old_stop_.exited(); code.has_value()) {
-        old_stop_.forget();
-        if (*code != 0 && old_gateway_) {
-            old_problem_ = QStringLiteral("It did not stop. End revenant-webgate.exe in Task "
-                                          "Manager instead.");
-        }
-    }
     emit changed();
 }
 
 void PhonesLink::look_around()
 {
     gateway_beside_ = is_file(gateway_);
-    webgate_beside_ = is_file(webgate_);
-    if (acting_ || stand_in_) {
-        old_gateway_ = mutex_exists(old_mutex_);
-        if (!old_gateway_) {
-            old_problem_.clear();
-        }
-    }
     if (acting_) {
         const RunEntry entry = read_run_entry(kGatewayRunValue);
         sign_in_ = run_command_starts(entry.command, gateway_.wstring());
@@ -414,15 +392,6 @@ void PhonesLink::startGateway()
     }
     start_problem_ = text(started_.start(gateway_, {}));
     started_ms_ = clock_.elapsed();
-    emit changed();
-}
-
-void PhonesLink::stopOldGateway()
-{
-    if (!acting_ || old_stop_.started()) {
-        return;
-    }
-    old_problem_ = text(old_stop_.start(webgate_, L"--stop"));
     emit changed();
 }
 

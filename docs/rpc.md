@@ -2292,21 +2292,19 @@ Client says `still queued after N s behind another call the engine has not
 answered`.
 
 The desktop uses the same Client and so the same deadlines; nothing under
-`ui/` opens a scope. The gateway's `tools/webgate/phone_hub.cpp` does, and
-`tools/webgate/dispatch.h` lists the phone commands whose engine calls may take
-up to `rpc::kSlowCallDeadline`, which run off the gateway's event loop.
-`revenant-gateway`, the separate gateway for paired clients, is a client of the
-engine on loopback too; `is_slow_op` in `tools/gateway/wire.h` is its list.
+`ui/` opens a scope. `revenant-gateway`, a client of the engine on loopback,
+does in `tools/gateway/radio.cpp`, and `is_slow_op` in `tools/gateway/wire.h`
+lists the commands whose engine calls may take up to `rpc::kSlowCallDeadline`,
+which run on a thread of their own.
 
 TimedOut is not Disconnected. The connection may be fine and the engine busy,
 so a poll skips a turn, and a supervisor decides how many in a row mean gone
 (the liveness probe takes three, `kProbeTimeoutsDown`, in both
-`tools/webgate/engine_link.h` and `ui/models/engine_link.cpp`). The category is raised by the
-client alone and never crosses the wire.
+`tools/gateway/base/engine_link.h` and `ui/models/engine_link.cpp`). The
+category is raised by the client alone and never crosses the wire.
 
-Tested by `tests/rpc/test_rpc_deadline.cpp` and
-`tests/webgate/test_engine_stall.cpp`, against `tests/rpc/stall_engine.h`, an
-engine stand-in that stops answering on cue.
+Tested by `tests/rpc/test_rpc_deadline.cpp`, against `tests/rpc/stall_engine.h`,
+an engine stand-in that stops answering on cue.
 
 ## Backpressure
 
@@ -2558,11 +2556,11 @@ lease joins one "unknown client" lease and keeps working until it says who it
 is.
 
 **The lease is joined by holder text, across connections.** The spec says a
-lease belongs to one connection, and that webgate's phone sessions share one.
-They do not: every `rpc::Client` is its own connection, and webgate makes one
-per phone. So a claim with the holder text of the current lease joins it from
-any connection, and a takeover closes every connection carrying one of the
-old holder's sessions.
+lease belongs to one connection, and that the sessions of the web gateway, since
+removed, share one. They did not: every `rpc::Client` is its own connection.
+So a claim with the holder text of the current lease joins it from any
+connection, and a takeover closes every connection carrying one of the old
+holder's sessions.
 
 **It ends when the holder's last claiming session goes**, which includes every
 connection carrying one closing, a crash included, or on a takeover. Never on
@@ -2935,7 +2933,7 @@ run or a refused reopen, shows the radio panel. An engine somebody started
 themselves is never touched: nothing is started while anything answers on the
 port, and no radio is reopened on an engine the window did not start.
 `core/launch/engine_start.h` has the rules and `core/launch/engine_launcher.cpp`
-the process; they live in `core/launch` so the phone gateway shares them, and
+the process; they live in `core/launch` so `revenant-gateway` shares them, and
 `ui/models/engine_start.h` and `ui/models/engine_launcher.h` forward to them. `ServerOptions::port` in the
 library stays at zero, which is what the suite needs.
 

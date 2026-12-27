@@ -78,7 +78,7 @@ https://github.com/Locke-Werks/Revenant/releases.
 # What the person installing gets asked
 # ---------------------------------------------------------------------------
 #
-# Two options. Each one is a checkbox, a command-line switch, a manifest key and
+# One option. Each one is a checkbox, a command-line switch, a manifest key and
 # a thing to keep spelled the same across versions, so the bar for adding
 # another is that the product genuinely wants it either way.
 #
@@ -92,16 +92,6 @@ id      = "desktop_shortcut"
 label   = "Put a Revenant shortcut on the desktop"
 detail  = "The Start Menu entry is created either way."
 default = false
-
-# The phone gateway at sign-in. On by default because the owner asked for it,
-# 2026-11-03: "gateway should start at windows login." It costs nothing idle:
-# the gateway starts no engine until a phone connects and stops the one it
-# started once no phone holds it (docs/webgate.md, "Cold start").
-[[options]]
-id      = "gateway_at_signin"
-label   = "Start the Revenant phone gateway when anyone signs in"
-detail  = "Runs in the background with no window. The radio and GPU are used only while a phone is connected."
-default = true
 
 # NO OPTION FOR THE PAIRED GATEWAY, revenant-gateway.exe, AT SIGN-IN.
 #
@@ -125,7 +115,7 @@ fail = "Revenant needs Windows 11. This machine reports an older build."
 
 [[preflight]]
 # 160.1 MB extracted, measured 2026-11-02 by scripts/stage-payload.ps1 with the
-# web gateway and its web app in the payload, plus the installer's own copy of
+# web app since removed in the payload, plus the installer's own copy of
 # the container and the rollback journal beside it. 512 MB is that with room
 # for a payload that grows before anyone revisits the number, and it is small
 # enough that no real machine fails it by surprise.
@@ -143,8 +133,7 @@ fail  = "Revenant needs about 512 MB free on the install volume."
 # The hook route needs a payload member that stops the product, depends on
 # nothing but the operating system and itself, and is signed before staging.
 # For the engine and the desktop no such binary exists, so the preflight route
-# it is. The two gateways are the exception: they can stop themselves, see
-# Hooks.
+# it is. The gateway is the exception: it can stop itself, see Hooks.
 #
 # A RUNNING COPY IS A REFUSAL, NOT AN OFFER. restart_manager = true sets a
 # `recoverable` flag on the outcome and nothing in the stub reads it: there is
@@ -167,8 +156,8 @@ name            = "revenant-engine.exe"
 restart_manager = true
 fail            = "The Revenant engine is running. Close it and the install can continue."
 
-# NO PREFLIGHT FOR EITHER GATEWAY: the pre_install hooks below stop them.
-# They run from sign-in with no window, so a refusal would send everyone
+# NO PREFLIGHT FOR THE GATEWAY: the pre_install hook below stops it.
+# It runs in the background with no window, so a refusal would send everyone
 # upgrading to Task Manager. docs/config-schema.md says to pick one of the
 # preflight and the hook, because the preflight refuses before any hook runs.
 
@@ -211,58 +200,21 @@ target = '{InstallDir}\revenant-ui.exe'
 name   = "Revenant"
 when   = "desktop_shortcut"
 
-[[actions]]
-type   = "shortcut"
-target = '{InstallDir}\revenant-webgate.exe'
-name   = "Revenant phone gateway"
-
 # NO "PAIR A PHONE" ENTRY. `revenant-ui.exe --pair` opens the pairing window,
 # but a Forge shortcut has target, where and name and no arguments
 # (docs/config-schema.md, [[actions]]), so an entry could only open the client.
 # The client has pairing on its Phones and tablets page. That page also starts
 # revenant-gateway.exe, so it gets no entry of its own.
 
-# THE PHONE GATEWAY AT SIGN-IN, AND WHY HKLM RUN.
-#
-# HKLM\...\Run starts the program at every user's sign-in, as that user, in
-# their session. That is the shape the gateway needs: it reads the signed-in
-# person's engine token and desktop settings under their own %LOCALAPPDATA%
-# and HKCU, and its single-instance mutex is per session (Local\). HKCU\...\Run
-# is not an option from here: this installer runs elevated, and under
-# over-the-shoulder UAC HKCU is the administrator's hive, not the person's.
-# The value is the quoted path, because Program Files has a space in it.
-# Captured before writing and removed on uninstall like every action.
-[[actions]]
-type       = "registry_write"
-hive       = "HKLM"
-key        = 'Software\Microsoft\Windows\CurrentVersion\Run'
-name       = "Revenant phone gateway"
-value      = '"{InstallDir}\revenant-webgate.exe"'
-value_type = "sz"
-when       = "gateway_at_signin"
-
 # NO SERVICE. The engine holds a GPU context and a radio, and a machine-wide
 # service would hold both against whoever is logged in. The engine is started
-# by the desktop, or by the phone gateway when a phone connects and nothing
-# else has one running; the gateway runs per sign-in session, not as a
-# service, and stops the engine it started once no phone holds it. With two
-# people signed in at once, the first one's gateway holds ports 17700 and
-# 17701 and the second one's fails to bind them and exits, saying so in its
-# log: phones reach the first person's gateway, signed in or disconnected.
-# The engine's port and lease arbitrate the radio, as they do between the
-# desktop and a phone.
-#
-# NO FIREWALL RULE FOR THE PHONE GATEWAY. The paired gateway's rules are
-# another matter: it writes them itself, from the hooks below.
-#
-# revenant-webgate.exe and its web/ directory ride in the payload beside the
-# engine, and it listens on 0.0.0.0:17700 and 17701. Forge has no firewall
-# action, and a hook can only run a digest-pinned payload member, so adding a
-# rule would mean shipping and signing a helper exe whose only job is to run
-# netsh. The gateway's first start, at the next sign-in or from the Start
-# menu, raises Windows' own "allow access" prompt, which offers Private
-# networks by default; docs/webgate.md gives the netsh line for a machine
-# where that prompt was dismissed or never appears.
+# by the desktop, or by the gateway when a paired client asks for the radio and
+# nothing else has one running; the gateway runs per sign-in session, not as a
+# service, and stops the engine it started once nobody holds it. With two
+# people signed in at once, the first one's gateway holds port 17702 and the
+# second one's says in its log that it cannot listen, and tries again. The
+# engine's port and lease arbitrate the radio, as they do between the desktop
+# and a paired client.
 #
 # NO FILE ASSOCIATIONS. The file source reads SigMF and RIFF WAV recordings, and
 # .wav belongs to whatever a person already plays audio with. Registering it,
@@ -273,23 +225,21 @@ when       = "gateway_at_signin"
 # Hooks
 # ---------------------------------------------------------------------------
 #
-# STOPPING BOTH GATEWAYS, AND THE PAIRED GATEWAY'S FIREWALL RULES.
+# STOPPING THE GATEWAY, AND THE WEB GATEWAY OF AN EARLIER VERSION.
 #
-# The phone gateway first.
-#
-# `revenant-webgate.exe --stop` sets each running gateway's own stop event,
+# `revenant-gateway.exe --stop` sets each running gateway's own stop event,
 # in that gateway's session, after checking the event's owner is that
-# gateway's account, then waits up to 10 s for each revenant-webgate.exe on
-# the machine to exit and terminates any still running (tools/webgate/host.h).
-# A gateway exiting, or terminated, ends any engine it started through its Job
+# gateway's account, then waits up to 10 s for each revenant-gateway.exe on
+# the machine to exit and terminates any still running
+# (tools/gateway/base/host.h). It then does the same for revenant-webgate.exe,
+# which served a web page to a phone up to 0.12.0 and started at sign-in. A
+# gateway exiting, or terminated, ends any engine it started through its Job
 # object, so the engine's files are released too; an engine somebody else
 # started is still the preflight's to refuse.
 #
 # pre_install, so it runs before any file is swapped. That phase places this
 # one binary first and runs it from the install directory, so it must load
-# nothing from the payload: dumpbin /dependents on revenant-webgate.exe, ci
-# preset, 2026-11-03, lists bcrypt, SHELL32, ADVAPI32, IPHLPAPI, WS2_32,
-# CRYPT32, MFPlat, ole32, KERNEL32 and USER32, all Windows, and the CRT and
+# nothing from the payload: it imports Windows' own DLLs only, and the CRT and
 # OpenSSL are linked statically. On a fresh install there is nothing to stop
 # and it exits 0. On an upgrade the copy placed first is the new one, which is
 # what --stop needs: the signal is the same name in every version that has it.
@@ -302,23 +252,15 @@ when       = "gateway_at_signin"
 # vital on install: a gateway still running when the files are replaced keeps
 # the old image, and its engine the old engine. Refusing is the better
 # failure; the hook's output says how many were left.
-[[hooks.pre_install]]
-id         = "stop-phone-gateway"
-run        = "payload:revenant-webgate.exe"
-args       = ["--stop"]
-sha256     = "auto"
-timeout_ms = 30000
-vital      = true
-
-# The paired gateway, for the same reasons: its --stop behaves as the phone
-# gateway's does. It too runs before the rest of the payload is on disk, so it
-# must load nothing but Windows' own DLLs.
+#
+# 60 s, because each of the two programs may take the 10 s and then some for
+# the ones that have to be terminated.
 [[hooks.pre_install]]
 id         = "stop-paired-gateway"
 run        = "payload:revenant-gateway.exe"
 args       = ["--stop"]
 sha256     = "auto"
-timeout_ms = 30000
+timeout_ms = 60000
 vital      = true
 
 # THE FIREWALL RULES. revenant-gateway.exe listens on TCP 17702 on the local
@@ -343,23 +285,36 @@ sha256     = "auto"
 timeout_ms = 30000
 vital      = false
 
+# WHAT AN EARLIER VERSION INSTALLED FOR THE PHONE'S WEB PAGE.
+#
+# Up to 0.12.0 this file declared revenant-webgate.exe, its web/ folder, a
+# Start menu entry and an HKLM Run value, "Revenant phone gateway". Forge does
+# not take away what a new version stops declaring: run_install never reads the
+# previous install.manifest, and the manifest it writes no longer lists them,
+# so an uninstall would leave them as well. This hook removes exactly those,
+# by name and only where they are that program's
+# (tools/gateway/web_gateway_removal.h), and on a fresh install finds nothing
+# and exits 0. The per-user switch "Revenant gateway" is not among them.
+#
+# Last, because a rollback cannot undo it. Not vital: a leftover it could not
+# remove is a warning, not a reason to refuse the version that replaces it.
+[[hooks.post_install]]
+id         = "remove-web-gateway"
+run        = "payload:revenant-gateway.exe"
+args       = ["remove-web-gateway"]
+sha256     = "auto"
+timeout_ms = 30000
+vital      = false
+
 # The uninstaller cannot delete an image that is running. Not vital in effect
 # (an uninstall never stops for a hook), but vital so a deployment tool sees
 # a dirty removal in the exit code.
-[[hooks.pre_uninstall]]
-id         = "stop-phone-gateway"
-run        = "payload:revenant-webgate.exe"
-args       = ["--stop"]
-sha256     = "auto"
-timeout_ms = 30000
-vital      = true
-
 [[hooks.pre_uninstall]]
 id         = "stop-paired-gateway"
 run        = "payload:revenant-gateway.exe"
 args       = ["--stop"]
 sha256     = "auto"
-timeout_ms = 30000
+timeout_ms = 60000
 vital      = true
 
 # Finding no rules to remove is success. Not vital, so a machine that refused

@@ -309,13 +309,6 @@ void PhonesPipe::send(std::string line)
 // Programs
 // ---------------------------------------------------------------------------
 
-bool mutex_exists(const std::wstring& name)
-{
-    const Handle mutex(OpenMutexW(SYNCHRONIZE, FALSE, name.c_str()));
-    // One this process may not open is there all the same.
-    return mutex || GetLastError() == ERROR_ACCESS_DENIED;
-}
-
 bool raised_by_uac()
 {
     HANDLE raw = nullptr;

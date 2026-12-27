@@ -1,4 +1,4 @@
-// The launch rules live in core/launch so webgate shares them; this keeps the
+// The launch rules live in core/launch so the gateway shares them; this keeps the
 // Qt client's unqualified names and include path working.
 
 #pragma once

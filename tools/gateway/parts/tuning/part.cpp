@@ -107,7 +107,7 @@ public:
     std::string_view name() const override { return "tuning"; }
     std::span<const Operation> operations() const override { return tuning_operations(); }
 
-    Answer<Outcome> run(const webgate::Command& command, Bench& bench) override
+    Answer<Outcome> run(const base::Command& command, Bench& bench) override
     {
         const auto vrx = static_cast<std::uint32_t>(*command.get_i64("vrx"));
         const bool on = *command.get_bool("on");
@@ -169,7 +169,7 @@ public:
     // and a fit still measuring is dropped. The same commands as in the
     // desktop's ui/models/receiver_link.cpp, whether or not they changed
     // anything. The gateway's own changes do not come here.
-    void commanded(Bench& bench, const webgate::Command& command, const Outcome&) override
+    void commanded(Bench& bench, const base::Command& command, const Outcome&) override
     {
         const bool filter = command.op == "setEdges" || command.op == "setBandwidth";
         if (!filter && command.op != "tune" && command.op != "setMode") {

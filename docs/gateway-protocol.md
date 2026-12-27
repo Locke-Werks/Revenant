@@ -4,9 +4,8 @@ This is the protocol between `revenant-gateway`, a process beside the Revenant
 engine, and a paired client: a phone, a tablet or any other program. It is
 written for anyone writing a client.
 
-It is separate from the web gateway, `revenant-webgate`, whose protocol is in
-`tools/webgate/protocol.h` and is not compatible with this one. The web gateway
-remains and has no pairing ([webgate.md](webgate.md)).
+[gateway.md](gateway.md) is about running the gateway: its options, its log, and
+when it starts and stops an engine.
 
 One client controls the radio at a time. The gateway owns the engine's token
 and talks to the engine on loopback. A client never sees the token and never

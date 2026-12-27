@@ -65,7 +65,7 @@ public:
 private:
     void answer(AdminClientId client, std::string_view text);
     [[nodiscard]] Answer<std::string> run(AdminClientId client, const std::string& op,
-                                          const webgate::Command& args);
+                                          const base::Command& args);
     [[nodiscard]] std::string status() const;
     [[nodiscard]] std::string device(const Device& d) const;
     [[nodiscard]] std::string items() const;

@@ -104,17 +104,10 @@ has been measured.
 
 ## Phone and one user at a time
 
-`revenant-webgate` serves a web app that an iPhone installs to the home
-screen and uses as a remote control: waterfall, tuning, receivers, decoded
-text, detections and audio, with the engine doing all the work. It is for a
-home network you trust and has no sign-in of its own; read the security
-section of [docs/webgate.md](docs/webgate.md) before running it. Android is
-not supported.
-
-`revenant-gateway` is a second, separate gateway for clients that pair with
+`revenant-gateway` is the way in for a phone or tablet app, which pairs with
 this computer by scanning a code the desktop shows. Every connection then
-proves its own key over TLS 1.3, on the local network or ZeroTier. The web app
-does not use it, and `revenant-webgate` remains and has no pairing.
+proves its own key over TLS 1.3, on the local network or ZeroTier.
+[docs/gateway.md](docs/gateway.md) is about running it, and
 [docs/gateway-protocol.md](docs/gateway-protocol.md) is the protocol, for
 anyone writing a client.
 
@@ -158,10 +151,8 @@ bug reports it cannot answer.
 for all users into `Program Files\Revenant`, so it asks for administrator
 rights, and adds a Start Menu entry for the client. Unattended, `/S`, with
 `/O:desktop_shortcut=on` for a desktop shortcut, which is off by default. The
-phone gateway starts at every sign-in unless `/O:gateway_at_signin=off`; it
-starts no engine until a phone connects. The installer also adds Windows
-Firewall rules for the gateway for paired clients, and uninstalling removes
-them.
+installer also adds Windows Firewall rules for the gateway, and uninstalling
+removes them.
 
 The Start Menu entry opens the client, and the client starts the engine
 beside it when none is answering on port 17690. Pick your radio in the
@@ -203,8 +194,8 @@ Using it:
 - [docs/noise.md](docs/noise.md), the impulse blanker, notches and noise reduction
 - [docs/calibration.md](docs/calibration.md), frequency correction, DC removal and I/Q correction
 - [docs/capture.md](docs/capture.md), rolling capture, search and replay
-- [docs/webgate.md](docs/webgate.md), the phone web app and its gateway
-- [docs/gateway-protocol.md](docs/gateway-protocol.md), the protocol of the gateway for paired clients
+- [docs/gateway.md](docs/gateway.md), running the gateway for paired phones and tablets
+- [docs/gateway-protocol.md](docs/gateway-protocol.md), the protocol it speaks to them
 - [docs/plugins.md](docs/plugins.md), engine plugins
 - [docs/ambe.md](docs/ambe.md), why DMR and D-STAR voice need a vocoder plugin
 - [docs/recordings.md](docs/recordings.md), the IQ recordings the engine reads

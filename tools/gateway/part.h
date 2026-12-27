@@ -28,8 +28,8 @@
 #include "tools/gateway/events.h"
 #include "tools/gateway/frames.h"
 #include "tools/gateway/wire.h"
-#include "tools/webgate/desktop_settings.h"
-#include "tools/webgate/display_sync.h"
+#include "tools/gateway/base/desktop_settings.h"
+#include "tools/gateway/base/display_sync.h"
 
 namespace revenant::gateway {
 
@@ -55,9 +55,9 @@ struct StatedValues {
 // What the desktop has set, read and never written. An empty reader is a
 // desktop that has set nothing, which is what the tests give.
 struct DesktopReaders {
-    webgate::DisplayValueReader display;
-    webgate::DisplayValueReader audio;
-    webgate::DesktopValueReader settings;
+    base::DisplayValueReader display;
+    base::DisplayValueReader audio;
+    base::DesktopValueReader settings;
 };
 
 // What the lane offers a part.
@@ -172,7 +172,7 @@ public:
     [[nodiscard]] virtual std::span<const Operation> operations() const = 0;
 
     // One of operations() that is not slow, its arguments already checked.
-    [[nodiscard]] virtual Answer<Outcome> run(const webgate::Command&, Bench&)
+    [[nodiscard]] virtual Answer<Outcome> run(const base::Command&, Bench&)
     {
         return refuse(code::kUnknownOp, "This gateway does not know that command.");
     }
@@ -186,7 +186,7 @@ public:
         // Empty: what `work` returned is the reply.
         std::function<Answer<Outcome>(Answer<std::string>, Bench&)> after;
     };
-    [[nodiscard]] virtual Answer<Job> begin(const webgate::Command&, Bench&)
+    [[nodiscard]] virtual Answer<Job> begin(const base::Command&, Bench&)
     {
         return refuse(code::kUnknownOp, "This gateway does not know that command.");
     }
@@ -212,7 +212,7 @@ public:
     virtual void receivers_changed(Bench&) {}
     virtual void receiver_gone(Bench&, std::uint32_t /*vrx*/, std::string_view /*cause*/) {}
     // The client's own command, or another part's, has been carried out.
-    virtual void commanded(Bench&, const webgate::Command&, const Outcome&) {}
+    virtual void commanded(Bench&, const base::Command&, const Outcome&) {}
 
     // openSource with an address that names no radio. Nothing when this part does
     // not know such addresses either; else what to give the engine, or why not.

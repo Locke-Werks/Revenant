@@ -167,7 +167,7 @@ endif()
 # ---------------------------------------------------------------------------
 # The client
 # ---------------------------------------------------------------------------
-# Engine launch rules and launcher, shared with webgate. Its own binary dir
+# Engine launch rules and launcher, shared with the gateway. Its own binary dir
 # because this project is not the tree it lives in.
 add_subdirectory("${REVENANT_SOURCE_DIR}/core/launch" "${CMAKE_CURRENT_BINARY_DIR}/launch")
 

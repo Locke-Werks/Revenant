@@ -23,7 +23,7 @@ namespace revenant::gateway {
 struct LibraryConfig {
     // The desktop's groups `recordings` and `capture`. Empty: DesktopReaders::
     // settings, which on a real desktop does not read these two.
-    webgate::DesktopValueReader read;
+    base::DesktopValueReader read;
     // Stores one text in the group `capture`. Empty: captureSettings changes
     // nothing and says so.
     std::function<Status(std::string_view name, const std::string& value)> write;
@@ -44,7 +44,7 @@ public:
     // An empty reader is a desktop that has set nothing, so no capture.
     // `settings` is DesktopReaders::settings, for the desktop's audio switch.
     explicit EngineCapture(const LibraryConfig& desktop = {},
-                           webgate::DesktopValueReader settings = {});
+                           base::DesktopValueReader settings = {});
     // The client's own choice of 96 kHz audio, or nothing for the desktop's.
     void choose_high_rate_audio(std::optional<bool> own);
     // For the engine about to start.
@@ -52,8 +52,8 @@ public:
     [[nodiscard]] std::optional<launch::CaptureChoice> running() const;
 
 private:
-    webgate::DesktopValueReader read_;
-    webgate::DesktopValueReader settings_;
+    base::DesktopValueReader read_;
+    base::DesktopValueReader settings_;
     std::string default_folder_;
     mutable std::mutex mutex_;
     std::optional<bool> own_high_rate_;

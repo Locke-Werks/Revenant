@@ -1,7 +1,7 @@
 // Digital voice, calls, talkgroups and trunk following.
 //
 // WHAT IS THE DESKTOP'S. Which detections get a receiver (models/dv_spawn.h and
-// voice_spawn.h, through tools/webgate/dv_feed.h), how decoded messages become
+// voice_spawn.h, through tools/gateway/base/dv_feed.h), how decoded messages become
 // calls (models/call_log.h), and how the rule and alias texts are read. Here is
 // what the desktop's window does around them.
 //

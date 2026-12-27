@@ -11,7 +11,7 @@
 #include "tools/gateway/parts/voice/aliases.h"
 #include "tools/gateway/parts/voice/call_rows.h"
 #include "tools/gateway/parts/voice/rules.h"
-#include "tools/webgate/dv_feed.h"
+#include "tools/gateway/base/dv_feed.h"
 
 namespace revenant::gateway {
 
@@ -35,8 +35,8 @@ constexpr std::size_t kMostRefused = 256;
 
 constexpr Argument kSwitch[] = {kOn};
 constexpr Argument kTrunkFollow[] = {
-    kVrx, kOn, {"maxFollowers", Kind::Whole, kOptional, webgate::kMinFollowers,
-                webgate::kMaxFollowers}};
+    kVrx, kOn, {"maxFollowers", Kind::Whole, kOptional, base::kMinFollowers,
+                base::kMaxFollowers}};
 constexpr Argument kSetTrunkRules[] = {
     {"allow", Kind::Label, kOptional, 0, static_cast<double>(kMostRuleBytes)},
     {"deny", Kind::Label, kOptional, 0, static_cast<double>(kMostRuleBytes)},
@@ -285,7 +285,7 @@ public:
         std::erase_if(refused_, [&](const Refused& r) { return now_ >= r.until; });
         std::size_t tried = 0;
         if (auto_dv_) {
-            const auto pass = webgate::plan_auto_dv(list.detections, placed(bench), spawned_,
+            const auto pass = base::plan_auto_dv(list.detections, placed(bench), spawned_,
                                                     covered(dv_dismissed_), std::nullopt);
             for (const std::uint64_t vrx : pass.retire) {
                 if (bench.close(static_cast<std::uint32_t>(vrx), "callEnded",
@@ -304,7 +304,7 @@ public:
         }
         if (auto_voice_) {
             // Second, so that a receiver from above covers its frequency.
-            for (const ui::VoiceSpawn& spawn : webgate::plan_auto_voice(
+            for (const ui::VoiceSpawn& spawn : base::plan_auto_voice(
                      list.detections, placed(bench), covered(voice_dismissed_))) {
                 if (tried++ >= kMostOpenedAtOnce) {
                     break;
@@ -342,9 +342,9 @@ private:
 
     // ---- Receivers
 
-    [[nodiscard]] static std::vector<webgate::PlacedReceiver> placed(const Bench& bench)
+    [[nodiscard]] static std::vector<base::PlacedReceiver> placed(const Bench& bench)
     {
-        std::vector<webgate::PlacedReceiver> out;
+        std::vector<base::PlacedReceiver> out;
         for (const Bench::Placed& p : bench.all()) {
             out.push_back({p.receiver->vrx, static_cast<double>(p.receiver->hz)});
         }
@@ -587,7 +587,7 @@ private:
         // Compared each time and not sent once, as the desktop does, so what
         // another program changed is put back.
         const rpc::TrunkRuleSet wanted = engine_rules(rules_);
-        if (!webgate::same_trunk_rules(status->rules, wanted)) {
+        if (!base::same_trunk_rules(status->rules, wanted)) {
             static_cast<void>(bench.client()->set_trunk_rules(wanted));
         }
         if (status->max_followers != follow_->max_followers) {
@@ -667,12 +667,12 @@ private:
             const auto [end, error] =
                 std::from_chars(own->data(), own->data() + own->size(), count);
             if (error == std::errc() && end == own->data() + own->size()) {
-                return webgate::clamp_followers(count);
+                return base::clamp_followers(count);
             }
         }
-        return webgate::clamp_followers(webgate::read_desktop_settings(bench.desktop().settings)
+        return base::clamp_followers(base::read_desktop_settings(bench.desktop().settings)
                                             .trunk_max_followers.value_or(
-                                                webgate::kDefaultMaxFollowers));
+                                                base::kDefaultMaxFollowers));
     }
 
     // ---- What the client is told
@@ -730,7 +730,7 @@ private:
     std::optional<Follow> follow_;
     // The engine's number for its receiver.
     std::uint64_t followed_ = 0;
-    std::uint32_t max_followers_ = webgate::kDefaultMaxFollowers;
+    std::uint32_t max_followers_ = base::kDefaultMaxFollowers;
     TrunkState trunk_;
     TrunkRules rules_;
     std::optional<TrunkRules> told_rules_;

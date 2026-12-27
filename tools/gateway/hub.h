@@ -29,10 +29,10 @@
 #include "tools/gateway/pictures.h"
 #include "tools/gateway/radio.h"
 #include "tools/gateway/sound.h"
-#include "tools/webgate/desktop_settings.h"
-#include "tools/webgate/display_sync.h"
-#include "tools/webgate/engine_link.h"
-#include "tools/webgate/voice_gain.h"
+#include "tools/gateway/base/desktop_settings.h"
+#include "tools/gateway/base/display_sync.h"
+#include "tools/gateway/base/engine_link.h"
+#include "tools/gateway/base/voice_gain.h"
 
 namespace revenant::gateway {
 
@@ -89,7 +89,7 @@ public:
     std::chrono::milliseconds tick(Clock::time_point now);
 
     // The engine link's state, brought to the loop.
-    void on_link(webgate::LinkState state, const std::string& detail);
+    void on_link(base::LinkState state, const std::string& detail);
     // A device that is no longer paired.
     void revoked(const std::string& device);
     // One the desktop gave another name.
@@ -219,17 +219,17 @@ private:
     void notify();
 
     // ---- Commands
-    [[nodiscard]] Respond begin(const Seat& seat, const webgate::Command& command);
-    void run(Seat& seat, const webgate::Command& command);
-    void run_radio(const webgate::Command& command, Respond respond);
+    [[nodiscard]] Respond begin(const Seat& seat, const base::Command& command);
+    void run(Seat& seat, const base::Command& command);
+    void run_radio(const base::Command& command, Respond respond);
     void list_sources(const Seat& seat, Respond respond);
-    [[nodiscard]] Answer<std::string> set_view(Seat& seat, const webgate::Command& command);
-    [[nodiscard]] Answer<std::string> set_mix(Seat& seat, const webgate::Command& command);
-    [[nodiscard]] Answer<std::string> set_audio(Seat& seat, const webgate::Command& command);
-    [[nodiscard]] Answer<std::string> set_passband(Seat& seat, const webgate::Command& command);
-    [[nodiscard]] Answer<std::string> set_setting(Seat& seat, const webgate::Command& command);
+    [[nodiscard]] Answer<std::string> set_view(Seat& seat, const base::Command& command);
+    [[nodiscard]] Answer<std::string> set_mix(Seat& seat, const base::Command& command);
+    [[nodiscard]] Answer<std::string> set_audio(Seat& seat, const base::Command& command);
+    [[nodiscard]] Answer<std::string> set_passband(Seat& seat, const base::Command& command);
+    [[nodiscard]] Answer<std::string> set_setting(Seat& seat, const base::Command& command);
     [[nodiscard]] Answer<std::string> label_source(const Seat& seat,
-                                                   const webgate::Command& command);
+                                                   const base::Command& command);
     [[nodiscard]] Receiver with_mix(Receiver receiver) const;
     [[nodiscard]] const Receiver* receiver(std::uint32_t vrx) const;
     [[nodiscard]] std::vector<MixItem> mix_items() const;
@@ -249,8 +249,8 @@ private:
     HubTiming timing_;
     DeviceStore& devices_;
     DesktopReaders desktop_;
-    webgate::DisplaySettingsSource display_;
-    webgate::VoiceGainSource voice_;
+    base::DisplaySettingsSource display_;
+    base::VoiceGainSource voice_;
     std::function<void()> changed_;
 
     std::map<std::string, std::unique_ptr<Seat>> seats_;  // by device

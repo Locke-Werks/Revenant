@@ -231,7 +231,7 @@ public:
     std::string_view name() const override { return "rds"; }
     std::span<const Operation> operations() const override { return rds_operations(); }
 
-    Answer<Outcome> run(const webgate::Command& command, Bench& bench) override
+    Answer<Outcome> run(const base::Command& command, Bench& bench) override
     {
         const auto vrx = static_cast<std::uint32_t>(*command.get_u64("vrx"));
         const rpc::RdsRegion region = *region_from(*command.get_string("region"));

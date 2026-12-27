@@ -83,7 +83,7 @@ public:
     std::string_view name() const override { return "plugins"; }
     std::span<const Operation> operations() const override { return plugins_operations(); }
 
-    Answer<Job> begin(const webgate::Command& command, Bench&) override
+    Answer<Job> begin(const base::Command& command, Bench&) override
     {
         if (command.op == "listVocoders") {
             return Job{.work = [](rpc::Client& client) -> Answer<std::string> {
@@ -174,7 +174,7 @@ public:
 
     // The voice part refuses plugins while Auto DV is on and allows them when it
     // ends, which is not what a client that refused them itself wants.
-    void commanded(Bench& bench, const webgate::Command& command, const Outcome& outcome) override
+    void commanded(Bench& bench, const base::Command& command, const Outcome& outcome) override
     {
         if (command.op != "autoDv" && command.op != "trunkFollow") {
             return;

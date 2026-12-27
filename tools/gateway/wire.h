@@ -14,13 +14,13 @@
 
 #include "core/error.h"
 #include "tools/gateway/engine_words.h"
-#include "tools/webgate/protocol.h"
+#include "tools/gateway/base/protocol.h"
 
 namespace revenant::gateway {
 
-using webgate::JsonObject;
-using webgate::json_number;
-using webgate::json_string;
+using base::JsonObject;
+using base::json_number;
+using base::json_string;
 
 inline constexpr int kProtocolVersion = 1;
 inline constexpr int kOldestProtocolVersion = 1;
@@ -65,7 +65,7 @@ using Answer = std::expected<T, Refusal>;
 [[nodiscard]] Refusal unsaved_refusal(const Error& error);
 
 struct ParsedCommand {
-    webgate::Command command;
+    base::Command command;
     // Set for an operation this gateway does not serve.
     std::optional<Refusal> refusal;
 };
@@ -77,12 +77,12 @@ struct ParsedCommand {
 
 // A JSON object that is not a command, to read its members with a command's
 // getters. Nothing when it is not an object.
-[[nodiscard]] std::optional<webgate::Command> as_args(std::string_view json);
+[[nodiscard]] std::optional<base::Command> as_args(std::string_view json);
 
 [[nodiscard]] std::string ok_reply(std::uint64_t id, std::string_view result_json = "{}");
 [[nodiscard]] std::string error_reply(std::uint64_t id, const Refusal& refusal);
 
-using webgate::event;
+using base::event;
 
 // A number as a decimal string: track ids, sample indices, byte counts and
 // nanoseconds, which a JSON number would round past 2^53.

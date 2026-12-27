@@ -89,14 +89,14 @@ Expected<ParsedCommand> parse_client_message(std::string_view json)
             out.refusal = Refusal{code::kBadArgs, "args must be an object."};
             return out;
         }
-        out.command.args = webgate::JsonArgs(std::move(args));
+        out.command.args = base::JsonArgs(std::move(args));
         return out;
     } catch (const kj::Exception&) {
         return fail("the message is not JSON");
     }
 }
 
-std::optional<webgate::Command> as_args(std::string_view json)
+std::optional<base::Command> as_args(std::string_view json)
 {
     auto parsed =
         parse_client_message(R"({"id":1,"op":"args","args":)" + std::string(json) + "}");
@@ -108,7 +108,7 @@ std::optional<webgate::Command> as_args(std::string_view json)
 
 std::string ok_reply(std::uint64_t id, std::string_view result_json)
 {
-    return webgate::ok_reply(id, result_json);
+    return base::ok_reply(id, result_json);
 }
 
 std::string error_reply(std::uint64_t id, const Refusal& refusal)

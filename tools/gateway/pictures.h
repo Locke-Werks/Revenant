@@ -25,7 +25,7 @@
 #include "core/rpc/types.h"
 #include "tools/gateway/frames.h"
 #include "tools/gateway/out_queue.h"
-#include "tools/webgate/spectrum_reducer.h"
+#include "tools/gateway/base/spectrum_reducer.h"
 
 namespace revenant::gateway {
 
@@ -51,7 +51,7 @@ void place_in_band(rpc::DetectionList& list, std::int64_t source_center_hz,
 // One row of a view: the greatest bin under each pixel, and in the trace the
 // mean power. 0 is a pixel outside the bins; the rest use 1 to 255.
 [[nodiscard]] SpectrumRow make_row(std::span<const float> power_db, double first_bin_hz,
-                                   double bin_hz, const webgate::View& view, bool with_trace);
+                                   double bin_hz, const base::View& view, bool with_trace);
 
 // The receiver's frame as a row. source_center_hz is what the frame's bins are
 // counted from.
@@ -63,7 +63,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     struct View {
-        webgate::View at;
+        base::View at;
         double max_rate = 60.0;
     };
 

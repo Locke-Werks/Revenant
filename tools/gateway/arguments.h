@@ -18,7 +18,7 @@
 
 namespace revenant::gateway {
 
-using webgate::Command;
+using base::Command;
 
 enum class Kind : std::uint8_t {
     Whole,    // a whole number in [least, most]

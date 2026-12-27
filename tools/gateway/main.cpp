@@ -31,6 +31,9 @@
 
 #include "models/recording_folder.h"
 #include "tools/gateway/admin_wire.h"
+#include "tools/gateway/base/desktop_settings.h"
+#include "tools/gateway/base/host.h"
+#include "tools/gateway/base/protocol.h"
 #include "tools/gateway/firewall.h"
 #include "tools/gateway/hub.h"
 #include "tools/gateway/parts/library/part.h"
@@ -39,19 +42,14 @@
 #include "tools/gateway/phones.h"
 #include "tools/gateway/server.h"
 #include "tools/gateway/settings.h"
-#include "tools/webgate/desktop_settings.h"
-#include "tools/webgate/host.h"
-#include "tools/webgate/protocol.h"
+#include "tools/gateway/web_gateway_removal.h"
 
 namespace {
 
 using namespace revenant::gateway;
-namespace webgate = revenant::webgate;
 using namespace std::chrono_literals;
 
 constexpr char kVersion[] = REVENANT_GATEWAY_VERSION;
-constexpr char kStopPrefix[] = "Revenant-gateway-stop-";
-constexpr wchar_t kImage[] = L"revenant-gateway.exe";
 
 struct Options {
     std::uint16_t port = kGatewayPort;
@@ -74,15 +72,19 @@ void usage()
         "       revenant-gateway --stop\n"
         "       revenant-gateway firewall add|remove\n"
         "       revenant-gateway sign-in off\n"
+        "       revenant-gateway remove-web-gateway\n"
         "  --port N            TCP port (default 17702)\n"
         "  --engine HOST:PORT  the engine (default 127.0.0.1:17690)\n"
         "  --token-file PATH   the engine's token (default: the engine's own)\n"
         "  --state-dir DIR     key, paired devices and log\n"
         "                      (default %LOCALAPPDATA%\\Revenant\\gateway)\n"
-        "  --stop              ask every running gateway to exit, waiting up to 10 s\n"
+        "  --stop              ask every running gateway to exit, waiting up to 10 s,\n"
+        "                      and the web gateway of an earlier version the same way\n"
         "  firewall add        write the inbound rules; needs elevation\n"
         "  firewall remove     take them away; needs elevation\n"
         "  sign-in off         do not start at this user's sign-in\n"
+        "  remove-web-gateway  clear away what an earlier version installed for the\n"
+        "                      phone's web page; needs elevation\n"
         "for tests:\n"
         "  --listen-loopback   listen on 127.0.0.1 and nothing else, and leave the\n"
         "                      firewall and the adapters unread\n"
@@ -252,7 +254,7 @@ void usage()
 {
     LibraryConfig out;
     if (!recording.empty()) {
-        webgate::JsonObject entry;
+        base::JsonObject entry;
         entry.add_string(revenant::ui::kRecentPathKey, utf8(recording.wstring()));
         out.read = [recent = "[" + entry.str() + "]"](std::string_view group,
                                                      std::string_view name) {
@@ -276,6 +278,17 @@ void usage()
         return 1;
     }
     return 0;
+}
+
+// Both, whatever became of the first: an upgrade from a version that had the
+// phone's web page may find either running, or both.
+[[nodiscard]] int stop_gateways()
+{
+    const int paired =
+        base::stop_running_gateways(10s, base::kStopEventPrefix, base::kGatewayImage);
+    const int web = base::stop_running_gateways(10s, base::kWebGatewayStopEventPrefix,
+                                                base::kWebGatewayImage);
+    return paired != 0 || web != 0 ? 1 : 0;
 }
 
 [[nodiscard]] int firewall_verb(const std::string& verb)
@@ -311,7 +324,7 @@ public:
         ended_ = true;
     }
 
-    class Process final : public webgate::EngineProcess {
+    class Process final : public base::EngineProcess {
     public:
         explicit Process(std::shared_ptr<EngineHandle> handle) : handle_(std::move(handle)) {}
         std::string start(const std::filesystem::path& exe, std::uint16_t port,
@@ -388,7 +401,7 @@ private:
     // hub waits in, and the loop everything posts to.
     Loop loop;
     PairingCode code;
-    std::unique_ptr<webgate::EngineLink> link;
+    std::unique_ptr<base::EngineLink> link;
     std::unique_ptr<Hub> hub;
     std::unique_ptr<Server> server;
     std::unique_ptr<Phones> phones;
@@ -399,7 +412,7 @@ private:
     LibraryConfig library =
         options.desktop ? desktop_library() : library_of(options.recording);
     const auto capture = std::make_shared<EngineCapture>(
-        library, options.desktop ? webgate::registry_desktop_reader() : webgate::DesktopValueReader());
+        library, options.desktop ? base::registry_desktop_reader() : base::DesktopValueReader());
     library.running = [capture, &link]() -> std::optional<revenant::launch::CaptureChoice> {
         return link->owns_engine() ? capture->running() : std::nullopt;
     };
@@ -413,7 +426,7 @@ private:
         std::fprintf(stderr, "revenant-gateway: %s\n", line.c_str());
     };
     const auto engine = std::make_shared<EngineHandle>(capture);
-    webgate::EngineLinkConfig link_config;
+    base::EngineLinkConfig link_config;
     link_config.address = options.engine_host;
     link_config.port = options.engine_port;
     link_config.token_path = options.token_file;
@@ -421,7 +434,7 @@ private:
     link_config.on_demand = true;
     link_config.reopen = [&hub](revenant::rpc::Client& client) { hub->reopen(client); };
     link_config.make_process = [engine] { return std::make_unique<EngineHandle::Process>(engine); };
-    link = std::make_unique<webgate::EngineLink>(link_config);
+    link = std::make_unique<base::EngineLink>(link_config);
 
     RadioConfig radio;
     radio.connect = [&link](revenant::rpc::LoginMode mode, const std::string& holder) {
@@ -441,11 +454,11 @@ private:
     };
     DesktopReaders desktop;
     if (options.desktop) {
-        desktop.display = webgate::registry_display_reader();
-        desktop.audio = webgate::registry_audio_reader();
-        desktop.settings = webgate::registry_desktop_reader();
+        desktop.display = base::registry_display_reader();
+        desktop.audio = base::registry_audio_reader();
+        desktop.settings = base::registry_desktop_reader();
         radio.first_source = [] {
-            return webgate::read_desktop_settings(webgate::registry_desktop_reader())
+            return base::read_desktop_settings(base::registry_desktop_reader())
                 .last_source.value_or("");
         };
     } else {
@@ -458,7 +471,7 @@ private:
                                     loop.post(std::move(task));
                                 },
                                 make_parts(std::move(library), std::move(memories)));
-    link->on_state([&loop, &hub](webgate::LinkState state, std::string detail) {
+    link->on_state([&loop, &hub](base::LinkState state, std::string detail) {
         loop.post([&hub, state, detail = std::move(detail)] { hub->on_link(state, detail); });
     });
 
@@ -543,12 +556,11 @@ private:
 
     auto stop = kj::newPromiseAndCrossThreadFulfiller<void>();
     auto* fulfiller = stop.fulfiller.get();
-    const webgate::StopWatch stop_watch(
+    const base::StopWatch stop_watch(
         [fulfiller] {
             std::printf("asked to stop: exiting\n");
             fulfiller->fulfill();
-        },
-        kStopPrefix);
+        });
     if (!stop_watch.watching()) {
         std::fprintf(stderr, "revenant-gateway: cannot watch for --stop; an upgrade will find "
                              "this gateway running\n");
@@ -592,7 +604,10 @@ int main(int argc, char** argv)
     // belongs to the gateway that is running.
     const std::string_view first = argc > 1 ? argv[1] : "";
     if (argc == 2 && first == "--stop") {
-        return webgate::stop_running_gateways(10s, kStopPrefix, kImage);
+        return stop_gateways();
+    }
+    if (argc == 2 && first == "remove-web-gateway") {
+        return remove_web_gateway(installed_web_gateway(this_program().parent_path()));
     }
     if (argc == 3 && first == "firewall") {
         return firewall_verb(argv[2]);
@@ -606,7 +621,7 @@ int main(int argc, char** argv)
     if (const auto code = parse(argc, argv, options)) {
         return *code;
     }
-    const webgate::OutputTee tee(options.state_dir / "gateway.log");
+    const base::OutputTee tee(options.state_dir / "gateway.log");
     SYSTEMTIME now{};
     GetLocalTime(&now);
     std::printf("---- revenant-gateway %s started %04u-%02u-%02u %02u:%02u:%02u, pid %lu\n",
@@ -615,9 +630,9 @@ int main(int argc, char** argv)
 
     // One for each sign-in session and port. Port 0 is any port, and two of
     // those never meet.
-    std::unique_ptr<webgate::SingleInstance> instance;
+    std::unique_ptr<base::SingleInstance> instance;
     if (options.port != 0) {
-        instance = webgate::SingleInstance::acquire("Local\\Revenant-gateway-" +
+        instance = base::SingleInstance::acquire("Local\\Revenant-gateway-" +
                                                     std::to_string(options.port));
         if (!instance) {
             std::printf("already running in this session on port %u; this copy exits\n",

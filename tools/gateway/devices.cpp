@@ -10,14 +10,14 @@
 #include <kj/string.h>
 
 #include "tools/gateway/admin_wire.h"
-#include "tools/webgate/protocol.h"
+#include "tools/gateway/base/protocol.h"
 
 namespace revenant::gateway {
 
 namespace {
 
 using capnp::JsonValue;
-using webgate::JsonObject;
+using base::JsonObject;
 
 constexpr std::string_view kPurpose = "devices";
 constexpr std::size_t kIdBytes = 16;
@@ -60,7 +60,7 @@ constexpr std::size_t kIdBytes = 16;
         }
         std::string settings = "{";
         for (const auto& [name, value] : d.settings) {
-            settings += (settings.size() > 1 ? "," : "") + webgate::json_string(name) + ":" + value;
+            settings += (settings.size() > 1 ? "," : "") + base::json_string(name) + ":" + value;
         }
         settings += '}';
         JsonObject o;
