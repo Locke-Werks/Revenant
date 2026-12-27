@@ -119,11 +119,16 @@ inline constexpr const char* kRpcTestEnginePluginOldAbi = R"($<TARGET_FILE:rv_te
                          rv_test_engine_plugin_oldabi)
     endif()
 
-    # One detection per talker on tools/siggen/voice.h's scene, which needs
-    # the scene library, built only where the tools are.
+    # One detection per talker on tools/siggen/voice.h's scene, and what the
+    # engine makes of a signal at the top of the band. Both need the scene
+    # library, built only where the tools are.
     if(TARGET revenant_siggen_scenes)
-        target_sources(revenant_rpc_tests PRIVATE test_rpc_detect_voice.cpp)
+        target_sources(revenant_rpc_tests PRIVATE
+            test_rpc_detect_voice.cpp
+            test_rpc_top_channel.cpp)
         target_link_libraries(revenant_rpc_tests PRIVATE revenant_siggen_scenes)
+        # For ui/models' Qt-free headers, which include each other from there.
+        target_include_directories(revenant_rpc_tests PRIVATE "${CMAKE_SOURCE_DIR}/ui")
     endif()
 
     revenant_apply_warnings(revenant_rpc_tests)
