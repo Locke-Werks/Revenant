@@ -21,6 +21,7 @@ add_library(revenant_gateway_core STATIC
     commands.cpp
     crypto.cpp
     devices.cpp
+    engine_words.cpp
     events.cpp
     frames.cpp
     opening.cpp

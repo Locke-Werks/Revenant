@@ -131,7 +131,7 @@ Answer<Receiver> FakeBench::change(std::uint32_t vrx,
     rpc::VrxParams params = it->second.params;
     edit(params);
     if (const auto set = engine.set_vrx_params(engine_ids.at(vrx), params); !set) {
-        return refuse(code::kRefused, set.error().message);
+        return std::unexpected(engine_refusal(set.error()));
     }
     it->second.params = params;
     it->second.hz = source_now.center_hz + params.center;
@@ -143,7 +143,7 @@ Answer<Receiver> FakeBench::open(rpc::VrxParams params, std::int64_t hz)
     params.center = hz - source_now.center_hz;
     const auto id = engine.add_vrx(params, rpc::VrxLifetime::Session);
     if (!id) {
-        return refuse(code::kRefused, id.error().message);
+        return std::unexpected(engine_refusal(id.error()));
     }
     Receiver r;
     r.vrx = next_vrx_++;

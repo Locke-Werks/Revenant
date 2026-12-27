@@ -41,7 +41,7 @@ void add_speech(Cases& cases)
     failed.enabled = true;
     failed.model_state = rpc::TranscriptionModelState::Failed;
     failed.model_name = "large-v3-turbo";
-    failed.detail = "the model could not be downloaded";
+    failed.detail = "The transcription does not work now. The gateway's log says why.";
     cases.event("transcriptionStatus failed", transcription_status_event(failed, {}));
 
     rpc::Transcript said;

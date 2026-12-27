@@ -391,7 +391,7 @@ private:
                     return path_below(root, old).has_value();
                 })) {
                 if (const auto kept = bench.keep(kKeptFolder, json_string(old)); !kept) {
-                    return Refusal{code::kRefused, kept.error().message};
+                    return unsaved_refusal(kept.error());
                 }
             }
         }
@@ -423,7 +423,7 @@ private:
                 for (const Change* back : done) {
                     static_cast<void>(config_.write(back->name, back->from));
                 }
-                return Refusal{code::kRefused, wrote.error().message};
+                return unsaved_refusal(wrote.error());
             }
             done.push_back(&change);
         }

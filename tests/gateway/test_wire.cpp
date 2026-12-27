@@ -158,6 +158,41 @@ TEST_CASE("The engine's failures become the protocol's codes", "[gateway][wire]"
           R"({"id":7,"ok":false,"error":{"code":"refused","message":"The tuner stops at 1766 MHz."}})");
 }
 
+TEST_CASE("What the engine says is worded for a person", "[gateway][wire]")
+{
+    const auto said = [](std::string_view raw) { return engine_refusal(Error(std::string(raw))).message; };
+    CHECK(said("set_vrx_params: remote exception: Engine::set_vrx_params: place: a notch at +0 Hz "
+               "from the carrier lands on no audio frequency in nfm: 0 to 0 Hz") ==
+          "A notch cannot be set at 0 Hz from the carrier: nothing there can be heard in NFM.");
+    CHECK(said("set_vrx_params: remote exception: Engine::set_vrx_params: place: the noise blanker "
+               "is not offered on wfm: x") ==
+          "The noise blanker cannot be used in WFM: there is no sound for it to work on.");
+    CHECK(said("set_vrx_params: remote exception: Engine::set_vrx_params: place: a noise blanker "
+               "threshold of 99 dB is outside [6, 40]") ==
+          "The noise blanker's threshold has to be between 6 and 40 dB.");
+    CHECK(said("subscribe_decoded: there is no decoder called \"x\"") ==
+          "The engine has no decoder called x.");
+
+    // One nobody has worded names the call and not the engine's insides.
+    CHECK(said("set_source_gain: remote exception: Rtl::gain: -9") ==
+          "The engine could not set the gain. The gateway's log says why.");
+    CHECK(said("remote exception: Engine::x: y") ==
+          "The engine refused that. The gateway's log says why.");
+    CHECK(engine_sentence("Engine::x: y", "The decoder stopped.") ==
+          "The decoder stopped. The gateway's log says why.");
+    CHECK(engine_sentence(Error("info: z", ErrorCategory::TimedOut)) ==
+          "The engine did not answer in time.");
+
+    // The gateway's own stay, and nothing stays nothing.
+    CHECK(engine_sentence("No radio is open.") == "No radio is open.");
+    CHECK(engine_sentence("").empty());
+
+    const Refusal unsaved = unsaved_refusal(Error("devices.json: access is denied"));
+    CHECK(unsaved.code == code::kRefused);
+    CHECK(unsaved.message ==
+          "This computer could not save the change. The gateway's log says why.");
+}
+
 TEST_CASE("Noise settings go over a receiver's own and leave the rest", "[gateway][commands]")
 {
     rpc::VrxParams params;

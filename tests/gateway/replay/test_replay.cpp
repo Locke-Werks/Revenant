@@ -229,7 +229,8 @@ TEST_CASE("A replay that cannot begin leaves everything live", "[gateway][replay
         const auto refused = rig.bench.send("startReplay", kStart);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().message ==
-              "A receiver could not move to the replay: no such receiver");
+              "A receiver could not move to the replay. The engine refused that. The gateway's "
+              "log says why.");
         // There, and back again.
         CHECK(rig.count("set_vrx_params " + std::to_string(rig.bench.engine_ids.at(first))) == 2);
         CHECK(rig.count("stop_timeshift_replay") == 1);

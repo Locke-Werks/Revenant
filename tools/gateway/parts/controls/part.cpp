@@ -546,7 +546,7 @@ private:
                 }
             }
             if (const auto done = bench.keep(kKeptNoise, json.str()); !done && !refusal) {
-                refusal = Refusal{code::kRefused, done.error().message};
+                refusal = unsaved_refusal(done.error());
             }
         }
         if (refusal) {
@@ -715,7 +715,7 @@ private:
         if (any) {
             show(bench);
             if (const auto done = bench.keep(kKeptDetection, kept_json()); !done) {
-                return refuse(code::kRefused, done.error().message);
+                return std::unexpected(unsaved_refusal(done.error()));
             }
         }
 

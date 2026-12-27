@@ -264,8 +264,7 @@ private:
             if (bench.kept(kLimits) != text) {
                 if (const auto saved = bench.keep(kLimits, text); !saved) {
                     return refuse(code::kRefused,
-                                  "It is in force now but could not be saved: " +
-                                      saved.error().message);
+                                  "It is in force now. " + unsaved_sentence(saved.error()));
                 }
             }
         }
@@ -343,7 +342,7 @@ private:
             const auto moved = bench.change(vrx, to_replay);
             if (!moved && moved.error().code != code::kGone) {
                 return Refusal{moved.error().code,
-                               "A receiver could not move to the replay: " +
+                               "A receiver could not move to the replay. " +
                                    moved.error().message};
             }
         }
@@ -371,7 +370,7 @@ private:
                 return live.error();
             }
             static_cast<void>(bench.close(
-                vrx, "engine", "It could not return to live: " + live.error().message));
+                vrx, "engine", "It could not return to live. " + live.error().message));
         }
         if (const auto stopped = bench.client()->stop_timeshift_replay(); !stopped) {
             return engine_refusal(stopped.error());

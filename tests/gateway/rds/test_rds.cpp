@@ -197,7 +197,8 @@ TEST_CASE("A receiver the engine will not read says why, and is asked again late
     rig.bench.engine.failing["rds_station"] = "too\nnarrow";
     rig.ticks(2);
     REQUIRE(rig.bench.told.size() == 1);
-    CHECK(has(rig.bench.told[0].whole, R"("refusal":"too narrow")"));
+    CHECK(has(rig.bench.told[0].whole,
+              R"("refusal":"The engine refused that. The gateway's log says why.")"));
     CHECK(has(rig.bench.told[0].whole, R"("state":"stopped")"));
 
     rig.bench.engine.failing.clear();
@@ -208,7 +209,8 @@ TEST_CASE("A receiver the engine will not read says why, and is asked again late
 
     rig.bench.engine.stations[rig.bench.engine_ids.at(vrx)].fault = "wrong rate";
     rig.ticks(12);
-    CHECK(has(rig.bench.states.at("rds:1"), R"("refusal":"wrong rate")"));
+    CHECK(has(rig.bench.states.at("rds:1"),
+              R"("refusal":"RDS cannot be read from this receiver. The gateway's log says why.")"));
 }
 
 TEST_CASE("A station is no more when its receiver goes or changes its mode", "[gateway][rds]")

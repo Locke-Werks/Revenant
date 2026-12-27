@@ -159,14 +159,14 @@ Answer<std::string> Phones::run(AdminClientId client, const std::string& op,
         }
         const auto kept = devices_.rename(*id, *name);
         if (!kept) {
-            return refuse(code::kRefused, kept.error().message);
+            return std::unexpected(unsaved_refusal(kept.error()));
         }
         hub_.renamed(*id, *kept);
         return JsonObject().add_string("device", *id).add_string("name", *kept).str();
     }
     if (op == "revoke" && id) {
         if (const auto removed = devices_.remove(*id); !removed) {
-            return refuse(code::kRefused, removed.error().message);
+            return std::unexpected(unsaved_refusal(removed.error()));
         }
         hub_.revoked(*id);
         return "{}";

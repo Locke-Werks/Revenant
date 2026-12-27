@@ -385,7 +385,7 @@ void Hub::on_link(webgate::LinkState state, const std::string& detail)
     if (state == webgate::LinkState::Starting) {
         set_engine("starting", {});
     } else if (state == webgate::LinkState::Refused) {
-        set_engine("down", detail);
+        set_engine("down", engine_sentence(detail, "The engine did not accept this gateway."));
     }
 }
 
@@ -570,7 +570,6 @@ void Hub::on_source(const SourceState& source, const EngineSummary& engine)
     }
     source_ = source;
     engine_ = engine;
-    engine_.startable = true;
     if (seat != nullptr && seat->line != nullptr) {
         std::string text = source_event(source_);
         if (text != seat->sent_source) {
@@ -698,7 +697,7 @@ void Hub::on_detections(const Expected<rpc::DetectionList>& list, std::uint64_t 
         return;
     }
     if (!list) {
-        const std::string& why = list.error().message;
+        const std::string why = engine_sentence(list.error());
         if (seat->sent_detections_error != why) {
             seat->sent_detections_error = why;
             send(*seat, detections_error_event(why));
@@ -848,7 +847,7 @@ void Hub::run(Seat& seat, const Command& command)
     if (op == "rename") {
         const auto name = devices_.rename(seat.device, *command.get_string("name"));
         if (!name) {
-            at_once(refuse(code::kRefused, name.error().message));
+            at_once(std::unexpected(unsaved_refusal(name.error())));
             return;
         }
         at_once(JsonObject().add_string("name", *name).str());
@@ -857,7 +856,7 @@ void Hub::run(Seat& seat, const Command& command)
     }
     if (op == "unpair") {
         if (const auto removed = devices_.remove(seat.device); !removed) {
-            at_once(refuse(code::kRefused, removed.error().message));
+            at_once(std::unexpected(unsaved_refusal(removed.error())));
             return;
         }
         at_once("{}");
@@ -1117,7 +1116,7 @@ Answer<std::string> Hub::set_mix(Seat& seat, const Command& command)
         const auto kept = devices_.set_setting(seat.device, std::string(kVoiceGain),
                                                json_number(*command.get_double("voiceGainDb")));
         if (!kept) {
-            return refuse(code::kRefused, kept.error().message);
+            return std::unexpected(unsaved_refusal(kept.error()));
         }
         send_settings(seat);
     }
@@ -1202,7 +1201,7 @@ Answer<std::string> Hub::label_source(const Seat& seat, const Command& command)
         seat.device, std::string(kLabelPrefix) + serial,
         empty ? std::nullopt : std::optional(json_string(label)));
     if (!kept) {
-        return refuse(code::kRefused, kept.error().message);
+        return std::unexpected(unsaved_refusal(kept.error()));
     }
     return JsonObject().add_string("serial", serial).add_string("label", empty ? "" : label).str();
 }
@@ -1246,7 +1245,7 @@ Answer<std::string> Hub::set_setting(Seat& seat, const Command& command)
         return std::unexpected(change.error());
     }
     if (const auto kept = devices_.set_settings(seat.device, *change); !kept) {
-        return refuse(code::kRefused, kept.error().message);
+        return std::unexpected(unsaved_refusal(kept.error()));
     }
     if (held_) {
         choose_audio_rate(seat.device);

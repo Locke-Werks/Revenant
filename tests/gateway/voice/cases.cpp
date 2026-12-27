@@ -144,10 +144,12 @@ void add_voice(Cases& cases)
     cases.event("trunk following", trunk_event(trunk, names(), &rules));
     cases.event("trunk with the rules as they were", trunk_event(trunk, names(), nullptr));
     const TrunkState off{.max_followers = 4,
-                         .note = "the control channel is outside the span"};
+                         .note = "The control channel is outside the band the radio is receiving."};
     cases.event("trunk stopped by itself", trunk_event(off, names(), &rules));
 
-    const TrunkState refused{.max_followers = 4, .fault = "receiver 7 is not a p25p1 receiver"};
+    const TrunkState refused{
+        .max_followers = 4,
+        .fault = "Following needs a receiver in p25p1 on the control channel."};
     cases.event("trunk refused by the engine", trunk_event(refused, names(), &rules));
 
     cases.event("dv", dv_event(true, false, {}, 2));

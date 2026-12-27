@@ -263,21 +263,26 @@ private:
     {
         auto status = bench.client()->transcription_status();
         if (status) {
-            status_ = std::move(*status);
-            status_read_ = true;
+            take(std::move(*status));
             poll_fault_.clear();
             if (!touched_ && !found_on_) {
                 found_on_ = status_.enabled;
             }
         } else if (!refused_for_good(status.error()) && !rpc::timed_out(status.error())) {
-            poll_fault_ = status.error().message;
+            poll_fault_ = engine_sentence(status.error());
         }
+    }
+
+    void take(rpc::TranscriptionStatus status)
+    {
+        status_ = std::move(status);
+        status_.detail = engine_sentence(status_.detail, "The transcription does not work now.");
+        status_read_ = true;
     }
 
     void switched(const rpc::TranscriptionStatus& status)
     {
-        status_ = status;
-        status_read_ = true;
+        take(status);
         switch_due_ = unsupported_ = false;
         switch_fault_.clear();
         stream_fault_.clear();
@@ -301,7 +306,7 @@ private:
         } else if (!refused_for_good(set.error()) && !rpc::timed_out(set.error())) {
             // Not asked again before the client does: the answer would be the same.
             switch_due_ = false;
-            switch_fault_ = set.error().message;
+            switch_fault_ = engine_sentence(set.error());
         }
     }
 
@@ -324,7 +329,7 @@ private:
             return switch_fault_;
         }
         if (!stream_fault_.empty()) {
-            return "The engine ended the transcripts: " + stream_fault_;
+            return stream_fault_;
         }
         return poll_fault_;
     }
@@ -393,7 +398,7 @@ private:
         if (done) {
             inbox_ = std::move(inbox);
         } else if (!refused_for_good(done.error()) && !rpc::timed_out(done.error())) {
-            stream_fault_ = done.error().message;
+            stream_fault_ = engine_sentence(done.error());
         }
     }
 
@@ -417,7 +422,7 @@ private:
             // Asked for again when the client turns the switch, and not before: an
             // engine that ended it once would end the next for the same reason.
             inbox_.reset();
-            stream_fault_ = std::move(*ended);
+            stream_fault_ = engine_sentence(*ended, "The engine ended the transcripts.");
             tell(bench);
         }
     }

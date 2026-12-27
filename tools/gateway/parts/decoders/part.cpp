@@ -236,7 +236,8 @@ public:
         }
         it->on.reset();
         end(static_cast<std::size_t>(it - taps_.begin()), bench,
-            reason.empty() ? "The engine ended it and gave no reason." : reason);
+            reason.empty() ? std::string("The engine ended it and gave no reason.")
+                           : engine_sentence(reason, "The decoder stopped."));
         tell(bench);
     }
 

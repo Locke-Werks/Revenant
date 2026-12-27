@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "core/error.h"
+#include "tools/gateway/engine_words.h"
 #include "tools/webgate/protocol.h"
 
 namespace revenant::gateway {
@@ -57,9 +58,11 @@ using Answer = std::expected<T, Refusal>;
 }
 
 // The engine's failure as the client is told it: a passed deadline is
-// `timeout`, a dropped connection `no_engine`, anything else `refused` in the
-// engine's own words.
+// `timeout`, a dropped connection `no_engine`, anything else `refused`, with a
+// sentence from engine_words.h.
 [[nodiscard]] Refusal engine_refusal(const Error& error);
+// A change that could not be written to disk or to the desktop's settings.
+[[nodiscard]] Refusal unsaved_refusal(const Error& error);
 
 struct ParsedCommand {
     webgate::Command command;

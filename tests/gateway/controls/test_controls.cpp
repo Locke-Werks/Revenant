@@ -535,6 +535,18 @@ TEST_CASE("A receiver's noise changes where it is named", "[gateway][controls]")
     CHECK(desk.refused("setNoise", std::format(R"({{"vrx":{},"autoNotch":true}})", vrx)) ==
           code::kRefused);
     CHECK_FALSE(params().auto_notch_enabled);
+
+    // What the engine says of it is worded for a person.
+    desk.bench.engine.failing["set_vrx_params"] =
+        "set_vrx_params: remote exception: Engine::set_vrx_params: place: a notch at +0 Hz from "
+        "the carrier lands on no audio frequency in nfm: 0 to 0 Hz";
+    const auto notch = desk.bench.send(
+        "setNoise",
+        std::format(R"({{"vrx":{},"notches":[{{"offsetHz":0,"widthHz":50,"depthDb":30,"on":true}}]}})",
+                    vrx));
+    REQUIRE_FALSE(notch.has_value());
+    CHECK(notch.error().message ==
+          "A notch cannot be set at 0 Hz from the carrier: nothing there can be heard in NFM.");
     desk.bench.engine.failing.clear();
 
     desk.bench.remove(vrx);

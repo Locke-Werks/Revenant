@@ -549,7 +549,7 @@ private:
             return;
         }
         if (const auto done = ask_to_follow(*follow_, control->engine, bench); !done) {
-            stop_following(bench, {}, done.error().message);
+            stop_following(bench, {}, engine_sentence(done.error()));
             return;
         }
         followed(control->engine);
@@ -575,10 +575,11 @@ private:
             if (!rpc::timed_out(status.error())) {
                 next_poll_ = now_ + kTrunkRefusedPoll;
             }
-            trunk_.fault = status.error().message;
+            trunk_.fault = engine_sentence(status.error());
             tell_trunk(bench);
             return;
         }
+        status->note = engine_sentence(status->note, "The engine stopped following.");
         if (!status->enabled) {
             stop_following(bench, std::move(status->note));
             return;
@@ -631,7 +632,7 @@ private:
             if (kept_rules(wanted) != kept_rules(rules_)) {
                 // The next poll gives the engine the old ones back.
                 if (const auto kept = bench.keep(kRulesKept, kept_rules(wanted)); !kept) {
-                    return refuse(code::kRefused, kept.error().message);
+                    return std::unexpected(unsaved_refusal(kept.error()));
                 }
             }
             rules_ = std::move(wanted);
@@ -648,7 +649,7 @@ private:
                 return std::unexpected(wanted.error());
             }
             if (const auto kept = bench.keep(kAliasesKept, wanted->json()); !kept) {
-                return refuse(code::kRefused, kept.error().message);
+                return std::unexpected(unsaved_refusal(kept.error()));
             }
             if (*wanted != aliases_) {
                 aliases_ = std::move(*wanted);

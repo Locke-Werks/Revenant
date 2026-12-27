@@ -207,7 +207,9 @@ out when there are none. The reply is one of:
 {"id":7,"ok":false,"error":{"code":"refused","message":"The tuner stops at 1766 MHz."}}
 ```
 
-`message` is a sentence fit to show. After opening, `code` is one of `bad_args`,
+`message` is a sentence fit to show, in the gateway's words; where the engine said
+more, its own text is in the gateway's log. The same holds for the reasons and
+faults in events. After opening, `code` is one of `bad_args`,
 `unknown_op`, `no_lease`, `no_engine`, `no_source`, `gone` (no such receiver or picture),
 `refused` (the engine or the radio said no), `timeout` and `busy`.
 
@@ -256,7 +258,7 @@ client can put either back.
 | `takeOver` | yes | none | `{held:true}`, after the `lease` and state events of the new session |
 | `release` | yes | none | `{}`; gives the engine up at once instead of after the linger |
 | `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
-| `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion, vendor}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet |
+| `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion, vendor}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet; `startable` is that this gateway can start an engine, whoever started the present one |
 | `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
 | `streamStats` | yes | none | `{audio: [{vrx, framesDropped, dropEvents, backlogFrames, bufferMs?}], decoders: [{vrx, decoder, messagesDropped, backlog}], mix: {lateFrames, realigned, skippedMs?, overranMs?, missingMs?, gaps?}, rows: {sent, replaced}}` |
 

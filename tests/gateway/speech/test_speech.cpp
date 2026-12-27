@@ -177,7 +177,7 @@ TEST_CASE("A switch the engine refuses is reported and not kept", "[gateway][spe
     const auto done = rig.bench.send("setTranscription", R"({"on":true})");
     REQUIRE_FALSE(done.has_value());
     CHECK(done.error().code == code::kRefused);
-    CHECK(done.error().message == "no recogniser here");
+    CHECK(done.error().message == "The engine refused that. The gateway's log says why.");
     CHECK(rig.bench.stored.empty());
 
     // One that is kept from before is tried once and said.
@@ -189,7 +189,8 @@ TEST_CASE("A switch the engine refuses is reported and not kept", "[gateway][spe
     rig.tick();
     rig.tick();
     CHECK(rig.count("set_transcription true") == 1);
-    CHECK(*rig.status().get_string("fault") == "no recogniser here");
+    CHECK(*rig.status().get_string("fault") ==
+          "The engine refused that. The gateway's log says why.");
 }
 
 TEST_CASE("The status is polled and told when it changes", "[gateway][speech]")
@@ -221,7 +222,8 @@ TEST_CASE("The status is polled and told when it changes", "[gateway][speech]")
 
     rig.bench.engine.failing["transcription_status"] = "lost";
     rig.tick();
-    CHECK(*rig.status().get_string("fault") == "lost");
+    CHECK(*rig.status().get_string("fault") ==
+          "The engine refused that. The gateway's log says why.");
     CHECK(*rig.status().get_u64("queued") == 3);
     rig.bench.engine.failing.clear();
     rig.tick();
@@ -402,7 +404,8 @@ TEST_CASE("A stream the engine ends is asked for again with the switch", "[gatew
     rig.bench.engine.on_transcripts_ended("too slow");
     rig.bench.run_later();
     CHECK(rig.bench.said.size() == 1);
-    CHECK(rig.status().get_string("fault")->find("too slow") != std::string::npos);
+    CHECK(*rig.status().get_string("fault") ==
+          "The engine ended the transcripts. The gateway's log says why.");
     rig.tick();
     CHECK(rig.count("subscribe_transcripts") == 1);
 

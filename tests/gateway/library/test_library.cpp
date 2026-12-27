@@ -648,7 +648,7 @@ TEST_CASE("The engine is asked what a client asked", "[gateway][library]")
                      R"({"fromNs":"0","toNs":"9","bucketNs":"1","lowHz":10,"highHz":20})")}) {
         REQUIRE_FALSE(answer.has_value());
         CHECK(answer.error().code == code::kRefused);
-        CHECK(answer.error().message == "this engine keeps no rolling capture");
+        CHECK(answer.error().message == "The engine is not keeping a capture.");
     }
 }
 
@@ -840,7 +840,8 @@ TEST_CASE("A change that cannot be stored leaves nothing changed", "[gateway][li
     FakeBench bench(*part);
     const auto answer = bench.send("captureSettings", R"({"on":true,"retainBytes":"1073741824"})");
     REQUIRE_FALSE(answer.has_value());
-    CHECK(answer.error().message == "the store is read only");
+    CHECK(answer.error().message ==
+          "This computer could not save the change. The gateway's log says why.");
     CHECK(desk.stored["capture/retain"] == "50G");
     CHECK_FALSE(*parsed(bench.send("captureSettings")).get_bool("needsRestart"));
 }

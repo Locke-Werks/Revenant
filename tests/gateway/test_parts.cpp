@@ -403,7 +403,8 @@ TEST_CASE("What a part wants outlives the mode and the engine", "[gateway][parts
         fake.decoding.at({second, "pocsag"}).ended("no signal");
     });
     CHECK(rig.heard(line, std::format("ended {} pocsag", vrx)));
-    CHECK(rig.gets(line, R"("decoderError":"no signal")"));
+    CHECK(rig.gets(line,
+                   R"("decoderError":"The decoder stopped. The gateway's log says why.")"));
 
     // The engine goes away and comes back with none of it.
     rig.on_lane(line, [&](Bench&) { rig.clients.back()->gone = true; });
@@ -675,6 +676,7 @@ TEST_CASE("The passband, the front end and the counters say what the engine said
     CHECK(rig.until(line, [&] {
         return rig.ask(id, line, "engineInfo").find(R"("vendor":"Example")") != std::string::npos;
     }));
+    CHECK(rig.ask(id, line, "engineInfo").find(R"("startable":true)") != std::string::npos);
 
     const std::uint32_t vrx =
         vrx_in(rig.ask(id, line, "addVrx", R"({"hz":100100000,"mode":"nfm"})"));

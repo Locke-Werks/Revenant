@@ -153,7 +153,8 @@ TEST_CASE("listDecoders says what each reads and which voices are heard", "[gate
         f.bench.engine.failing["decoders"] = "it broke";
         const auto refused = f.bench.send("listDecoders");
         REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().message == "it broke");
+        CHECK(refused.error().message ==
+              "The engine refused that. The gateway's log says why.");
     }
 }
 
@@ -180,7 +181,7 @@ TEST_CASE("setDecoders makes the list what it says", "[gateway][decoders]")
         const auto refused = set(R"(["x"])");
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == code::kRefused);
-        CHECK(refused.error().message == "there is no decoder called \"x\"");
+        CHECK(refused.error().message == "The engine has no decoder called x.");
         CHECK(f.bench.decoders.at(vrx) == std::set<std::string>{"psk31"});
         CHECK(f.bench.held.at(vrx).decoders == std::vector<std::string>{"psk31"});
     }
@@ -461,7 +462,8 @@ TEST_CASE("A decoder on the whole band starts, moves and stops", "[gateway][deco
     {
         f.bench.engine.wideband.at("dab").ended("the dab decoder stopped");
         CHECK(last_said(f.bench).get_string("event") == "widebandEnded");
-        CHECK(last_said(f.bench).get_string("reason") == "the dab decoder stopped");
+        CHECK(last_said(f.bench).get_string("reason") ==
+              "The decoder stopped. The gateway's log says why.");
         CHECK(running(f.bench) == 0);
         CHECK(count(f.bench, "unsubscribe_decoded") == 0);
     }
@@ -504,12 +506,15 @@ TEST_CASE("Without a frequency it is the signal's own, or the centre", "[gateway
 TEST_CASE("Refusals of a decoder on the whole band", "[gateway][decoders]")
 {
     Fixture f;
-    SECTION("the engine's words")
+    SECTION("the engine's, in the gateway's words")
     {
-        f.bench.engine.failing["subscribe_wideband_decoded"] = "the rtty decoder reads a receiver";
+        f.bench.engine.failing["subscribe_wideband_decoded"] =
+            "subscribe_wideband_decoded: remote exception: the rtty decoder reads a receiver, not "
+            "the source's own stream";
         const auto refused = f.bench.send("widebandDecode", R"({"decoder":"rtty","on":true})");
         REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error().message == "the rtty decoder reads a receiver");
+        CHECK(refused.error().message ==
+              "The rtty decoder works on a receiver, not on the whole band.");
         CHECK(running(f.bench) == 0);
     }
     SECTION("no radio")
@@ -590,7 +595,8 @@ TEST_CASE("A decoder on the whole band stays at its frequency", "[gateway][decod
     {
         f.bench.engine.failing["subscribe_wideband_decoded"] = "no";
         f.restart();
-        CHECK(last_said(f.bench).get_string("reason") == "no");
+        CHECK(last_said(f.bench).get_string("reason") ==
+              "The engine refused that. The gateway's log says why.");
         CHECK(running(f.bench) == 0);
     }
 }

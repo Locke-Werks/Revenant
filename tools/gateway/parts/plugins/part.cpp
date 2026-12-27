@@ -124,7 +124,7 @@ public:
                 if (const auto kept = bench.keep(kKeptAllowed, *done); !kept) {
                     choice_ = before;
                     apply(bench);
-                    return refuse(code::kRefused, kept.error().message);
+                    return std::unexpected(unsaved_refusal(kept.error()));
                 }
                 if (allowed && auto_dv_) {
                     apply(bench);  // it was turned on in the meantime

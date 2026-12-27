@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <memory>
+#include <utility>
 
 #include <capnp/compat/json.h>
 #include <capnp/message.h>
@@ -29,15 +30,21 @@ using capnp::JsonValue;
 
 Refusal engine_refusal(const Error& error)
 {
+    std::string message = engine_sentence(error);
     switch (error.category) {
     case ErrorCategory::TimedOut:
-        return {code::kTimeout, error.message};
+        return {code::kTimeout, std::move(message)};
     case ErrorCategory::Unreachable:
     case ErrorCategory::Disconnected:
-        return {code::kNoEngine, error.message};
+        return {code::kNoEngine, std::move(message)};
     default:
-        return {code::kRefused, error.message};
+        return {code::kRefused, std::move(message)};
     }
+}
+
+Refusal unsaved_refusal(const Error& error)
+{
+    return {code::kRefused, unsaved_sentence(error)};
 }
 
 Expected<ParsedCommand> parse_client_message(std::string_view json)

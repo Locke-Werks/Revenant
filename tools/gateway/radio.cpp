@@ -271,7 +271,8 @@ struct Radio::Impl final : Bench {
     std::string device;
     ClientPtr connection;
     SourceState source;
-    EngineSummary engine;
+    // Whoever's engine it is now, this gateway starts one when there is none.
+    EngineSummary engine{.startable = true};
     std::string source_sent;
     std::map<std::uint32_t, Held> receivers;
     // Engine ids of receivers this gateway took away. An event from before that
@@ -502,7 +503,8 @@ struct Radio::Impl final : Bench {
             if (const auto held_by = parse_in_use(made.error().message)) {
                 emit([held_by](RadioEvents& e) { e.on_in_use(held_by->holder, held_by->since); });
             } else {
-                emit([why = made.error().message](RadioEvents& e) { e.on_down(why); });
+                emit([why = engine_sentence(made.error(), "The engine could not be reached.")](
+                         RadioEvents& e) { e.on_down(why); });
             }
             return;
         }
@@ -552,13 +554,13 @@ struct Radio::Impl final : Bench {
             rpc::VrxParams params = held.r.params;
             params.center = held.r.hz - source.center_hz;
             params.timeshift_replay = false;  // this engine has nothing to replay
-            const auto id = source.open ? add(params) : fail("no radio is open");
+            const auto id = source.open ? add(params) : fail("No radio is open.");
             if (!id) {
                 lost.push_back(vrx);
                 const bool outside =
                     source.open && std::abs(params.center) * 2 > std::int64_t{source.rate_hz};
                 removed_later(vrx, held.r.hz, outside ? "outsideSpan" : "engine",
-                              id.error().message);
+                              engine_sentence(id.error()));
                 continue;
             }
             held.engine = *id;
@@ -842,7 +844,7 @@ struct Radio::Impl final : Bench {
                               closing || !source.open ? "sourceClosed"
                               : of_a_call             ? "callEnded"
                                                       : "engine",
-                              event.reason);
+                              engine_sentence(event.reason, "The engine removed it."));
                 receivers.erase(vrx);
             }
         } else {
@@ -951,13 +953,14 @@ struct Radio::Impl final : Bench {
                     lane.post([this, id, number, why] {
                         if (Held* ended = claim == number ? by_engine(id) : nullptr) {
                             ended->hearing = false;
-                            sound_fault(*ended, why);
+                            sound_fault(*ended,
+                                        engine_sentence(why, "The engine stopped the sound."));
                         }
                     });
                 });
             held.hearing = granted.has_value();
             held.buffer_ms = granted.value_or(0);
-            sound_fault(held, granted ? std::string() : granted.error().message);
+            sound_fault(held, granted ? std::string() : engine_sentence(granted.error()));
         }
     }
 
@@ -1177,7 +1180,9 @@ struct Radio::Impl final : Bench {
 
     void decoder_fault(std::uint32_t vrx, const std::string& decoder, const std::string& why)
     {
-        emit([vrx, decoder, why](RadioEvents& e) { e.on_decoder_fault(vrx, decoder, why); });
+        emit([vrx, decoder, said = engine_sentence(why, "The decoder stopped.")](RadioEvents& e) {
+            e.on_decoder_fault(vrx, decoder, said);
+        });
     }
 
     [[nodiscard]] Status start_decoder(Held& held, const std::string& decoder)
@@ -1221,7 +1226,7 @@ struct Radio::Impl final : Bench {
                     continue;
                 }
                 if (const auto done = start_decoder(held, name); !done) {
-                    decoder_fault(vrx, name, done.error().message);
+                    decoder_fault(vrx, name, engine_sentence(done.error()));
                 }
             }
         }
@@ -1705,7 +1710,7 @@ struct Radio::Impl final : Bench {
                 out.removed.push_back(held->r);
                 removed_later(held->r.vrx, held->r.hz,
                               r.cause == rpc::RetuneCause::OutsideSpan ? "outsideSpan" : "engine",
-                              r.reason);
+                              engine_sentence(r.reason, "The engine removed it."));
                 dropped.insert(r.id);
                 receivers.erase(held->r.vrx);
             }

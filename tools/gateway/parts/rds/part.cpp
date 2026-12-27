@@ -257,7 +257,7 @@ public:
         if (region != region_) {
             region_ = region;
             if (const auto kept = bench.keep(kKeptRegion, region_json(region)); !kept) {
-                return refuse(code::kRefused, kept.error().message);
+                return std::unexpected(unsaved_refusal(kept.error()));
             }
         }
         return Outcome{.json = rds_region_reply(vrx, region)};
@@ -326,6 +326,7 @@ public:
             return;
         }
         r.next = now + (station->fault.empty() ? Clock::duration(kPoll) : Clock::duration(kRetry));
+        station->fault = engine_sentence(station->fault, "RDS cannot be read from this receiver.");
         bench.tell(key(vrx), rds_event(vrx, std::move(*station)));
     }
 

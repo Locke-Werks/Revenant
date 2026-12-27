@@ -372,7 +372,8 @@ TEST_CASE("The trunk event comes once a second with the gateway's numbers", "[ga
 
     s.bench.engine.failing["trunk_status"] = "what?";
     s.pass(1s);
-    CHECK(has(s.heard("trunk"), R"("fault":"what?")"));
+    CHECK(has(s.heard("trunk"),
+              R"("fault":"The engine refused that. The gateway's log says why.")"));
 }
 
 TEST_CASE("Following that the engine ends is over for the client too", "[gateway][voice]")
@@ -387,7 +388,7 @@ TEST_CASE("Following that the engine ends is over for the client too", "[gateway
         s.bench.engine.trunk.note = "the control channel is outside the span";
         s.pass(1s);
         CHECK(has(s.bench.states.at("trunk"),
-                  R"("note":"the control channel is outside the span")"));
+                  R"("note":"The control channel is outside the band the radio is receiving.")"));
     }
     SECTION("the receiver goes")
     {
@@ -620,7 +621,8 @@ TEST_CASE("A restarted engine is made to match", "[gateway][voice]")
         s.follow(control);
         s.bench.engine.failing["set_trunk_follow"] = "no decoder";
         s.restart();
-        CHECK(has(s.bench.states.at("trunk"), R"("fault":"no decoder")"));
+        CHECK(has(s.bench.states.at("trunk"),
+                  R"("fault":"The engine refused that. The gateway's log says why.")"));
         CHECK(has(s.bench.states.at("dv"), R"("follow":null)"));
     }
 }

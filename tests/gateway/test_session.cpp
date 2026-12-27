@@ -864,6 +864,21 @@ TEST_CASE("the features answer on a real engine", "[session]")
     ok("setDetection", R"({"minConfidence":0.5})");
     CHECK(ok("setNoise", "{" + which + R"(,"blanker":true,"blankerDb":15})").get("vrx").integer() ==
           vrx);
+    CHECK(ok("engineInfo").get("startable").boolean());
+    CHECK_FALSE(ok("engineInfo").get("startedByGateway").boolean(true));
+    {
+        // The engine's own refusal, in the gateway's words.
+        const std::int64_t fm =
+            ok("addVrx", R"({"hz":100000,"mode":"nfm"})").get("vrx").integer();
+        const std::string of_fm = "{\"vrx\":" + std::to_string(fm);
+        const Reply notch = phone->call(
+            "setNoise",
+            of_fm + R"(,"notches":[{"offsetHz":0,"widthHz":50,"depthDb":30,"on":true}]})");
+        CHECK(notch.code == "refused");
+        CHECK(notch.message ==
+              "A notch cannot be set at 0 Hz from the carrier: nothing there can be heard in NFM.");
+        ok("removeVrx", of_fm + "}");
+    }
 
     // Tuning and decoders.
     CHECK(ok("setAft", "{" + which + R"(,"on":true})").get("aft").boolean());
@@ -1108,6 +1123,10 @@ TEST_CASE("an engine the gateway started is restarted for the client", "[session
     INFO(opened.code << " " << opened.message);
     REQUIRE(opened.ok);
     const std::int64_t vrx = add_cw(phone);
+    const Reply info = phone->call("engineInfo");
+    REQUIRE(info.ok);
+    CHECK(info.result.get("startedByGateway").boolean());
+    CHECK(info.result.get("startable").boolean());
 
     // Another audio rate waits for the next engine.
     const Reply high =
