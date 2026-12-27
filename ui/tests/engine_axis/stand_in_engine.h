@@ -24,11 +24,18 @@ inline constexpr std::uint32_t kTransform = 512;
 inline constexpr std::uint32_t kBins = kChannels * kTransform / 2;
 inline constexpr double kBinHz = static_cast<double>(kSourceRate) / kBins;
 
+// How the engine lists a detection in the band's top half channel. The frame
+// is the same from both.
+enum class Lists {
+    OneRateLow,  // up to v0.13.0, as its frame has it
+    True,        // since
+};
+
 class StandInEngine {
 public:
     // signal_hz is the absolute frequency the signal is received at, inside
     // the band the source samples.
-    explicit StandInEngine(std::int64_t signal_hz);
+    explicit StandInEngine(std::int64_t signal_hz, Lists lists = Lists::True);
     ~StandInEngine();
 
     StandInEngine(const StandInEngine&) = delete;

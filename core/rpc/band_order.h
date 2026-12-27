@@ -36,8 +36,9 @@ inline void to_band_order(SpectrumFrame& frame)
     dsp::rotate_to_band(frame.power_db, to_band_order(frame.geometry, frame.power_db.size()));
 }
 
-// The engine lists detections ascending in frequency, so the moved ones are
-// sorted back in.
+// Engines up to v0.13.0 list a detection in the top half channel one sample
+// rate low, and later ones where it is, which this leaves alone. The list is
+// ascending in frequency, so the moved ones are sorted back in.
 inline void to_band_order(DetectionList& list, std::int64_t source_center,
                           std::uint32_t source_rate)
 {

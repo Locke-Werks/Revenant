@@ -575,11 +575,11 @@ struct RungScore {
     return rungs;
 }
 
-// Bin index of an absolute frequency in the frame, clamped into it.
+// Index of an absolute frequency in the detector's averaged power, which is in
+// the band's order and begins at its bottom edge, clamped into it.
 [[nodiscard]] std::size_t bin_of(const test::SceneGeometry& geometry, dsp::Hertz frequency,
                                  std::size_t bins) {
-    const double bin_zero = static_cast<double>(geometry.spectrum().bin_zero_numerator) /
-                            static_cast<double>(geometry.spectrum().bin_zero_denominator);
+    const double bin_zero = -0.5 * static_cast<double>(bins) * geometry.bin_width_hz();
     const std::int64_t index =
         std::llround((static_cast<double>(frequency) - bin_zero) / geometry.bin_width_hz());
     return static_cast<std::size_t>(

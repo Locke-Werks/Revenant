@@ -54,7 +54,10 @@ class SubscriptionStub final : public schema::SpectrumSubscription::Server {
 
 class SessionStub final : public schema::Session::Server, private kj::TaskSet::ErrorHandler {
 public:
-    explicit SessionStub(std::int64_t signal_hz) : signal_hz_(signal_hz), sends_(*this) {}
+    SessionStub(std::int64_t signal_hz, Lists lists)
+        : signal_hz_(signal_hz), lists_(lists), sends_(*this)
+    {
+    }
 
 private:
     kj::Promise<void> info(InfoContext context) override
@@ -103,13 +106,15 @@ private:
         return kj::READY_NOW;
     }
 
-    // The detector reads the same bins, so it has the engine's frequency.
+    // Up to v0.13.0 the detector had the frame's own frequency.
     kj::Promise<void> detections(DetectionsContext context) override
     {
         auto list = context.getResults().initDetections();
         auto one = list.initDetections(1)[0];
         one.setId(1);
-        one.setCenterHz(kSourceCentre + std::llround(engine_offset_hz(signal_hz_)));
+        one.setCenterHz(lists_ == Lists::True
+                            ? signal_hz_
+                            : kSourceCentre + std::llround(engine_offset_hz(signal_hz_)));
         one.setBandwidthHz(2'000);
         one.setSnr2500Db(40.0);
         one.setConfidence(0.99);
@@ -125,21 +130,25 @@ private:
     void taskFailed(kj::Exception&&) override {}  // the link closed first
 
     std::int64_t signal_hz_;
+    Lists lists_;
     kj::TaskSet sends_;
 };
 
 class AuthenticatorStub final : public schema::Authenticator::Server {
 public:
-    explicit AuthenticatorStub(std::int64_t signal_hz) : signal_hz_(signal_hz) {}
+    AuthenticatorStub(std::int64_t signal_hz, Lists lists) : signal_hz_(signal_hz), lists_(lists)
+    {
+    }
 
 private:
     kj::Promise<void> login(LoginContext context) override
     {
-        context.getResults().setSession(kj::heap<SessionStub>(signal_hz_));
+        context.getResults().setSession(kj::heap<SessionStub>(signal_hz_, lists_));
         return kj::READY_NOW;
     }
 
     std::int64_t signal_hz_;
+    Lists lists_;
 };
 
 }  // namespace
@@ -150,16 +159,17 @@ struct StandInEngine::Loop {
     std::thread thread;
 };
 
-StandInEngine::StandInEngine(std::int64_t signal_hz) : loop_(std::make_unique<Loop>())
+StandInEngine::StandInEngine(std::int64_t signal_hz, Lists lists)
+    : loop_(std::make_unique<Loop>())
 {
     std::promise<void> ready;
-    loop_->thread = std::thread([this, signal_hz, &ready] {
+    loop_->thread = std::thread([this, signal_hz, lists, &ready] {
         auto io = kj::setupAsyncIo();
         auto stopping = kj::newPromiseAndFulfiller<void>();
         auto address =
             io.provider->getNetwork().parseAddress("127.0.0.1", 0).wait(io.waitScope);
         auto listener = address->listen();
-        capnp::TwoPartyServer server(kj::heap<AuthenticatorStub>(signal_hz));
+        capnp::TwoPartyServer server(kj::heap<AuthenticatorStub>(signal_hz, lists));
 
         port_ = static_cast<std::uint16_t>(listener->getPort());
         loop_->executor = kj::getCurrentThreadExecutor().addRef();

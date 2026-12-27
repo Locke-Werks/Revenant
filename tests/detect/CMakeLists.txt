@@ -27,6 +27,7 @@ add_executable(revenant_detect_tests
     scene_frames.cpp
     test_comb_detect.cpp
     test_detector.cpp
+    test_detector_band.cpp
     test_detector_overlap.cpp
     test_detector_scene.cpp
     test_fold_emitters.cpp

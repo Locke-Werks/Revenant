@@ -2179,7 +2179,6 @@ public:
         view->detector_ = std::move(*detector);
         view->ring_ = std::move(*ring);
         view->rate_ = config.source_rate;
-        view->source_center_ = config.source_center;
         return view;
     }
 
@@ -2234,10 +2233,10 @@ public:
             }
         }
 
-        // After tier two, so the copy carries what it just recorded.
-        place_tracks();
+        // After tier two, so they carry what it just recorded.
+        const std::span<const detect::Track> tracks = detector_->tracks();
         if (annotator_.has_value()) {
-            annotator_->observe(placed_, detector_->config().confidence_threshold);
+            annotator_->observe(tracks, detector_->config().confidence_threshold);
         }
 
         // The bar is counted past the point the block fills up. A full block
@@ -2250,7 +2249,7 @@ public:
         const double confidence_bar = detector_->config().confidence_threshold;
         std::size_t used = 0;
         std::uint32_t over_bar = 0;
-        for (const detect::Track& track : placed_) {
+        for (const detect::Track& track : tracks) {
             if (track.confidence < confidence_bar) {
                 continue;
             }
@@ -2403,7 +2402,7 @@ public:
     // on them. After the engine has stopped only.
     [[nodiscard]] std::span<const detect::Track> final_tracks() const
     {
-        return placed_;
+        return detector_->tracks();
     }
 
     // Row::tier_status for one track. The completion thread while running,
@@ -2471,7 +2470,7 @@ private:
         produced_.groups_total = 0;
         produced_.groups_listed = 0;
         std::size_t used = 0;
-        if (grouper_.has_value() && grouper_->observe(placed_, decided)) {
+        if (grouper_.has_value() && grouper_->observe(detector_->tracks(), decided)) {
             const auto groups = grouper_->groups();
             produced_.groups_total = static_cast<std::uint32_t>(groups.size());
             for (const detect::LineGroup& group : groups) {
@@ -2501,32 +2500,7 @@ private:
         }
     }
 
-    // The detector's tracks at their true frequency, ascending. It works on
-    // the frame as the engine makes it, which lists a signal in the band's top
-    // half channel one sample rate low (core/dsp/band_order.h), and its own
-    // state has to stay on that axis, so what is shown is a copy. A few
-    // hundred tracks at most, ten times a second.
-    void place_tracks()
-    {
-        const auto tracks = detector_->tracks();
-        placed_.assign(tracks.begin(), tracks.end());
-        bool moved = false;
-        for (detect::Track& track : placed_) {
-            const Hertz placed = dsp::frequency_in_band(track.center, source_center_, rate_);
-            moved = moved || placed != track.center;
-            track.center = placed;
-        }
-        if (moved) {
-            std::ranges::stable_sort(placed_, {}, &detect::Track::center);
-        }
-    }
-
     std::optional<detect::Detector> detector_;
-
-    // Completion thread only while the engine runs; final_tracks() reads it
-    // once it has stopped.
-    std::vector<detect::Track> placed_;
-    Hertz source_center_ = 0;
 
     // Completion thread only, beside the detector whose arrays they read.
     detect::FrontEndMonitor front_end_;

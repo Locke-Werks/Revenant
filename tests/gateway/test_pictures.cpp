@@ -294,6 +294,22 @@ TEST_CASE("a detection is where its signal is in the row", "[pictures]")
     CHECK(list.detections[2].center_hz == 100'480'000);
 }
 
+TEST_CASE("a detection an engine sends at its true frequency is not moved", "[pictures]")
+{
+    // Both edges of the band and the half channel at its top, where an engine
+    // after v0.13.0 no longer sends a frequency a sample rate low.
+    const std::vector<std::int64_t> sent = {99'500'000, 99'510'000, 100'479'000, 100'499'000};
+    rpc::DetectionList list;
+    for (const std::int64_t hz : sent) {
+        list.detections.emplace_back().center_hz = hz;
+    }
+    place_in_band(list, kCenter, 1'000'000);
+    REQUIRE(list.detections.size() == sent.size());
+    for (std::size_t i = 0; i < sent.size(); ++i) {
+        CHECK(list.detections[i].center_hz == sent[i]);
+    }
+}
+
 TEST_CASE("a passband has one scale for both of its rows", "[pictures]")
 {
     rpc::PassbandFrame f;

@@ -1404,9 +1404,12 @@ public:
     // The integrated power spectrum the decision works on, linear, one entry
     // per fine bin, and the noise floor estimated under it. Both are for
     // tests and for a display that wants to draw the floor; neither is part
-    // of the detection contract.
+    // of the detection contract. In the band's order and not the frame's:
+    // entry i is centred on bin_zero_hz() + i bin widths from the source's
+    // centre, and the first is the band's bottom edge.
     [[nodiscard]] std::span<const double> averaged_power() const { return average_; }
     [[nodiscard]] std::span<const double> noise_floor() const { return floor_; }
+    [[nodiscard]] double bin_zero_hz() const { return bin_zero_hz_; }
 
     // How many emitters the refinement memory holds, for tests and stats.
     [[nodiscard]] std::size_t remembered_emitters() const { return emitters_.size(); }
@@ -1481,6 +1484,13 @@ private:
     std::size_t bins_ = 0;
     double bin_width_hz_ = 0.0;
     double bin_zero_hz_ = 0.0;
+
+    // How many of a frame's first bins hold the top half channel of the band
+    // (core/dsp/band_order.h). consume() reads the frame turned by this many,
+    // so every array, candidate and track here is at its true frequency and a
+    // signal across the bottom of that half channel is one run of bins. The
+    // frame itself is left alone: the wire carries it as the engine made it.
+    std::size_t below_band_ = 0;
 
     // Derived once so the per-decision path has no divisions or powers in it.
     double threshold_linear_ = 1.0;

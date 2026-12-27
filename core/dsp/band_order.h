@@ -7,14 +7,15 @@
 // (engine::SpectrumGeometry::bin_zero_hz). A sampled band is periodic, so what
 // those first bins hold is the top half channel of the band: a station at
 // centre + 0.496 rate arrives in the bin labelled centre - 0.504 rate. A
-// reader that labels a frame as written draws it one sample rate too low, and
-// a detection made on that frame carries the same error.
+// reader that labels a frame as written draws it one sample rate too low.
 //
-// Everything that shows a frequency therefore turns the frame by that half
-// channel first, so the bins run from the band's bottom edge to its top one.
-// Header only and free of engine and wire types, so the desktop, the phone's
-// gateway and revenant-cli all share it. core/rpc/band_order.h applies it to
-// the wire's types.
+// Everything that reads a frequency off a frame therefore turns it by that
+// half channel first, so the bins run from the band's bottom edge to its top
+// one. detect::Detector does as it takes a frame in, so its tracks and all
+// that is made from them are true. Up to v0.13.0 it did not, and an engine
+// that old sends detections in the top half channel one sample rate low.
+// Header only and free of engine and wire types, so the desktop and
+// revenant-cli share it. core/rpc/band_order.h applies it to the wire's types.
 
 #include <algorithm>
 #include <cmath>
@@ -50,8 +51,10 @@ inline void rotate_to_band(std::span<float> bins, std::size_t below)
     std::rotate(bins.begin(), bins.begin() + static_cast<std::ptrdiff_t>(below), bins.end());
 }
 
-// The true frequency of something found on an unturned frame. Absolute or
-// relative to DC, as long as `source_center` is given on the same footing.
+// The true frequency of something found on an unturned frame, and unchanged
+// for one that is already in the band, so a client may apply it to what any
+// engine sends. Absolute or relative to DC, as long as `source_center` is given
+// on the same footing.
 [[nodiscard]] constexpr std::int64_t frequency_in_band(std::int64_t hz, std::int64_t source_center,
                                                        std::int64_t source_rate)
 {

@@ -56,10 +56,12 @@ TEST_CASE("a signal is drawn, clicked and boxed at the frequency it is received 
     // The last three are in the top half channel, 75 kHz wide.
     const std::int64_t offset =
         GENERATE(-1'190'000, 100'000, 1'100'000, 1'130'000, 1'140'000, 1'190'000);
+    const Lists lists = GENERATE(Lists::OneRateLow, Lists::True);
     const std::int64_t signal_hz = kSourceCentre + offset;
+    INFO("detections listed " << (lists == Lists::True ? "true" : "one sample rate low"));
     INFO("signal at " << signal_hz << " Hz, " << offset << " Hz from the centre");
 
-    const StandInEngine engine(signal_hz);
+    const StandInEngine engine(signal_hz, lists);
     EngineLink link;
     link.start(QStringLiteral("127.0.0.1"), engine.port(), 1);
     const bool arrived =

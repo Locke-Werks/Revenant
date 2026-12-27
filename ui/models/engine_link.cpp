@@ -1366,8 +1366,8 @@ void EngineLink::adopt_detections()
         has_pending_detections_ = false;
     }
 
-    // The engine finds signals on the frame as it makes it, so one in the
-    // band's top half channel is listed a sample rate low.
+    // An engine up to v0.13.0 lists a signal in the band's top half channel a
+    // sample rate low. A later one lists it where it is, and this leaves it.
     rpc::to_band_order(taken, info_.source_center, info_.source_rate);
 
     // Emit only on a real change. An overlay repainting four times a second

@@ -261,7 +261,8 @@ struct Run {
 
     {
         const auto r = detect::measure_hd_sidebands(
-            detector.averaged_power(), detector.noise_floor(), g.bin_zero_hz(), g.bin_width_hz(),
+            detector.averaged_power(), detector.noise_floor(), detector.bin_zero_hz(),
+            g.bin_width_hz(),
             static_cast<double>(station - capture_centre));
         UNSCOPED_INFO("at the station: floor " << r.lower_over_floor_db << " / "
                       << r.upper_over_floor_db << " dB, gap " << r.lower_over_gap_db << " / "

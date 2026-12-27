@@ -14,6 +14,7 @@
 // saved dependency. core/engine/vrx.h already crosses into characterise for
 // its vocabulary; both are in revenant_core and neither pulls in an engine.
 #include "core/characterise/transform.h"
+#include "core/dsp/band_order.h"
 #include "core/dsp/spectrum_reference.h"
 
 namespace revenant::detect {
@@ -304,7 +305,12 @@ Expected<Detector> Detector::create(const DetectorConfig& config,
     detector.geometry_ = geometry;
     detector.bins_ = geometry.bins;
     detector.bin_width_hz_ = geometry.bin_width_hz();
-    detector.bin_zero_hz_ = geometry.bin_zero_hz();
+    detector.below_band_ = dsp::bins_below_band(geometry.bin_zero_hz(), detector.bin_width_hz_,
+                                                detector.bins_);
+    detector.bin_zero_hz_ = detector.below_band_ == 0
+                                ? geometry.bin_zero_hz()
+                                : -0.5 * static_cast<double>(detector.bins_) *
+                                      detector.bin_width_hz_;
 
     detector.threshold_linear_ = db_to_linear(config.detection_threshold_db);
     detector.gap_ratio_ = db_to_linear(config.split_gap_db);
@@ -665,11 +671,16 @@ Status Detector::consume(const engine::SpectrumFrame& frame) {
 }
 
 void Detector::accumulate(const engine::SpectrumFrame& frame, double alpha) {
+    // Turned here, where the frame enters: see below_band_.
     const std::span<const float> power = frame.power_db;
-    for (std::size_t i = 0; i < bins_; ++i) {
-        const double linear = static_cast<double>(std::exp2(power[i] * kDbToLog2));
-        average_[i] += alpha * (linear - average_[i]);
-    }
+    const auto add = [&](std::span<const float> from, double* into) {
+        for (std::size_t i = 0; i < from.size(); ++i) {
+            const double linear = static_cast<double>(std::exp2(from[i] * kDbToLog2));
+            into[i] += alpha * (linear - into[i]);
+        }
+    };
+    add(power.subspan(below_band_), average_.data());
+    add(power.first(below_band_), average_.data() + (bins_ - below_band_));
 }
 
 void Detector::measure_levels(const engine::SpectrumFrame& frame) {
@@ -681,7 +692,9 @@ void Detector::measure_levels(const engine::SpectrumFrame& frame) {
         }
         double sum = 0.0;
         for (std::uint32_t i = track.level_first_bin; i <= track.level_last_bin; ++i) {
-            sum += static_cast<double>(std::exp2(power[i] * kDbToLog2));
+            const std::size_t raw = i + below_band_;
+            sum += static_cast<double>(
+                std::exp2(power[raw < bins_ ? raw : raw - bins_] * kDbToLog2));
         }
         const double level = 10.0 * std::log10(std::max(sum, 1e-30));
         ++track.level_frames;
