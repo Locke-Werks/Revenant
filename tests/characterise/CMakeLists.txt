@@ -16,6 +16,7 @@
 add_executable(revenant_characterise_tests
     ../support/no_modal_dialogs.cpp
     signal_lab.cpp
+    test_carrier_name.cpp
     test_catalogue.cpp
     test_characterise.cpp
     test_consistency.cpp
