@@ -869,7 +869,7 @@ TEST_CASE("the features answer on a real engine", "[session]")
     {
         // The engine's own refusal, in the gateway's words.
         const std::int64_t fm =
-            ok("addVrx", R"({"hz":100000,"mode":"nfm"})").get("vrx").integer();
+            ok("addVrx", R"({"hz":100000,"mode":"nfm"})").get("vrx").integer().value_or(0);
         const std::string of_fm = "{\"vrx\":" + std::to_string(fm);
         const Reply notch = phone->call(
             "setNoise",
