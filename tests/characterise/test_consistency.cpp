@@ -17,11 +17,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
 #include <print>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -308,5 +311,240 @@ TEST_CASE("low-index FM is FM, and the same audio as AM is AM", "[characterise]"
         CHECK_FALSE(fm_result.double_sideband);
         CHECK(am_result.double_sideband);
         CHECK_FALSE(am_result.low_index_fm);
+    }
+}
+
+namespace {
+
+// Two tones keyed between with a continuous phase, for the skirt rule: the
+// shift and the place in hertz rather than whole deviations, how much of the
+// time is spent on the upper tone, and the upper tone's level against the
+// lower's, which is what a sloping channel does to a pair.
+struct KeyedPair {
+    double low_hz = 0.0;
+    double shift_hz = 0.0;
+    double baud = 0.0;
+    double upper_share = 0.5;
+    double upper_level = 1.0;
+};
+
+[[nodiscard]] std::vector<dsp::Complex32> keyed_pair(const KeyedPair& pair, std::uint64_t seed)
+{
+    std::mt19937_64 random(seed);
+    std::bernoulli_distribution upper(pair.upper_share);
+    std::vector<dsp::Complex32> out(kSamples);
+    const double symbol = static_cast<double>(kRate) / pair.baud;
+    double phase = 0.0;
+    double next = 0.0;
+    bool high = false;
+    int sent = 0;
+    for (std::size_t n = 0; n < kSamples; ++n) {
+        if (static_cast<double>(n) >= next) {
+            // The eighth symbol is always the lower tone, the rarer one here.
+            // At a hundredth of the time on it an extract can otherwise go by
+            // without one, and is then a bare carrier and no pair.
+            high = upper(random) && ++sent != 8;
+            next += symbol;
+        }
+        out[n] = dsp::Complex32(std::polar(high ? static_cast<float>(pair.upper_level) : 1.0F,
+                                           static_cast<float>(phase)));
+        phase = std::remainder(phase + 2.0 * std::numbers::pi *
+                                           (pair.low_hz + (high ? pair.shift_hz : 0.0)) /
+                                           static_cast<double>(kRate),
+                               2.0 * std::numbers::pi);
+    }
+    return out;
+}
+
+struct Unevenness {
+    const char* name;
+    double upper_share;
+    double upper_level;
+};
+constexpr Unevenness kUneven[] = {{"even", 0.5, 1.0},
+                                  {"80:20", 0.8, 1.0},
+                                  {"95:5", 0.95, 1.0},
+                                  {"99:1", 0.99, 1.0},
+                                  {"-1.4 dB", 0.5, 0.85}};
+
+// From two bins, under the four the second window is held away, to a shift
+// far wider than any skirt.
+constexpr double kShifts[] = {24, 35, 40, 47, 52, 59, 70, 85, 100, 170, 450, 1000};
+constexpr double kPairLevels[] = {10.0, 20.0, 30.0, 40.0, 60.0};
+
+struct PairCount {
+    int extracts = 0;
+    int before = 0;
+    int after = 0;
+    int refused = 0;
+    double least_over_skirt = 1.0e300;
+};
+
+void count_pair(double shift, const Unevenness& uneven, double level, int place, PairCount* count)
+{
+    KeyedPair pair;
+    pair.shift_hz = shift;
+    pair.low_hz = -0.5 * shift + place;
+    pair.baud = shift >= 85.0 ? 45.45 : 10.0;
+    pair.upper_share = uneven.upper_share;
+    pair.upper_level = uneven.upper_level;
+    const std::uint64_t seed = kSeed + static_cast<std::uint64_t>(1000.0 * shift) +
+                               static_cast<std::uint64_t>(level) * 10 +
+                               static_cast<std::uint64_t>(place);
+    const auto result = run(in_noise(keyed_pair(pair, seed), level, seed + 1));
+
+    // The rule as it stood without the skirt bar.
+    const characterise::CharacteriseConfig bars;
+    const bool pair_bars = result.tone_pair_share >= bars.tone_pair_fraction &&
+                           result.tone_pair_third >= 0.0 &&
+                           result.tone_pair_third < bars.tone_pair_third_fraction;
+    const bool before =
+        pair_bars && result.envelope_variance_inband < bars.constant_envelope_variance;
+    ++count->extracts;
+    count->before += before ? 1 : 0;
+    count->after += result.fsk_tone_pair ? 1 : 0;
+    count->refused += pair_bars && result.tone_pair_is_skirt ? 1 : 0;
+    if (before) {
+        count->least_over_skirt = std::min(count->least_over_skirt, result.tone_pair_over_skirt);
+    }
+}
+
+}  // namespace
+
+// REJECTS: a skirt bar that takes a real second tone with it. Every pair the
+// rule named without the bar is still named, from shifts under the four bins
+// the windows are held apart, at any place between two bins, even or uneven.
+TEST_CASE("real two-tone FSK is untouched by the skirt rule", "[characterise][tone_skirt]")
+{
+    PairCount all;
+    for (const double shift : kShifts) {
+        for (const Unevenness& uneven : kUneven) {
+            for (const double level : {10.0, 30.0, 60.0}) {
+                PairCount count;
+                for (const int place : {0, 5}) {
+                    count_pair(shift, uneven, level, place, &count);
+                }
+                INFO(shift << " Hz, " << uneven.name << ", " << level << " dB");
+                CHECK(count.after == count.before);
+                CHECK(count.refused == 0);
+                all.before += count.before;
+            }
+        }
+    }
+    // Not a bar anything passes by naming nothing.
+    CHECK(all.before > 100);
+}
+
+TEST_CASE("tone skirt survey: 2-FSK named with and without the skirt rule",
+          "[.tone-skirt-survey]")
+{
+    std::println("extracts, 2-FSK without the bar, with it, pairs refused as skirt, and the least "
+                 "a named second tone stood over the skirt");
+    for (const double shift : kShifts) {
+        for (const Unevenness& uneven : kUneven) {
+            PairCount count;
+            for (const double level : kPairLevels) {
+                for (int place = 0; place < 12; place += 2) {
+                    count_pair(shift, uneven, level, place, &count);
+                }
+            }
+            std::println("  {:>5.0f} Hz {:<8} {:>3} {:>3} {:>3} {:>3}  {:.3g}", shift, uneven.name,
+                         count.extracts, count.before, count.after, count.refused,
+                         count.least_over_skirt);
+        }
+    }
+}
+
+// What the skirt does beside the pair rule, and what is left of that rule's
+// fault once the skirt is out of it: a bare carrier, one with a single weaker
+// line beside it, one with a weak pair of AM sidebands and one with FM's, each
+// at every hertz across a bin.
+TEST_CASE("tone skirt survey: carriers with weak lines beside them", "[.tone-skirt-survey]")
+{
+    struct Beside {
+        const char* name;
+        double level_db;
+        double upper;
+        double lower;
+    };
+    const Beside beside[] = {{"bare", -300.0, 1.0, 0.0},    {"one line", -40.0, 1.0, 0.0},
+                             {"one line", -30.0, 1.0, 0.0}, {"one line", -20.0, 1.0, 0.0},
+                             {"AM", -40.0, 1.0, 1.0},       {"AM", -30.0, 1.0, 1.0},
+                             {"AM", -20.0, 1.0, 1.0},       {"FM", -40.0, 1.0, -1.0},
+                             {"FM", -30.0, 1.0, -1.0},      {"FM", -20.0, 1.0, -1.0}};
+    for (const double spacing : {50.0, 120.0, 400.0, 1000.0}) {
+        for (const Beside& row : beside) {
+            for (const double level : {20.0, 40.0}) {
+                int fsk = 0;
+                int fsk_before = 0;
+                int unmodulated = 0;
+                int am = 0;
+                int fm = 0;
+                int tones = 0;
+                for (int place = 0; place < 12; ++place) {
+                    std::vector<dsp::Complex32> samples(kSamples);
+                    const double amplitude = std::pow(10.0, row.level_db / 20.0);
+                    for (std::size_t n = 0; n < kSamples; ++n) {
+                        const double t = static_cast<double>(n) / static_cast<double>(kRate);
+                        const auto turn = std::polar(1.0, 2.0 * std::numbers::pi * spacing * t);
+                        const auto sum = std::polar(1.0, 2.0 * std::numbers::pi * place * t) *
+                                         (1.0 + amplitude * (row.upper * turn +
+                                                             row.lower * std::conj(turn)));
+                        samples[n] = dsp::Complex32(static_cast<float>(sum.real()),
+                                                    static_cast<float>(sum.imag()));
+                    }
+                    const auto result = run(in_noise(samples, level, kSeed + 900 +
+                                                     static_cast<std::uint64_t>(place)));
+                    const characterise::CharacteriseConfig bars;
+                    fsk_before += result.tone_pair_share >= bars.tone_pair_fraction &&
+                                  result.tone_pair_third < bars.tone_pair_third_fraction &&
+                                  result.envelope_variance_inband <
+                                      bars.constant_envelope_variance;
+                    fsk += result.family == ModulationFamily::Fsk;
+                    unmodulated += result.family == ModulationFamily::Unmodulated;
+                    am += result.double_sideband;
+                    fm += result.low_index_fm;
+                    tones += result.tones.found;
+                }
+                std::println("  {:>5.0f} Hz {:<8} {:>5.0f} dBc {:>3.0f} dB  2FSK before {:>2} after "
+                             "{:>2}  carrier {:>2} (AM {:>2})  low FM {:>2}  tone set {:>2}  of 12",
+                             spacing, row.name, row.level_db, level, fsk_before, fsk, unmodulated,
+                             am, fm, tones);
+            }
+        }
+    }
+}
+
+// A carrier that moves during the extract, as a transmitter warming up does.
+// The skirt it leaves is then an average over the places it passed through,
+// and the place read off its main lobe is an average too.
+TEST_CASE("tone skirt survey: a drifting carrier", "[.tone-skirt-survey]")
+{
+    for (const double drift : {0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 40.0}) {
+        for (const double level : {20.0, 30.0, 40.0, 60.0}) {
+            int before = 0;
+            int after = 0;
+            for (int place = 0; place < 12; ++place) {
+                std::vector<dsp::Complex32> samples(kSamples);
+                const double seconds = static_cast<double>(kSamples) / static_cast<double>(kRate);
+                for (std::size_t n = 0; n < kSamples; ++n) {
+                    const double t = static_cast<double>(n) / static_cast<double>(kRate);
+                    const double turns = place * t + 0.5 * drift / seconds * t * t;
+                    samples[n] = dsp::Complex32(
+                        std::polar(1.0F, static_cast<float>(2.0 * std::numbers::pi *
+                                                            std::remainder(turns, 1.0))));
+                }
+                const auto result =
+                    run(in_noise(samples, level, kSeed + 950 + static_cast<std::uint64_t>(place)));
+                const characterise::CharacteriseConfig bars;
+                before += result.tone_pair_share >= bars.tone_pair_fraction &&
+                          result.tone_pair_third < bars.tone_pair_third_fraction &&
+                          result.envelope_variance_inband < bars.constant_envelope_variance;
+                after += result.family == ModulationFamily::Fsk;
+            }
+            std::println("  {:>4.0f} Hz over the extract, {:>3.0f} dB: 2FSK before {:>2} after "
+                         "{:>2} of 12",
+                         drift, level, before, after);
+        }
     }
 }

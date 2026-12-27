@@ -286,6 +286,31 @@ struct CharacteriseConfig {
     double tone_pair_third_fraction = 0.25;
     double tone_pair_rate_tolerance = 0.02;
 
+    // A LINE'S OWN SKIRT IS NOT A SECOND TONE. The spectrum's Hann window
+    // leaves a line's skirt beyond its main lobe, and four bins away, the
+    // nearest the second window may be, it still stands over the noise of a
+    // clean extract. A line half way between two bins leaves more of it on one
+    // side than on the other, so the strongest window beside a bare carrier
+    // was its own skirt, the third fell under tone_pair_third_fraction of it,
+    // and the carrier was named 2-FSK at 0.98 to 0.99. Through the probe pool
+    // that was 4 bare carriers of 17 at 30 dB in 2500 Hz, decided by the few
+    // hertz between the carrier and the centre the probe was given.
+    //
+    // What the strongest line leaves in the second window follows from the
+    // window and from where between two bins the line sits, which its own
+    // three bins give. The second window is a tone only at or over this many
+    // times that. The bar cannot be a wider gap between the two windows
+    // instead: a gap costs real 2-FSK with a shift inside it.
+    //
+    // Two, and it costs no FSK: the most a line leaves in that window is
+    // under a thousandth of its power, so what the bar refuses is a second
+    // tone some 30 dB under the first. MEASURED in
+    // tests/characterise/test_consistency.cpp at 12000 S/s, 10 to 60 dB in
+    // 2500 Hz and shifts from 24 Hz: the second tone of every pair named stood
+    // 9.9 times over the skirt or more, down to a tone sent a hundredth of the
+    // time, and a bare carrier's skirt 0.95 to 1.0 times.
+    double tone_pair_skirt_ratio = 2.0;
+
     // THE SPECTRAL SIDEBAND READING on an Unmodulated call, measured and
     // reported in Characterisation::sideband_share and sideband_symmetry, and
     // no longer what decides AM: carrier_in_phase_balance below does, and
@@ -540,6 +565,12 @@ struct Characterisation {
     double tone_pair_third = -1.0;
     double tone_pair_spacing_hz = 0.0;
     bool psk_tone_pair = false;
+
+    // The second window's power over what the strongest line's own skirt puts
+    // there, and whether that fell under CharacteriseConfig::
+    // tone_pair_skirt_ratio, in which case there is one line and no pair.
+    double tone_pair_over_skirt = -1.0;
+    bool tone_pair_is_skirt = false;
 
     // Set when the same measurement named the family 2-FSK: the pair clears
     // both bars on an envelope constant net of the noise inside the passband.

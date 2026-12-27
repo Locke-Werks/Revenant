@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <format>
+#include <limits>
 #include <numbers>
 
 namespace revenant::characterise {
@@ -94,12 +95,56 @@ namespace {
 // CharacteriseConfig::tone_pair_fraction. Each line is a three-bin window of
 // excess power over the band's floor, wrapping on a two-sided spectrum, and
 // each later window is taken at least four bins from every earlier one so a
-// line's own skirt is not counted as its neighbour.
+// line's main lobe is not counted as its neighbour. The skirt beyond the main
+// lobe is still there at four bins, so what the strongest line alone puts in
+// the second window is worked out and reported beside it. See
+// CharacteriseConfig::tone_pair_skirt_ratio.
 struct TonePair {
     double share = -1.0;
     double third = -1.0;
     double spacing_hz = 0.0;
+    double over_skirt = -1.0;
 };
+
+// The power a steady line leaves `distance` bins from itself under the
+// periodic Hann window welch_spectrum applies, over its power at zero:
+// (sinc(d) / (1 - d^2))^2, the transform of the raised cosine (Harris 1978).
+[[nodiscard]] double hann_line_power(double distance)
+{
+    const double d = std::abs(distance);
+    if (d < 1.0e-9) {
+        return 1.0;
+    }
+    // The limit where numerator and denominator both reach zero.
+    if (std::abs(d - 1.0) < 1.0e-6) {
+        return 0.25;
+    }
+    const double amplitude =
+        std::sin(std::numbers::pi * d) / (std::numbers::pi * d * (1.0 - d * d));
+    return amplitude * amplitude;
+}
+
+// What a steady line leaves in the three-bin window centred `offset` bins above
+// its strongest bin, given that bin and its two neighbours. Where the line sits
+// between two bins is read off those three: under a Hann window a line `f` bins
+// from the centre bin toward its stronger neighbour puts (1 + f) / (2 - f) of
+// the centre bin's amplitude in that neighbour.
+[[nodiscard]] double skirt_power(double left, double centre, double right, double offset)
+{
+    if (!(centre > 0.0)) {
+        return 0.0;
+    }
+    const double stronger = std::sqrt(std::max(left, right) / centre);
+    const double fraction = std::clamp((2.0 * stronger - 1.0) / (stronger + 1.0), 0.0, 1.0);
+    const double place = right >= left ? fraction : -fraction;
+    double lobe = 0.0;
+    double skirt = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        lobe += hann_line_power(static_cast<double>(j) - place);
+        skirt += hann_line_power(offset + static_cast<double>(j) - place);
+    }
+    return (left + centre + right) * skirt / lobe;
+}
 
 [[nodiscard]] TonePair tone_pair(const PowerSpectrum& spectrum, const OccupiedBand& band)
 {
@@ -150,6 +195,18 @@ struct TonePair {
     }
     out.share = (power[0] + power[1]) / total;
     out.third = power[1] > 0.0 ? power[2] / power[1] : 1.0;
+
+    // The second window's distance from the first, the short way round.
+    double offset = static_cast<double>(picked[1]) - static_cast<double>(picked[0]);
+    if (offset > static_cast<double>(size) / 2.0) {
+        offset -= static_cast<double>(size);
+    } else if (offset < -static_cast<double>(size) / 2.0) {
+        offset += static_cast<double>(size);
+    }
+    const double skirt = skirt_power(excess[(picked[0] + size - 1) % size], excess[picked[0]],
+                                     excess[(picked[0] + 1) % size], offset);
+    out.over_skirt =
+        skirt > 0.0 ? power[1] / skirt : std::numeric_limits<double>::infinity();
     out.spacing_hz = std::abs(spectrum.frequency_at(static_cast<double>(picked[0])) -
                               spectrum.frequency_at(static_cast<double>(picked[1])));
     return out;
@@ -708,9 +765,12 @@ Expected<Characterisation> characterise(dsp::ConstComplexSpan samples,
         out.tone_pair_share = pair.share;
         out.tone_pair_third = pair.third;
         out.tone_pair_spacing_hz = pair.spacing_hz;
+        out.tone_pair_over_skirt = pair.over_skirt;
+        out.tone_pair_is_skirt =
+            pair.over_skirt >= 0.0 && pair.over_skirt < config.tone_pair_skirt_ratio;
         const SymbolRateEstimate& claimed =
             out.squared_envelope.found ? out.squared_envelope : out.frequency_transition;
-        if (claimed.found && pair.share >= config.tone_pair_fraction &&
+        if (claimed.found && !out.tone_pair_is_skirt && pair.share >= config.tone_pair_fraction &&
             pair.third < config.tone_pair_third_fraction) {
             const double tolerance =
                 std::max(2.0 * spectrum->bin_width_hz,
@@ -776,7 +836,8 @@ Expected<Characterisation> characterise(dsp::ConstComplexSpan samples,
     // Two lines and nothing else of note, on a constant envelope: a pair of
     // tones keyed between, which is two-tone FSK. See "THE SAME TWO BARS ON A
     // CONSTANT ENVELOPE" under CharacteriseConfig::tone_pair_fraction.
-    out.fsk_tone_pair = constant_inband && out.tone_pair_share >= config.tone_pair_fraction &&
+    out.fsk_tone_pair = constant_inband && !out.tone_pair_is_skirt &&
+                        out.tone_pair_share >= config.tone_pair_fraction &&
                         out.tone_pair_third >= 0.0 &&
                         out.tone_pair_third < config.tone_pair_third_fraction;
 
