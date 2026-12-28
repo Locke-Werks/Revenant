@@ -5,8 +5,9 @@
 #
 #   revenant_gateway_base     the engine link, the log and stop signal, JSON
 #   revenant_gateway_core     frames, JSON, cryptography, pairing, devices
-#   revenant_gateway_host     adapters, firewall, the local pipe, the upgrade's
-#                             clearing away of the web page
+#   revenant_gateway_host     adapters, the networks that may connect, firewall,
+#                             the local pipe, the upgrade's clearing away of the
+#                             web page
 #   revenant_gateway_session  the lease, commands, spectrum rows and sound
 #   revenant_gateway_parts    the features behind the rest of the commands
 #   revenant_gateway_server   TLS, connections, and the pieces joined
@@ -41,6 +42,7 @@ add_subdirectory(parts)
 add_library(revenant_gateway_host STATIC
     firewall.cpp
     local_admin.cpp
+    network_list.cpp
     networks.cpp
     web_gateway_removal.cpp
 )

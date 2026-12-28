@@ -11,9 +11,10 @@
 // often calls its network Public, so its profile is not looked at.
 //
 // THE PEER CHECK. A connection is served only when the peer is inside the
-// on-link subnet of the address it arrived on. A packet a router forwarded in
-// from elsewhere fails that whatever the router was told to forward. The server
-// asks before the TLS handshake.
+// on-link subnet of the address it arrived on, or inside a further network that
+// the user listed (network_list.h). That list is empty
+// until then, so a packet a router forwarded in from elsewhere fails whatever
+// the router was told to forward. The server asks before the TLS handshake.
 //
 // The rules are pure functions over Adapter, so every kind of adapter is tested
 // without having one.
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "core/error.h"
+#include "tools/gateway/private_network.h"
 
 namespace revenant::gateway {
 
@@ -39,11 +41,6 @@ enum class NetworkKind : std::uint8_t { Lan, ZeroTier };
 [[nodiscard]] std::string_view network_name(NetworkKind kind);
 
 enum class NetworkProfile : std::uint8_t { Unknown, Public, Private, Domain };
-
-// Host byte order, so 192.0.2.24 is 0xC0000218.
-using Ipv4 = std::uint32_t;
-[[nodiscard]] std::optional<Ipv4> parse_ipv4(std::string_view text);
-[[nodiscard]] std::string ipv4_text(Ipv4 address);
 
 struct AdapterAddress {
     Ipv4 address = 0;
@@ -79,10 +76,11 @@ struct ListenAddress {
 // prefix shorter than 8, whose "on-link" would be most of the internet.
 [[nodiscard]] std::vector<ListenAddress> eligible_addresses(std::span<const Adapter> adapters);
 
-// Whether a peer may be served on a connection that arrived on `local`. This
-// computer's own address may; the subnet's network and broadcast addresses may
-// not.
-[[nodiscard]] bool peer_allowed(const ListenAddress& local, Ipv4 peer);
+// Whether a peer may be served on a connection that arrived on `local`, with
+// `further` the networks listed beside its subnet. This computer's own address
+// may; the network and broadcast addresses of either may not.
+[[nodiscard]] bool peer_allowed(const ListenAddress& local, Ipv4 peer,
+                                std::span<const PrivateNetwork> further);
 
 // The machine's adapters now. Needs COM for the network profiles and
 // initialises it itself, on any thread.

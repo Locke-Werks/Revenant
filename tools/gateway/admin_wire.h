@@ -24,6 +24,7 @@
 //                  "listening": [{"address","network"}],   network lan|zerotier
 //                  "firewall": {"lan": bool, "zerotier": bool|null, "error"?},
 //                  "holder": "<who has the radio>"|null}
+//                  "networks": ["10.20.0.0/16"], the further ones that may connect
 //                 firewall.zerotier is null when there is no ZeroTier adapter.
 //                 error is there when the rules could not be read.
 //   pairStart  -> {"url", "expiresInMs", "hosts": [{"address","network"}]}
@@ -35,6 +36,9 @@
 //   list       -> {"items": [device]}
 //   rename     {"device","name"}  -> {"device","name"}
 //   revoke     {"device"}         -> {}
+//   allowNetwork  {"network"}     -> {}   a further private network that may
+//   forgetNetwork {"network"}     -> {}   connect, as "10.20.0.0/16". In force at
+//                 once and kept. A connection only it let in ends with it.
 //
 //   device: {"id", "name", "pairedMs", "lastSeenMs"|null, "network"|null,
 //            "address"|null, "connected": bool, "controlling": bool}

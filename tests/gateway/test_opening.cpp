@@ -200,6 +200,22 @@ TEST_CASE("The limits on connections that have not authenticated", "[gateway][op
     }
 }
 
+TEST_CASE("Refused peers cannot fill the log", "[gateway][opening]")
+{
+    const SteadyTime now{};
+    RefusedPeers refused;
+    CHECK(refused.should_say(1, now));
+    CHECK_FALSE(refused.should_say(1, now + 59min));
+    CHECK(refused.should_say(1, now + 60min));
+
+    int said = 0;
+    for (Ipv4 peer = 100; peer < 1100; ++peer) {
+        said += refused.should_say(peer, now + 61min) ? 1 : 0;
+    }
+    CHECK(said == 19);
+    CHECK(refused.should_say(2000, now + 121min));
+}
+
 TEST_CASE("The hello says a version and a nonce and nothing else", "[gateway][opening]")
 {
     const Folder folder;

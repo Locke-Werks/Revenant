@@ -46,6 +46,7 @@ target_link_libraries(test_gateway_core PRIVATE revenant_gateway_parts gateway_t
 revenant_gateway_test(test_gateway_host
     test_firewall.cpp
     test_local_admin.cpp
+    test_network_list.cpp
     test_networks.cpp
     test_web_gateway_removal.cpp
 )

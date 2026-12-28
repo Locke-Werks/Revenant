@@ -31,6 +31,7 @@
 #include "core/rpc/token.h"
 #include "tests/gateway/client/test_client.h"
 #include "tools/gateway/base/host.h"
+#include "tools/gateway/network_list.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -387,10 +388,24 @@ public:
         return false;
     }
 
-    [[nodiscard]] Reply come_back(Phone& phone, bool with_token = true)
+    [[nodiscard]] std::filesystem::path state_dir() const { return dir_.path / "state"; }
+
+    // Whether a connection from this address of the computer's own gets as far
+    // as TLS.
+    [[nodiscard]] bool lets_in(const std::string& from) const
     {
         ConnectOptions options;
         options.pin = fingerprint_;
+        options.from = from;
+        return TestClient::connect("127.0.0.1", gateway_port, kSoon, options).has_value();
+    }
+
+    [[nodiscard]] Reply come_back(Phone& phone, bool with_token = true,
+                                  const std::string& from = {})
+    {
+        ConnectOptions options;
+        options.pin = fingerprint_;
+        options.from = from;
         auto made = TestClient::connect("127.0.0.1", gateway_port, kSoon, options);
         REQUIRE(made.has_value());
         phone.client = std::move(*made);
@@ -1472,6 +1487,50 @@ TEST_CASE("the recording for tests is refused beside a desktop", "[session]")
     CHECK(says({"--no-desktop", "--recording", "bare.raw"}).contains("must be a full path"));
     CHECK(says({"--no-desktop", "--recording"}).contains("needs a value"));
     CHECK_FALSE(std::filesystem::exists(dir.path / "state"));
+}
+
+TEST_CASE("a peer in a listed network is let in and one outside is refused", "[session]")
+{
+    Rig rig;
+    Phone phone = rig.pair("Test phone");
+    const auto lines = [&](const std::string& text) {
+        const std::string log = rig.gateway->output();
+        int count = 0;
+        for (auto at = log.find(text); at != std::string::npos; at = log.find(text, at + 1)) {
+            ++count;
+        }
+        return count;
+    };
+    CHECK(rig.desktop->call("status").get("networks").size() == 0);
+    CHECK_FALSE(rig.lets_in("127.0.0.2"));
+    CHECK_FALSE(rig.lets_in("127.0.0.2"));
+    CHECK(lines("refused 127.0.0.2 on 127.0.0.1") == 1);
+
+    // Listed on the page: in force at once, for that network and no other.
+    CHECK_FALSE(rig.desktop->call("allowNetwork", R"(,"network":"203.0.113.0/24")").exists());
+    CHECK(rig.desktop->error.contains("Only private networks"));
+    REQUIRE(rig.desktop->call("allowNetwork", R"(,"network":"127.0.0.2/32")").exists());
+    CHECK(rig.desktop->call("status").get("networks.0").string() == "127.0.0.2/32");
+    REQUIRE(rig.come_back(phone, true, "127.0.0.2").ok);
+    CHECK(rig.desktop->call("list").get("items.0.address").string() == "127.0.0.2");
+    CHECK_FALSE(rig.lets_in("127.0.0.3"));
+
+    // Listed by the command, in another process: found without a restart.
+    REQUIRE(NetworkList(rig.state_dir(), true).add("127.0.0.3/32"));
+    const auto deadline = Clock::now() + 15s;
+    bool found = false;
+    while (!found && Clock::now() < deadline) {
+        Sleep(250);
+        found = rig.lets_in("127.0.0.3");
+    }
+    CHECK(found);
+
+    // Taken off again: what only it let in is cut off and stays out.
+    REQUIRE(phone->call("streamStats").ok);
+    REQUIRE(rig.desktop->call("forgetNetwork", R"(,"network":"127.0.0.2/32")").exists());
+    CHECK(phone->wait_closed(kSoon));
+    CHECK_FALSE(rig.lets_in("127.0.0.2"));
+    CHECK(rig.come_back(phone).ok);
 }
 
 TEST_CASE("a gateway told to stop says goodbye", "[session]")

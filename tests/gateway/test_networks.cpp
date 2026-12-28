@@ -273,10 +273,33 @@ TEST_CASE("a peer is served only from the subnet it arrived on", "[gateway][netw
     };
     for (const Case& c : cases) {
         INFO(c.local << "/" << int{c.prefix} << " from " << c.peer);
-        CHECK(peer_allowed({ip(c.local), c.prefix, NetworkKind::Lan}, ip(c.peer)) == c.allowed);
-        CHECK(peer_allowed({ip(c.local), c.prefix, NetworkKind::ZeroTier}, ip(c.peer)) ==
+        CHECK(peer_allowed({ip(c.local), c.prefix, NetworkKind::Lan}, ip(c.peer), {}) == c.allowed);
+        CHECK(peer_allowed({ip(c.local), c.prefix, NetworkKind::ZeroTier}, ip(c.peer), {}) ==
               c.allowed);
     }
+}
+
+TEST_CASE("a peer from a listed network is served and no other", "[gateway][networks]")
+{
+    const ListenAddress local{ip("192.168.1.20"), 24, NetworkKind::Lan};
+    const std::vector<PrivateNetwork> further = {{ip("10.20.0.0"), 16}, {ip("10.99.0.7"), 32}};
+    struct Case {
+        const char* peer;
+        bool allowed;
+    };
+    const std::vector<Case> cases = {
+        {"10.20.59.164", true},  {"10.20.0.1", true},      {"10.20.255.254", true},
+        {"10.20.0.0", false},    {"10.20.255.255", false}, {"10.19.255.254", false},
+        {"10.21.0.1", false},    {"10.99.0.7", true},      {"10.99.0.8", false},
+        {"192.168.1.77", true},  {"192.168.1.255", false}, {"192.168.2.77", false},
+        {"203.0.113.9", false},
+    };
+    for (const Case& c : cases) {
+        INFO(c.peer);
+        CHECK(peer_allowed(local, ip(c.peer), further) == c.allowed);
+    }
+    // An address that is never listened on serves nobody, whatever is listed.
+    CHECK_FALSE(peer_allowed({ip("192.168.1.20"), 0, NetworkKind::Lan}, ip("10.20.0.1"), further));
 }
 
 TEST_CASE("IPv4 text is read strictly and written plainly", "[gateway][networks]")

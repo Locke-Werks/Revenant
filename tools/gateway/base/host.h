@@ -126,6 +126,10 @@ enum class StopSignal : std::uint8_t { Set, NoEvent, Impostor };
 [[nodiscard]] int stop_running_gateways(std::chrono::milliseconds wait, std::string_view prefix,
                                         std::wstring_view image);
 
+// Writes to the terminal this was started from, when it was given nowhere else
+// to write: a Windows program is not given its console.
+void attach_terminal();
+
 // Takes over stdout and stderr; see the top of this file. Construct first
 // thing in main, before anything prints.
 class OutputTee {

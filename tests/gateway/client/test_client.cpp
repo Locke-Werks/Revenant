@@ -121,7 +121,8 @@ private:
 }
 
 [[nodiscard]] Expected<Socket> open_socket(const std::string& address, std::uint16_t port,
-                                           Clock::time_point deadline, int receive_buffer)
+                                           Clock::time_point deadline, int receive_buffer,
+                                           const std::string& from = {})
 {
     start_winsock();
     sockaddr_in to{};
@@ -133,6 +134,14 @@ private:
     Socket s(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     if (s.get() == INVALID_SOCKET) {
         return fail("could not make a socket", WSAGetLastError());
+    }
+    if (!from.empty()) {
+        sockaddr_in own{};
+        own.sin_family = AF_INET;
+        if (inet_pton(AF_INET, from.c_str(), &own.sin_addr) != 1 ||
+            ::bind(s.get(), reinterpret_cast<const sockaddr*>(&own), sizeof(own)) != 0) {
+            return fail("could not connect from " + from, WSAGetLastError());
+        }
     }
     if (receive_buffer > 0) {
         setsockopt(s.get(), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receive_buffer),
@@ -943,7 +952,7 @@ Expected<std::unique_ptr<TestClient>> TestClient::connect(const std::string& add
 {
     const auto now = Clock::now();
     auto impl = std::make_unique<Impl>(options, now);
-    auto socket = open_socket(address, port, now + timeout, options.receive_buffer);
+    auto socket = open_socket(address, port, now + timeout, options.receive_buffer, options.from);
     if (!socket) {
         return std::unexpected(socket.error());
     }

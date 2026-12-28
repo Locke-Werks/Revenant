@@ -35,7 +35,9 @@ are off, so every connection proves the key again.
 The gateway listens on IPv4 only, on each address of a physical Ethernet or
 Wi-Fi adapter whose network Windows calls Private or Domain, and on each
 ZeroTier address. It serves a peer only when the peer is inside the subnet of
-the address it connected to.
+the address it connected to, or inside a further private network that the user
+listed (gateway.md, "Further networks"). That list is empty by default. Any
+other peer is disconnected before TLS, without a word.
 
 The gateway's certificate is self-signed, ECDSA P-256 with SHA-256, key usage
 `digitalSignature`, extended key usage `serverAuth`. It is made once and kept.

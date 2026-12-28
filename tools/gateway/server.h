@@ -1,8 +1,10 @@
 // The connections: a listener for each address, TLS, the opening, and between
 // them and the hub the frames in both directions.
 //
-// BEFORE TLS a connection is dropped without a word unless the peer is inside
-// the subnet of the address it came to and within the limits in opening.h.
+// BEFORE TLS a connection is dropped without a word to the peer unless it is
+// inside the subnet of the address it came to, or a further network that was
+// listed, and within the limits in opening.h. The log names a peer that is in
+// neither.
 // BEFORE IT HAS AUTHENTICATED it may hold up to 4 KiB, and has 10 seconds.
 //
 // Belongs to the gateway's loop.
@@ -52,6 +54,11 @@ public:
     void listen(std::vector<ListenAddress> addresses);
     void retry() { listen(wanted_); }
 
+    // The further networks a peer may be in. A connection that only a network no
+    // longer listed let in is ended.
+    void allow(std::vector<PrivateNetwork> networks);
+    [[nodiscard]] const std::vector<PrivateNetwork>& allowed() const { return further_; }
+
     // Where it listens now, in the order given to listen().
     [[nodiscard]] std::vector<ListenAddress> listening() const;
     [[nodiscard]] std::uint16_t port() const { return config_.port; }
@@ -78,6 +85,8 @@ private:
     std::function<void(const Device&)> paired_;
 
     OpeningLimits limits_;
+    RefusedPeers refused_;
+    std::vector<PrivateNetwork> further_;
     std::vector<ListenAddress> wanted_;
     std::map<Ipv4, std::unique_ptr<Listener>> listeners_;
     std::map<Ipv4, std::string> failed_;  // said once, not at every retry

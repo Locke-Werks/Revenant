@@ -156,6 +156,8 @@ struct ConnectOptions {
     // SO_RCVBUF, set before connecting so the window follows it. 0 leaves
     // Windows to size it.
     int receive_buffer = 0;
+    // The address to come from, such as 127.0.0.2. Empty leaves it to Windows.
+    std::string from;
 };
 
 // What to get wrong on purpose while opening. An empty one is honest.

@@ -176,6 +176,19 @@ void OpeningLimits::opened(std::uint64_t connection)
 
 void OpeningLimits::closed(std::uint64_t connection) { opening_.erase(connection); }
 
+bool RefusedPeers::should_say(Ipv4 peer, SteadyTime now)
+{
+    while (!said_.empty() && now - said_.front().second >= 1h) {
+        said_.pop_front();
+    }
+    if (said_.size() >= 20 ||
+        std::ranges::find(said_, peer, &std::pair<Ipv4, SteadyTime>::first) != said_.end()) {
+        return false;
+    }
+    said_.emplace_back(peer, now);
+    return true;
+}
+
 // ---- Opening ------------------------------------------------------------------------
 
 Opening::Opening(const Digest& fingerprint, PairingCode& code, DeviceStore& devices,

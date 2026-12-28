@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "tools/gateway/crypto.h"
@@ -93,6 +94,16 @@ private:
     std::map<std::string, std::deque<SteadyTime>> recent_;
     std::deque<SteadyTime> strangers_;
     std::set<std::string> known_;
+};
+
+// Which refused peers get a line in the log: each address once an hour, and at
+// most 20 lines an hour, so that a scan cannot fill it. Loop only.
+class RefusedPeers {
+public:
+    [[nodiscard]] bool should_say(Ipv4 peer, SteadyTime now);
+
+private:
+    std::deque<std::pair<Ipv4, SteadyTime>> said_;
 };
 
 // ---- One connection ------------------------------------------------------------------

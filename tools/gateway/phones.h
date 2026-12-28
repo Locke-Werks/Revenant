@@ -40,6 +40,10 @@ struct PhonesConfig {
     // Reads the firewall's rules somewhere else and then calls set_firewall()
     // on the loop, whether or not they changed.
     std::function<void()> read_firewall;
+    // The further networks that may connect, and adding or removing one. The
+    // error is a sentence for the user.
+    std::function<std::vector<PrivateNetwork>()> networks;
+    std::function<Status(bool add, const std::string& network)> change_network;
 };
 
 class Phones final : public AdminHandler {

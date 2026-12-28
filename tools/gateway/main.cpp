@@ -36,6 +36,7 @@
 #include "tools/gateway/base/protocol.h"
 #include "tools/gateway/firewall.h"
 #include "tools/gateway/hub.h"
+#include "tools/gateway/network_list.h"
 #include "tools/gateway/parts/library/part.h"
 #include "tools/gateway/parts/memories/part.h"
 #include "tools/gateway/parts/parts.h"
@@ -70,6 +71,7 @@ void usage()
     std::puts(
         "usage: revenant-gateway [options]\n"
         "       revenant-gateway --stop\n"
+        "       revenant-gateway networks [add|remove NETWORK]\n"
         "       revenant-gateway firewall add|remove\n"
         "       revenant-gateway sign-in off\n"
         "       revenant-gateway remove-web-gateway\n"
@@ -80,6 +82,9 @@ void usage()
         "                      (default %LOCALAPPDATA%\\Revenant\\gateway)\n"
         "  --stop              ask every running gateway to exit, waiting up to 10 s,\n"
         "                      and the web gateway of an earlier version the same way\n"
+        "  networks            the further private networks that may connect\n"
+        "  networks add N      let phones in from one more, such as 10.20.0.0/16\n"
+        "  networks remove N   no longer let them in from it\n"
         "  firewall add        write the inbound rules; needs elevation\n"
         "  firewall remove     take them away; needs elevation\n"
         "  sign-in off         do not start at this user's sign-in\n"
@@ -357,18 +362,19 @@ private:
 };
 
 [[nodiscard]] kj::Promise<void> keep_time(kj::Timer& timer, Hub& hub, Phones& phones,
-                                          Server& server, int until_retry)
+                                          const std::function<void()>& every_five_seconds,
+                                          int until_retry)
 {
     const auto next = hub.tick(std::chrono::steady_clock::now());
     phones.tick();
     until_retry -= static_cast<int>(next.count());
     if (until_retry <= 0) {
-        server.retry();
+        every_five_seconds();
         until_retry = 5'000;
     }
     return timer.afterDelay(next.count() * kj::MILLISECONDS)
-        .then([&timer, &hub, &phones, &server, until_retry] {
-            return keep_time(timer, hub, phones, server, until_retry);
+        .then([&timer, &hub, &phones, &every_five_seconds, until_retry] {
+            return keep_time(timer, hub, phones, every_five_seconds, until_retry);
         });
 }
 
@@ -480,6 +486,9 @@ private:
         io, ServerConfig{.port = options.port, .computer = computer, .version = kVersion}, *tls,
         identity->fingerprint, code, **devices, *hub, loop);
 
+    const NetworkList networks(options.state_dir, options.loopback);
+    server->allow(networks.read());
+
     // Adapters and firewall are read through COM, which takes its time.
     machine = std::make_unique<Worker>();
     const std::string program = utf8(this_program().wstring());
@@ -519,7 +528,15 @@ private:
                                .fingerprint = identity->fingerprint,
                                .listening = [&] { return server->listening(); },
                                .port = [&] { return server->port(); },
-                               .read_firewall = read_machine};
+                               .read_firewall = read_machine,
+                               .networks = [&] { return server->allowed(); },
+                               .change_network = [&](bool add, const std::string& network) {
+                                   auto done = add ? networks.add(network)
+                                                   : networks.remove(network);
+                                   server->allow(networks.read());
+                                   read_machine();
+                                   return done;
+                               }};
     phones = std::make_unique<Phones>(
         std::move(phones_config), **devices, code, *hub, loop,
         [&admin](AdminClientId client, std::string text) {
@@ -544,7 +561,9 @@ private:
     }
 
     if (options.loopback) {
-        server->listen({{.address = 0x7F000001, .prefix = 8, .network = NetworkKind::Lan}});
+        // Only 127.0.0.1 itself, so another address of 127.0.0.0/8 is a peer from
+        // elsewhere, as a test of the further networks needs.
+        server->listen({{.address = 0x7F000001, .prefix = 32, .network = NetworkKind::Lan}});
         if (server->listening().empty()) {
             return 1;
         }
@@ -569,8 +588,18 @@ private:
     kj::Timer& timer = io.provider->getTimer();
     {
         auto running = loop.run().eagerlyEvaluate(nullptr);
-        // retry() on loopback would only repeat what has just worked.
-        auto ticking = keep_time(timer, *hub, *phones, *server, 5'000).eagerlyEvaluate(nullptr);
+        const std::function<void()> look_again = [&] {
+            // On loopback it only repeats what has just worked.
+            server->retry();
+            // `networks add` in another process changes the file and tells
+            // nobody.
+            if (auto now = networks.read(); now != server->allowed()) {
+                server->allow(std::move(now));
+                read_machine();
+            }
+        };
+        auto ticking =
+            keep_time(timer, *hub, *phones, look_again, 5'000).eagerlyEvaluate(nullptr);
         stop.promise.exclusiveJoin(running.exclusiveJoin(kj::mv(ticking))).wait(io.waitScope);
     }
     // Every client hears that this is the end before it is.
@@ -608,6 +637,11 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && first == "remove-web-gateway") {
         return remove_web_gateway(installed_web_gateway(this_program().parent_path()));
+    }
+    if (first == "networks") {
+        base::attach_terminal();
+        const std::vector<std::string> words(argv + 2, argv + argc);
+        return networks_command(words, NetworkList(default_state_dir()));
     }
     if (argc == 3 && first == "firewall") {
         return firewall_verb(argv[2]);

@@ -442,7 +442,7 @@ int stop_running_gateways(std::chrono::milliseconds wait, std::string_view prefi
     return remaining == 0 && unreachable == 0 ? 0 : 1;
 }
 
-OutputTee::OutputTee(std::filesystem::path log_path) : log_(std::move(log_path))
+void attach_terminal()
 {
     // Handles a parent passed (a test's files, a pipe, a redirect) win over
     // a console, because that is where the parent is reading. A Windows-
@@ -455,6 +455,11 @@ OutputTee::OutputTee(std::filesystem::path log_path) : log_(std::move(log_path))
             static_cast<void>(freopen_s(&ignored, "CONOUT$", "w", stderr));
         }
     }
+}
+
+OutputTee::OutputTee(std::filesystem::path log_path) : log_(std::move(log_path))
+{
+    attach_terminal();
 
     const int out_fd = _fileno(stdout);
     if (out_fd >= 0 && usable(reinterpret_cast<HANDLE>(_get_osfhandle(out_fd)))) {

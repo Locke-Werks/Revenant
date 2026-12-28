@@ -151,6 +151,14 @@ Answer<std::string> Phones::run(AdminClientId client, const std::string& op,
         }
         return "{}";
     }
+    if (const auto network = args.get_string("network");
+        network && (op == "allowNetwork" || op == "forgetNetwork")) {
+        if (const auto done = config_.change_network(op == "allowNetwork", *network); !done) {
+            return refuse(code::kRefused, done.error().message);
+        }
+        changed();
+        return "{}";
+    }
     const auto id = args.get_string("device");
     if (op == "rename" && id) {
         const auto name = args.get_string("name");
@@ -186,12 +194,17 @@ std::string Phones::status() const
     if (!firewall_.error.empty()) {
         firewall.add_string("error", firewall_.error);
     }
+    std::vector<std::string> networks;
+    for (const PrivateNetwork& network : config_.networks()) {
+        networks.push_back(json_string(network_text(network)));
+    }
     JsonObject out;
     out.add_string("version", config_.version)
         .add_u64("pid", GetCurrentProcessId())
         .add_u64("port", config_.port())
         .add_string("computer", config_.computer)
         .add_raw("listening", addresses_json(config_.listening()))
+        .add_raw("networks", json_list(networks))
         .add_raw("firewall", firewall.str());
     text_or_null(out, "holder", hub_.holder_name().value_or(""));
     return out.str();

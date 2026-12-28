@@ -83,43 +83,6 @@ std::string_view network_name(NetworkKind kind)
     return kind == NetworkKind::ZeroTier ? "zerotier" : "lan";
 }
 
-std::optional<Ipv4> parse_ipv4(std::string_view text)
-{
-    Ipv4 out = 0;
-    std::size_t at = 0;
-    for (int part = 0; part < 4; ++part) {
-        if (part > 0) {
-            if (at >= text.size() || text[at] != '.') {
-                return std::nullopt;
-            }
-            ++at;
-        }
-        const std::size_t begin = at;
-        std::uint32_t value = 0;
-        while (at < text.size() && text[at] >= '0' && text[at] <= '9' && at - begin < 3) {
-            value = value * 10 + static_cast<std::uint32_t>(text[at] - '0');
-            ++at;
-        }
-        const std::size_t digits = at - begin;
-        // A leading zero is octal to some readers and decimal to others, so
-        // the same text could name two addresses.
-        if (digits == 0 || value > 255 || (digits > 1 && text[begin] == '0')) {
-            return std::nullopt;
-        }
-        out = (out << 8) | value;
-    }
-    if (at != text.size()) {
-        return std::nullopt;
-    }
-    return out;
-}
-
-std::string ipv4_text(Ipv4 address)
-{
-    return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 0xFF) + "." +
-           std::to_string((address >> 8) & 0xFF) + "." + std::to_string(address & 0xFF);
-}
-
 bool is_zerotier(const Adapter& adapter)
 {
     return same_ignoring_case(adapter.driver, kZeroTierDriver) ||
@@ -155,27 +118,37 @@ std::vector<ListenAddress> eligible_addresses(std::span<const Adapter> adapters)
     return out;
 }
 
-bool peer_allowed(const ListenAddress& local, Ipv4 peer)
+namespace {
+
+// Whether an address inside a network is one a host can have. A /31 is a link of
+// two hosts with no network or broadcast address (RFC 3021), and a /32 has only
+// itself.
+[[nodiscard]] bool is_host(Ipv4 address, std::uint8_t prefix)
+{
+    const std::uint32_t mask = prefix_mask(prefix);
+    const std::uint32_t host = address & ~mask;
+    return prefix >= 31 || (host != 0 && host != ~mask);
+}
+
+}  // namespace
+
+bool peer_allowed(const ListenAddress& local, Ipv4 peer, std::span<const PrivateNetwork> further)
 {
     if (!usable_prefix(local.prefix)) {
         return false;
     }
-    const std::uint32_t mask = 0xFFFFFFFFU << (32 - local.prefix);
+    const std::uint32_t mask = prefix_mask(local.prefix);
     if ((peer & mask) != (local.address & mask)) {
-        return false;
+        return std::ranges::any_of(further, [peer](const PrivateNetwork& network) {
+            return network.contains(peer) && is_host(peer, network.prefix);
+        });
     }
     // This computer reaching its own address. No router can deliver that from
     // outside, and a program here could reach the listener whatever this says.
     if (peer == local.address) {
         return true;
     }
-    // A /31 is a link of two hosts with no network or broadcast address
-    // (RFC 3021), and a /32 has only itself, which was answered above.
-    if (local.prefix >= 31) {
-        return true;
-    }
-    const std::uint32_t host = peer & ~mask;
-    return host != 0 && host != ~mask;
+    return is_host(peer, local.prefix);
 }
 
 // ---------------------------------------------------------------------------

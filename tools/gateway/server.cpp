@@ -57,13 +57,15 @@ constexpr kj::Duration kShortGoodbye = 1 * kj::SECONDS;
 
 class Server::Connection final : public Line {
 public:
-    Connection(Server& server, std::uint64_t id, const ListenAddress& local, std::string peer,
+    Connection(Server& server, std::uint64_t id, const ListenAddress& local, Ipv4 peer,
                kj::Own<kj::AsyncIoStream> socket)
         : server_(server),
           id_(id),
+          local_(local),
+          peer_(peer),
           stream_(server.tls_, kj::mv(socket)),
           reader_(kMaxOpeningFrame),
-          opening_(server.fingerprint_, server.code_, server.devices_, std::move(peer),
+          opening_(server.fingerprint_, server.code_, server.devices_, ipv4_text(peer),
                    std::string(network_name(local.network)))
     {
     }
@@ -88,6 +90,14 @@ public:
                            return read();
                        })
                        .eagerlyEvaluate([this](kj::Exception&&) { end(); });
+    }
+
+    // For the server, outside this connection's own promises.
+    void end_unless_allowed(std::span<const PrivateNetwork> further)
+    {
+        if (!peer_allowed(local_, peer_, further)) {
+            end();
+        }
     }
 
     void wake() override
@@ -262,6 +272,8 @@ private:
 
     Server& server_;
     std::uint64_t id_;
+    ListenAddress local_;
+    Ipv4 peer_;
     TlsStream stream_;
     FrameReader reader_;
     Opening opening_;
@@ -343,6 +355,23 @@ void Server::listen(std::vector<ListenAddress> addresses)
     std::fflush(stdout);
 }
 
+void Server::allow(std::vector<PrivateNetwork> networks)
+{
+    if (networks == further_) {
+        return;
+    }
+    further_ = std::move(networks);
+    std::string text;
+    for (const PrivateNetwork& network : further_) {
+        text += (text.empty() ? "" : ", ") + network_text(network);
+    }
+    std::printf("further networks that may connect: %s\n", text.empty() ? "none" : text.c_str());
+    std::fflush(stdout);
+    for (const auto& [id, connection] : connections_) {
+        connection->end_unless_allowed(further_);
+    }
+}
+
 std::vector<ListenAddress> Server::listening() const
 {
     std::vector<ListenAddress> out;
@@ -389,16 +418,24 @@ void Server::accept(Listener& listener)
 void Server::admit(const ListenAddress& local, kj::Own<kj::AsyncIoStream> socket)
 {
     const auto peer = peer_of(*socket);
-    if (!peer || !peer_allowed(local, *peer)) {
+    if (!peer) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!peer_allowed(local, *peer, further_)) {
+        if (refused_.should_say(*peer, now)) {
+            std::printf("refused %s on %s: it is not in a network that may connect\n",
+                        ipv4_text(*peer).c_str(), ipv4_text(local.address).c_str());
+            std::fflush(stdout);
+        }
         return;
     }
     const std::uint64_t id = next_++;
-    const std::string text = ipv4_text(*peer);
-    if (!limits_.admit(id, text, std::chrono::steady_clock::now())) {
+    if (!limits_.admit(id, ipv4_text(*peer), now)) {
         return;
     }
     auto& connection = connections_[id];
-    connection = std::make_unique<Connection>(*this, id, local, text, kj::mv(socket));
+    connection = std::make_unique<Connection>(*this, id, local, *peer, kj::mv(socket));
     connection->start();
 }
 
