@@ -191,6 +191,11 @@ std::string Phones::status() const
     } else {
         firewall.add_null("zerotier");
     }
+    if (firewall_.state.networks) {
+        firewall.add_bool("networks", *firewall_.state.networks);
+    } else {
+        firewall.add_null("networks");
+    }
     if (!firewall_.error.empty()) {
         firewall.add_string("error", firewall_.error);
     }

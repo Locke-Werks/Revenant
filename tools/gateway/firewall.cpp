@@ -1,6 +1,7 @@
 #include "tools/gateway/firewall.h"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdio>
 #include <iterator>
@@ -91,7 +92,9 @@ namespace {
     return out;
 }
 
-[[nodiscard]] bool reaches_local_subnet(std::string_view remote)
+// Whether `wanted` accepts any part of a rule's list of remote addresses.
+template <class Wanted>
+[[nodiscard]] bool any_remote(std::string_view remote, Wanted&& wanted)
 {
     while (!remote.empty()) {
         const std::size_t comma = remote.find(',');
@@ -103,11 +106,104 @@ namespace {
         while (part.ends_with(' ')) {
             part.remove_suffix(1);
         }
-        if (part == "*" || same_text(part, "LocalSubnet") || same_text(part, "LocalSubnet4")) {
+        if (part == "*" || wanted(part)) {
             return true;
         }
     }
     return false;
+}
+
+[[nodiscard]] bool reaches_local_subnet(std::string_view remote)
+{
+    return any_remote(remote, [](std::string_view part) {
+        return same_text(part, "LocalSubnet") || same_text(part, "LocalSubnet4");
+    });
+}
+
+struct AddressRange {
+    Ipv4 first = 0;
+    Ipv4 last = 0;
+};
+
+// Windows gives back a network as address/mask whatever it was given, and a rule
+// somebody edited may hold any form it takes: one address, address/length or
+// first-last.
+[[nodiscard]] std::optional<AddressRange> range_of(std::string_view part)
+{
+    const std::size_t mark = part.find_first_of("/-");
+    const auto first = parse_ipv4(part.substr(0, mark));
+    if (!first) {
+        return std::nullopt;
+    }
+    if (mark == std::string_view::npos) {
+        return AddressRange{*first, *first};
+    }
+    const std::string_view rest = part.substr(mark + 1);
+    const auto second = parse_ipv4(rest);
+    if (part[mark] == '-') {
+        return second ? std::optional(AddressRange{*first, *second}) : std::nullopt;
+    }
+    std::uint32_t mask = 0;
+    if (second) {
+        mask = *second;
+    } else {
+        unsigned length = 0;
+        const char* end = rest.data() + rest.size();
+        const auto [stop, error] = std::from_chars(rest.data(), end, length);
+        if (error != std::errc{} || stop != end || length > 32) {
+            return std::nullopt;
+        }
+        mask = prefix_mask(static_cast<std::uint8_t>(length));
+    }
+    // A mask with a hole in it is no range.
+    if ((~mask & (~mask + 1)) != 0) {
+        return std::nullopt;
+    }
+    return AddressRange{*first & mask, *first | ~mask};
+}
+
+// The further networks our own rules let in now. Only an administrator can have
+// put them there.
+[[nodiscard]] Expected<std::vector<PrivateNetwork>> networks_in_rules(Firewall& firewall)
+{
+    std::vector<PrivateNetwork> out;
+    for (const char* name : {kLanRuleName, kZeroTierRuleName}) {
+        const auto rules = firewall.find(name);
+        if (!rules) {
+            return std::unexpected(rules.error());
+        }
+        for (const FirewallRule& rule : *rules) {
+            if (!rule.allow) {
+                continue;
+            }
+            static_cast<void>(any_remote(rule.remote_addresses, [&](std::string_view part) {
+                const auto range = range_of(part);
+                const std::uint32_t span = range ? range->last - range->first : 0;
+                if (range && (span & (span + 1)) == 0) {
+                    const auto parsed = parse_private_network(
+                        ipv4_text(range->first) + "/" + std::to_string(std::countl_zero(span)));
+                    if (parsed.network) {
+                        out.push_back(*parsed.network);
+                    }
+                }
+                return false;
+            }));
+        }
+    }
+    std::ranges::sort(out);
+    const auto repeated = std::ranges::unique(out);
+    out.erase(repeated.begin(), repeated.end());
+    return out;
+}
+
+[[nodiscard]] bool reaches_all(std::string_view remote, std::span<const PrivateNetwork> networks)
+{
+    return std::ranges::all_of(networks, [&](const PrivateNetwork& network) {
+        return any_remote(remote, [&](std::string_view part) {
+            const auto range = range_of(part);
+            return range && range->first <= network.address && range->last >= network.last();
+        });
+    });
 }
 
 [[nodiscard]] bool lets_in(const FirewallRule& rule, const std::string& program,
@@ -139,7 +235,8 @@ namespace {
 }  // namespace
 
 std::vector<FirewallRule> wanted_rules(const std::string& program, std::uint16_t port,
-                                       std::span<const Adapter> adapters)
+                                       std::span<const Adapter> adapters,
+                                       std::span<const PrivateNetwork> further)
 {
     std::vector<FirewallRule> out;
 
@@ -152,6 +249,9 @@ std::vector<FirewallRule> wanted_rules(const std::string& program, std::uint16_t
     lan.private_profile = true;
     lan.domain_profile = true;
     lan.remote_addresses = "LocalSubnet";
+    for (const PrivateNetwork& network : further) {
+        lan.remote_addresses += "," + network_text(network);
+    }
     out.push_back(lan);
 
     std::vector<std::string> names = zerotier_names(adapters);
@@ -168,7 +268,7 @@ std::vector<FirewallRule> wanted_rules(const std::string& program, std::uint16_t
 }
 
 Status add_rules(Firewall& firewall, const std::string& program, std::uint16_t port,
-                 std::span<const Adapter> adapters)
+                 std::span<const Adapter> adapters, std::span<const PrivateNetwork> further)
 {
     // Checked before anything is removed. To Windows a rule with no program is
     // one for every program.
@@ -179,7 +279,7 @@ Status add_rules(Firewall& firewall, const std::string& program, std::uint16_t p
     if (Status removed = remove_rules(firewall); !removed) {
         return removed;
     }
-    for (const FirewallRule& rule : wanted_rules(program, port, adapters)) {
+    for (const FirewallRule& rule : wanted_rules(program, port, adapters, further)) {
         if (Status added = firewall.add(rule); !added) {
             return std::unexpected(
                 with_context(std::move(added.error()), "adding \"" + rule.name + "\""));
@@ -203,9 +303,22 @@ Status remove_rules(Firewall& firewall)
 }
 
 Expected<FirewallState> check_rules(Firewall& firewall, const std::string& program,
-                                    std::uint16_t port, std::span<const Adapter> adapters)
+                                    std::uint16_t port, std::span<const Adapter> adapters,
+                                    std::span<const PrivateNetwork> further)
 {
     FirewallState state;
+    const std::vector<std::string> names = zerotier_names(adapters);
+
+    const auto on = firewall.on();
+    if (!on) {
+        return std::unexpected(on.error());
+    }
+    if (!*on) {
+        state.lan = true;
+        state.zerotier = names.empty() ? std::nullopt : std::optional(true);
+        state.networks = further.empty() ? std::nullopt : std::optional(true);
+        return state;
+    }
 
     const auto lan = firewall.find(kLanRuleName);
     if (!lan) {
@@ -214,17 +327,23 @@ Expected<FirewallState> check_rules(Firewall& firewall, const std::string& progr
     // One rule has to carry both profiles: which one a network has can change
     // while the gateway runs. A list of interfaces makes it a rule for some
     // networks only, and which of them are LAN is not known here.
-    state.lan = std::ranges::any_of(*lan,
-                                    [&](const FirewallRule& rule) {
-                                        return lets_in(rule, program, port) &&
-                                               rule.private_profile && rule.domain_profile &&
-                                               rule.interfaces.empty();
-                                    }) &&
-                std::ranges::none_of(*lan, [&](const FirewallRule& rule) {
-                    return blocks(rule, program, port);
-                });
+    const auto lan_lets_in = [&](std::span<const PrivateNetwork> networks) {
+        return std::ranges::any_of(*lan,
+                                   [&](const FirewallRule& rule) {
+                                       return lets_in(rule, program, port) &&
+                                              rule.private_profile && rule.domain_profile &&
+                                              rule.interfaces.empty() &&
+                                              reaches_all(rule.remote_addresses, networks);
+                                   }) &&
+               std::ranges::none_of(*lan, [&](const FirewallRule& rule) {
+                   return blocks(rule, program, port);
+               });
+    };
+    state.lan = lan_lets_in({});
+    if (!further.empty()) {
+        state.networks = lan_lets_in(further);
+    }
 
-    const std::vector<std::string> names = zerotier_names(adapters);
     if (names.empty()) {
         return state;
     }
@@ -234,24 +353,38 @@ Expected<FirewallState> check_rules(Firewall& firewall, const std::string& progr
     }
     // Joining another ZeroTier network makes another adapter, so a rule that
     // names only the old one is no longer enough.
-    state.zerotier = std::ranges::any_of(*zerotier,
-                                         [&](const FirewallRule& rule) {
-                                             return lets_in(rule, program, port) &&
-                                                    rule.private_profile && rule.domain_profile &&
-                                                    rule.public_profile && covers(rule, names);
-                                         }) &&
-                     std::ranges::none_of(*zerotier, [&](const FirewallRule& rule) {
-                         return blocks(rule, program, port);
-                     });
+    const auto zerotier_lets_in = [&](std::span<const PrivateNetwork> networks) {
+        return std::ranges::any_of(*zerotier,
+                                   [&](const FirewallRule& rule) {
+                                       return lets_in(rule, program, port) &&
+                                              rule.private_profile && rule.domain_profile &&
+                                              rule.public_profile && covers(rule, names) &&
+                                              reaches_all(rule.remote_addresses, networks);
+                                   }) &&
+               std::ranges::none_of(*zerotier, [&](const FirewallRule& rule) {
+                   return blocks(rule, program, port);
+               });
+    };
+    state.zerotier = zerotier_lets_in({});
+    if (!further.empty()) {
+        state.networks = *state.networks && zerotier_lets_in(further);
+    }
     return state;
 }
 
 int firewall_command(const std::string& verb, const std::string& program, std::uint16_t port,
-                     Firewall& firewall, std::span<const Adapter> adapters)
+                     Firewall& firewall, std::span<const Adapter> adapters,
+                     std::span<const PrivateNetwork> further)
 {
     Status done;
     if (verb == "add") {
-        done = add_rules(firewall, program, port, adapters);
+        if (further.empty()) {
+            const auto kept = networks_in_rules(firewall);
+            done = kept ? add_rules(firewall, program, port, adapters, *kept)
+                        : Status(std::unexpected(kept.error()));
+        } else {
+            done = add_rules(firewall, program, port, adapters, further);
+        }
     } else if (verb == "remove") {
         done = remove_rules(firewall);
     } else {
@@ -479,6 +612,34 @@ private:
 // on another without either having to stay in an apartment.
 class WindowsFirewall final : public Firewall {
 public:
+    Expected<bool> on() override
+    {
+        const ComScope com;
+        ComPtr<INetFwPolicy2> policy;
+        HRESULT hr = com.status();
+        if (SUCCEEDED(hr)) {
+            hr = CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&policy));
+        }
+        LONG current = 0;
+        if (SUCCEEDED(hr)) {
+            hr = policy->get_CurrentProfileTypes(&current);
+        }
+        bool any = false;
+        for (const NET_FW_PROFILE_TYPE2 profile :
+             {NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC}) {
+            VARIANT_BOOL enabled = VARIANT_FALSE;
+            if (SUCCEEDED(hr) && (current & profile) != 0) {
+                hr = policy->get_FirewallEnabled(profile, &enabled);
+                any = any || enabled != VARIANT_FALSE;
+            }
+        }
+        if (FAILED(hr)) {
+            return com_failure("asking whether the Windows firewall is on", hr);
+        }
+        return any;
+    }
+
     [[nodiscard]] static HRESULT open(ComPtr<INetFwRules>& rules)
     {
         ComPtr<INetFwPolicy2> policy;

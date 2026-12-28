@@ -22,10 +22,14 @@
 // REQUESTS
 //   status     -> {"version", "pid", "port", "computer",
 //                  "listening": [{"address","network"}],   network lan|zerotier
-//                  "firewall": {"lan": bool, "zerotier": bool|null, "error"?},
+//                  "firewall": {"lan": bool, "zerotier": bool|null,
+//                               "networks": bool|null, "error"?},
 //                  "holder": "<who has the radio>"|null}
 //                  "networks": ["10.20.0.0/16"], the further ones that may connect
 //                 firewall.zerotier is null when there is no ZeroTier adapter.
+//                 firewall.networks says whether the rules reach every one of
+//                 "networks", and is null when that is empty. While Windows
+//                 Firewall is off nothing in "firewall" is false.
 //                 error is there when the rules could not be read.
 //   pairStart  -> {"url", "expiresInMs", "hosts": [{"address","network"}]}
 //                 Replaces a pairing already showing. The code belongs to this

@@ -23,6 +23,8 @@ const std::string kProgram = "C:\\Program Files\\Revenant\\revenant-gateway.exe"
 
 class FakeFirewall final : public Firewall {
 public:
+    Expected<bool> on() override { return is_on; }
+
     Expected<std::vector<FirewallRule>> find(const std::string& name) override
     {
         if (fail_find) {
@@ -56,6 +58,7 @@ public:
 
     std::vector<FirewallRule> rules;
     std::vector<std::string> removed;
+    bool is_on = true;
     bool fail_find = false;
     bool fail_add = false;
     std::string fail_remove;
@@ -317,6 +320,85 @@ TEST_CASE("the ZeroTier answer follows the adapters", "[gateway][firewall]")
     CHECK(state_of(firewall, joined) == FirewallState{true, true});
     // And left again: a name in the rule that no adapter has harms nothing.
     CHECK(state_of(firewall, kBoth) == FirewallState{true, true});
+}
+
+TEST_CASE("further networks are in both rules and checked in both", "[gateway][firewall]")
+{
+    const std::vector<PrivateNetwork> one = {{0x0A140000, 16}};
+    const std::vector<PrivateNetwork> two = {{0x0A140000, 16}, {0xC0A80700, 24}};
+    const auto networks_of = [&](Firewall& firewall, const std::vector<PrivateNetwork>& further) {
+        const auto state = check_rules(firewall, kProgram, kPort, kBoth, further);
+        REQUIRE(state.has_value());
+        CHECK(state->lan);
+        CHECK(state->zerotier == true);
+        return state->networks;
+    };
+    FakeFirewall firewall;
+    REQUIRE(add_rules(firewall, kProgram, kPort, kBoth, two));
+    REQUIRE(firewall.rules.size() == 2);
+    CHECK(firewall.rules[0].remote_addresses == "LocalSubnet,10.20.0.0/16,192.168.7.0/24");
+    CHECK(firewall.rules[1].remote_addresses == firewall.rules[0].remote_addresses);
+    CHECK(networks_of(firewall, two) == true);
+    CHECK(networks_of(firewall, one) == true);
+    CHECK_FALSE(networks_of(firewall, {}).has_value());
+
+    REQUIRE(add_rules(firewall, kProgram, kPort, kBoth, one));
+    CHECK(networks_of(firewall, two) == false);
+
+    struct Case {
+        const char* remote;
+        bool reached;
+    };
+    const std::vector<Case> cases = {
+        // As Windows gives a network back.
+        {"LocalSubnet,10.20.0.0/255.255.0.0", true},
+        {"10.20.0.0-10.20.255.255,LocalSubnet", true},
+        {"10.0.0.0/8, LocalSubnet", true},
+        {"*", true},
+        {"LocalSubnet", false},
+        {"LocalSubnet,10.20.0.0/17", false},
+        {"LocalSubnet,10.20.0.0", false},
+        {"LocalSubnet,10.21.0.0/16", false},
+        {"LocalSubnet,10.20.0.0/255.0.255.0", false},
+        {"LocalSubnet,10.20.0.0/x", false},
+        {"LocalSubnet,10.20.255.255-10.20.0.0", false},
+    };
+    for (const Case& c : cases) {
+        INFO(c.remote);
+        firewall.rules[0].remote_addresses = c.remote;
+        CHECK(networks_of(firewall, one) == c.reached);
+    }
+    // Reached over one kind of adapter and not the other is not reached.
+    firewall.rules[0].remote_addresses = "LocalSubnet,10.20.0.0/16";
+    firewall.rules[1].remote_addresses = "LocalSubnet";
+    CHECK(networks_of(firewall, one) == false);
+}
+
+TEST_CASE("an upgrade keeps the networks that are in the rules", "[gateway][firewall]")
+{
+    const std::vector<PrivateNetwork> one = {{0x0A140000, 16}};
+    FakeFirewall firewall;
+    REQUIRE(firewall_command("add", kProgram, kPort, firewall, kLanOnly, one) == 0);
+    firewall.rules[0].remote_addresses =
+        "LocalSubnet,10.20.0.0/255.255.0.0,10.9.8.7,203.0.113.0/255.255.255.0";
+    REQUIRE(firewall_command("add", kProgram, kPort, firewall, kLanOnly) == 0);
+    REQUIRE(firewall.rules.size() == 1);
+    CHECK(firewall.rules[0].remote_addresses == "LocalSubnet,10.9.8.7/32,10.20.0.0/16");
+    REQUIRE(firewall_command("remove", kProgram, kPort, firewall, kLanOnly) == 0);
+    REQUIRE(firewall_command("add", kProgram, kPort, firewall, kLanOnly) == 0);
+    CHECK(firewall.rules[0].remote_addresses == "LocalSubnet");
+}
+
+TEST_CASE("no rule is missing while the firewall is off", "[gateway][firewall]")
+{
+    const std::vector<PrivateNetwork> one = {{0x0A140000, 16}};
+    FakeFirewall firewall;
+    firewall.is_on = false;
+    CHECK(state_of(firewall, kLanOnly) == FirewallState{true, std::nullopt});
+    CHECK(state_of(firewall, kBoth) == FirewallState{true, true});
+    const auto state = check_rules(firewall, kProgram, kPort, kBoth, one);
+    REQUIRE(state.has_value());
+    CHECK(state->networks == true);
 }
 
 TEST_CASE("the command's exit codes", "[gateway][firewall]")

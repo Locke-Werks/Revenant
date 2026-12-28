@@ -296,7 +296,8 @@ carries the reasoning for each of these inline; the summary:
   - `firewall add` in `post_install` and `firewall remove` in `pre_uninstall`,
     for the inbound rules on TCP 17702. Not vital: a refused rule shows as a
     warning, and the desktop page says when one is missing and offers to add
-    it.
+    it. An upgrade keeps the further networks already in the rules
+    (docs/gateway.md, "The firewall rules").
   - `remove-web-gateway`, last in `post_install`, below.
   - `sign-in off` in `pre_uninstall`, as the user (`as = "user"`), which clears
     the sign-in value.

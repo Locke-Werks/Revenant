@@ -36,6 +36,8 @@ These do one thing and exit:
 | Command | What it does |
 | --- | --- |
 | `--stop` | Stops running gateways, below |
+| `networks` | Prints the further networks that may connect, below |
+| `networks add NETWORK`, `networks remove NETWORK` | Changes that list, for the user who runs it |
 | `firewall add`, `firewall remove` | Writes or removes the inbound rules, below. Needs elevation |
 | `sign-in off` | Removes the sign-in value of the user who runs it |
 
@@ -52,6 +54,7 @@ In the state directory:
 
 - `identity.bin`, the certificate and its private key.
 - `devices.bin`, the paired devices: their public keys, names and own settings.
+- `networks.txt`, the further networks that may connect, one to a line.
 - `gateway.log`, which holds 1 MB, and `gateway.log.1`, the one before it.
 
 The two `.bin` files are protected with DPAPI for the account that wrote them,
@@ -70,13 +73,48 @@ changes: an address that appears or goes, or a network that Windows moves
 between Public and Private, takes effect without a restart. The log has a line
 for each address it starts or stops listening on.
 
+### Further networks
+
+A paired client is served from the computer's own subnets. One that arrives from
+another private network through a router, for example because ZeroTier runs on
+the router and not on this computer, is refused until its network is listed:
+
+```
+revenant-gateway networks add 10.20.0.0/16
+```
+
+The desktop's Phones and tablets page does the same under "Other networks that
+may connect". Neither needs an administrator, and a running gateway takes a
+change within 5 s without a restart. Removing a network ends the connections
+that only it let in.
+
+The list is empty until somebody adds to it. It takes networks from /10 to /32
+inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 and 100.64.0.0/10, at most 32,
+and nothing else, also when the file is edited by hand. Pairing, TLS and the
+limits are the same for these networks. `networks` works on the default state
+directory.
+
+When a peer is refused because of its network the log has a line with its
+address: once an hour for each address, and at most 20 lines an hour.
+
+### The firewall rules
+
 `firewall add` writes one rule for the local network, "Revenant gateway (local
 network)", on Private and Domain networks. While the machine has a ZeroTier
 adapter it writes a second, "Revenant gateway (ZeroTier)", for the ZeroTier
 adapters only. Both are limited to this executable, TCP 17702 and the local
 subnet. Rules under the same names are replaced. The installer runs it, and the
 desktop page says when a rule is missing and offers to add it, for example after
-ZeroTier was installed later.
+ZeroTier was installed later. While Windows Firewall is off the page says
+nothing about rules.
+
+Further networks go into both rules when they are named: `firewall add
+10.20.0.0/16`. The page names the listed ones when it offers to add the rule.
+Without any named, as the installer runs it, the networks already in the rules
+stay. The rules are never written from `networks.txt`, because any program of
+the user can change that file and the rules are written by an administrator. A
+network taken off the list stays in the rules, and the gateway refuses it; to
+take it out there too, run `firewall remove` and then `firewall add`.
 
 ## The engine
 
@@ -164,7 +202,9 @@ no `bye`.
 **A client cannot connect.** Open the desktop's Phones and tablets page. It says
 whether the gateway runs, which addresses it listens on and whether a firewall
 rule is missing. With no address listed, the network is probably Public in
-Windows: Settings, Network and internet, the connection's properties.
+Windows: Settings, Network and internet, the connection's properties. If
+`gateway.log` says the client was refused because it is not in a network that
+may connect, add its network ("Further networks", above).
 
 **The first connection takes a few seconds.** The gateway is starting the
 engine.

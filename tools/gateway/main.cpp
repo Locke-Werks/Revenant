@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -72,7 +73,7 @@ void usage()
         "usage: revenant-gateway [options]\n"
         "       revenant-gateway --stop\n"
         "       revenant-gateway networks [add|remove NETWORK]\n"
-        "       revenant-gateway firewall add|remove\n"
+        "       revenant-gateway firewall add [NETWORK...]|remove\n"
         "       revenant-gateway sign-in off\n"
         "       revenant-gateway remove-web-gateway\n"
         "  --port N            TCP port (default 17702)\n"
@@ -85,7 +86,8 @@ void usage()
         "  networks            the further private networks that may connect\n"
         "  networks add N      let phones in from one more, such as 10.20.0.0/16\n"
         "  networks remove N   no longer let them in from it\n"
-        "  firewall add        write the inbound rules; needs elevation\n"
+        "  firewall add        write the inbound rules, for the further networks named\n"
+        "                      too, else for those they have; needs elevation\n"
         "  firewall remove     take them away; needs elevation\n"
         "  sign-in off         do not start at this user's sign-in\n"
         "  remove-web-gateway  clear away what an earlier version installed for the\n"
@@ -296,8 +298,17 @@ void usage()
     return paired != 0 || web != 0 ? 1 : 0;
 }
 
-[[nodiscard]] int firewall_verb(const std::string& verb)
+[[nodiscard]] int firewall_verb(const std::string& verb, std::span<char* const> named)
 {
+    std::vector<PrivateNetwork> further;
+    for (const char* text : named) {
+        const ParsedNetwork parsed = parse_private_network(text);
+        if (!parsed.network) {
+            std::fprintf(stderr, "revenant-gateway: %s: %s\n", text, parsed.problem.c_str());
+            return 2;
+        }
+        further.push_back(*parsed.network);
+    }
     const auto adapters = read_adapters();
     auto firewall = windows_firewall();
     if (!adapters || !firewall) {
@@ -306,7 +317,7 @@ void usage()
         return 1;
     }
     return firewall_command(verb, utf8(this_program().wstring()), kGatewayPort, **firewall,
-                            *adapters);
+                            *adapters, further);
 }
 
 // The engine this gateway starts, with a way to end it from another thread than
@@ -508,7 +519,8 @@ private:
             if (auto firewall = windows_firewall(); !firewall) {
                 answer.error = firewall.error().message;
             } else if (const auto state =
-                           check_rules(**firewall, program, kGatewayPort, known)) {
+                           check_rules(**firewall, program, kGatewayPort, known,
+                                       networks.read())) {
                 answer.state = *state;
             } else {
                 answer.error = state.error().message;
@@ -643,8 +655,8 @@ int main(int argc, char** argv)
         const std::vector<std::string> words(argv + 2, argv + argc);
         return networks_command(words, NetworkList(default_state_dir()));
     }
-    if (argc == 3 && first == "firewall") {
-        return firewall_verb(argv[2]);
+    if (argc >= 3 && first == "firewall") {
+        return firewall_verb(argv[2], std::span(argv + 3, argv + argc));
     }
     if (argc == 3 && first == "sign-in" && std::string_view(argv[2]) == "off") {
         return sign_in_off();
