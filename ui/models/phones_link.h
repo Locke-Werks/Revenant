@@ -32,6 +32,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include "models/phones_state.h"
@@ -96,6 +97,11 @@ class PhonesLink : public QObject {
     Q_PROPERTY(revenant::ui::PhonesModel* devices READ devices CONSTANT)
     Q_PROPERTY(QString deviceProblem READ deviceProblem NOTIFY changed)
 
+    // The further networks that may connect. Has a signal of its own, because
+    // `changed` comes every second and would build the rows again each time.
+    Q_PROPERTY(QStringList networks READ networks NOTIFY networksChanged)
+    Q_PROPERTY(QString networkProblem READ networkProblem NOTIFY changed)
+
     Q_PROPERTY(bool startAtSignIn READ startAtSignIn NOTIFY changed)
     Q_PROPERTY(bool signInTurnedOff READ signInTurnedOff NOTIFY changed)
     Q_PROPERTY(bool canStartAtSignIn READ canStartAtSignIn NOTIFY changed)
@@ -126,6 +132,8 @@ public:
     [[nodiscard]] bool canPair() const;
     [[nodiscard]] PhonesModel* devices() { return &devices_; }
     [[nodiscard]] QString deviceProblem() const;
+    [[nodiscard]] QStringList networks() const { return networks_; }
+    [[nodiscard]] QString networkProblem() const;
     [[nodiscard]] bool startAtSignIn() const { return sign_in_; }
     [[nodiscard]] bool signInTurnedOff() const { return sign_in_turned_off_; }
     [[nodiscard]] bool canStartAtSignIn() const { return gateway_beside_; }
@@ -138,6 +146,8 @@ public:
     Q_INVOKABLE void copyLink();
     Q_INVOKABLE void rename(const QString& device, const QString& name);
     Q_INVOKABLE void revoke(const QString& device);
+    Q_INVOKABLE void allowNetwork(const QString& network);
+    Q_INVOKABLE void forgetNetwork(const QString& network);
     Q_INVOKABLE void startGateway();
     Q_INVOKABLE void addFirewallRule();
     Q_INVOKABLE void setStartAtSignIn(bool on);
@@ -147,6 +157,7 @@ public:
 
 signals:
     void changed();
+    void networksChanged();
     void watchingChanged();
 
 private:
@@ -155,6 +166,7 @@ private:
     void tick();
     void look_around();
     void show_devices();
+    void show_networks();
 
     bool acting_;
     std::wstring pipe_name_;
@@ -173,6 +185,7 @@ private:
     GatewayLink link_ = GatewayLink::Connecting;
     PhonesState state_;
     PhonesModel devices_;
+    QStringList networks_;
     QTimer timer_;
     QElapsedTimer clock_;
 

@@ -153,6 +153,7 @@ void PhonesLink::setWatching(bool on)
         firewall_problem_.clear();
         sign_in_problem_.clear();
         show_devices();
+        show_networks();
         emit watchingChanged();
         emit changed();
         return;
@@ -201,6 +202,7 @@ void PhonesLink::take_link(GatewayLink link)
     if (link_ == GatewayLink::Connected && link != GatewayLink::Connected) {
         state_.disconnected();
         show_devices();
+        show_networks();
     }
     link_ = link;
     if (link == GatewayLink::Connected) {
@@ -217,6 +219,7 @@ void PhonesLink::take_line(const std::string& line)
         return;
     }
     show_devices();
+    show_networks();
     if (pair_when_ready_ && canPair()) {
         pair_when_ready_ = false;
         pair();
@@ -227,6 +230,20 @@ void PhonesLink::take_line(const std::string& line)
 void PhonesLink::show_devices()
 {
     devices_.show(state_.devices(), QDateTime::currentMSecsSinceEpoch());
+}
+
+void PhonesLink::show_networks()
+{
+    QStringList now;
+    if (state_.status().has_value()) {
+        for (const std::string& network : state_.status()->networks) {
+            now.append(text(network));
+        }
+    }
+    if (now != networks_) {
+        networks_ = std::move(now);
+        emit networksChanged();
+    }
 }
 
 void PhonesLink::tick()
@@ -377,6 +394,28 @@ void PhonesLink::revoke(const QString& device)
     emit changed();
 }
 
+QString PhonesLink::networkProblem() const { return text(state_.network_problem()); }
+
+void PhonesLink::allowNetwork(const QString& network)
+{
+    if (pipe_ == nullptr) {
+        return;
+    }
+    if (const std::string line = state_.allow_network(network.toStdString()); !line.empty()) {
+        pipe_->send(line);
+    }
+    emit changed();
+}
+
+void PhonesLink::forgetNetwork(const QString& network)
+{
+    if (pipe_ == nullptr) {
+        return;
+    }
+    pipe_->send(state_.forget_network(network.toStdString()));
+    emit changed();
+}
+
 void PhonesLink::startGateway()
 {
     if (!acting_ || started_.started()) {
@@ -397,7 +436,7 @@ void PhonesLink::startGateway()
 
 void PhonesLink::addFirewallRule()
 {
-    if (!acting_ || firewall_busy_) {
+    if (!acting_ || firewall_busy_ || !state_.status().has_value()) {
         return;
     }
     firewall_busy_ = true;
@@ -407,8 +446,9 @@ void PhonesLink::addFirewallRule()
     // On a thread nothing waits for, since the prompt stays up for as long as
     // the operator leaves it. What it posts back goes to the application and
     // finds this object gone if the window closed meanwhile.
-    std::thread([self = QPointer<PhonesLink>(this), program = gateway_, window = active_window()] {
-        const std::string problem = run_elevated(program, L"firewall add", window);
+    std::thread([self = QPointer<PhonesLink>(this), program = gateway_, window = active_window(),
+                 arguments = firewall_arguments(*state_.status())] {
+        const std::string problem = run_elevated(program, arguments, window);
         QCoreApplication* app = QCoreApplication::instance();
         if (app == nullptr) {
             return;

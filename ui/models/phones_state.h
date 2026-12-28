@@ -26,6 +26,7 @@
 
 #include "models/json_lite.h"
 #include "tools/gateway/admin_wire.h"
+#include "tools/gateway/private_network.h"
 
 namespace revenant::ui {
 
@@ -93,7 +94,9 @@ struct GatewayStatus {
     std::vector<GatewayAddress> listening;
     bool lan_rule = false;
     std::optional<bool> zerotier_rule;
+    std::optional<bool> networks_rule;
     std::string firewall_error;
+    std::vector<std::string> networks;  // the further ones that may connect
 };
 
 // A device's own words for itself, fit to be drawn: another program chose
@@ -212,11 +215,24 @@ namespace phones_detail {
             out.listening.push_back({text_of(item, "address"), text_of(item, "network")});
         }
     }
+    if (const json::Value* networks = from.find("networks"); networks != nullptr) {
+        for (const json::Value& item : networks->items) {
+            // Goes on the command line of an elevated program, so only what
+            // reads as a network is kept, and as this program writes it.
+            if (const auto parsed = gateway::parse_private_network(item.text); parsed.network) {
+                out.networks.push_back(gateway::network_text(*parsed.network));
+            }
+        }
+    }
     if (const json::Value* firewall = from.find("firewall"); firewall != nullptr) {
         out.lan_rule = true_of(*firewall, "lan");
         if (const json::Value* zerotier = firewall->find("zerotier");
             zerotier != nullptr && zerotier->is_bool()) {
             out.zerotier_rule = zerotier->boolean;
+        }
+        if (const json::Value* networks = firewall->find("networks");
+            networks != nullptr && networks->is_bool()) {
+            out.networks_rule = networks->boolean;
         }
         out.firewall_error = text_of(*firewall, "error");
     }
@@ -394,6 +410,26 @@ public:
         return request(Op::Revoke, "revoke", {{"device", device}});
     }
 
+    // Why the last change to the further networks did not happen.
+    [[nodiscard]] const std::string& network_problem() const { return network_problem_; }
+
+    // Empty when it is not a network that can be allowed, with the reason in
+    // network_problem().
+    [[nodiscard]] std::string allow_network(std::string_view text)
+    {
+        const gateway::ParsedNetwork parsed = gateway::parse_private_network(text);
+        network_problem_ = parsed.problem;
+        return parsed.network ? request(Op::Network, "allowNetwork",
+                                        {{"network", gateway::network_text(*parsed.network)}})
+                              : std::string();
+    }
+
+    [[nodiscard]] std::string forget_network(std::string_view network)
+    {
+        network_problem_.clear();
+        return request(Op::Network, "forgetNetwork", {{"network", network}});
+    }
+
     // One line from the gateway. False when it was not one this page knows,
     // which a newer gateway may well send and is not an error.
     bool take(std::string_view line, std::int64_t steady_ms)
@@ -440,10 +476,11 @@ public:
         status_.reset();
         pending_.clear();
         problem_.clear();
+        network_problem_.clear();
     }
 
 private:
-    enum class Op : std::uint8_t { Status, PairStart, PairCancel, Rename, Revoke };
+    enum class Op : std::uint8_t { Status, PairStart, PairCancel, Rename, Revoke, Network };
 
     [[nodiscard]] bool code_is_out() const
     {
@@ -550,6 +587,12 @@ private:
                                                   : "The gateway did not revoke it.";
                 }
                 return;
+            case Op::Network:
+                if (result == nullptr) {
+                    network_problem_ =
+                        !error.empty() ? std::move(error) : "The gateway did not change it.";
+                }
+                return;
             case Op::PairCancel: return;
         }
     }
@@ -558,6 +601,7 @@ private:
     std::optional<GatewayStatus> status_;
     Pairing pairing_;
     std::string problem_;
+    std::string network_problem_;
     std::map<std::int64_t, Op> pending_;
     std::int64_t last_id_ = 0;
     std::int64_t pair_request_ = 0;
@@ -620,7 +664,8 @@ enum class PhonesNotice : std::uint8_t {
     if (!facts.status->firewall_error.empty()) {
         return PhonesNotice::FirewallUnread;
     }
-    if (!facts.status->lan_rule || !facts.status->zerotier_rule.value_or(true)) {
+    if (!facts.status->lan_rule || !facts.status->zerotier_rule.value_or(true) ||
+        !facts.status->networks_rule.value_or(true)) {
         return PhonesNotice::FirewallMissing;
     }
     return PhonesNotice::None;
@@ -630,11 +675,26 @@ enum class PhonesNotice : std::uint8_t {
 [[nodiscard]] inline std::string firewall_words(const GatewayStatus& status)
 {
     const bool zerotier_missing = !status.zerotier_rule.value_or(true);
+    if (status.lan_rule && !zerotier_missing) {
+        return "Windows Firewall does not let phones and tablets in from every other network "
+               "allowed below.";
+    }
     const std::string from = !status.lan_rule && zerotier_missing
                                  ? "the local network or ZeroTier"
                              : zerotier_missing ? "ZeroTier"
                                                 : "the local network";
     return "Windows Firewall has no rule that lets phones and tablets in from " + from + ".";
+}
+
+// What the rule is added with. The gateway writes it for its own networks and
+// the ones named here.
+[[nodiscard]] inline std::wstring firewall_arguments(const GatewayStatus& status)
+{
+    std::wstring out = L"firewall add";
+    for (const std::string& network : status.networks) {
+        out += L" " + std::wstring(network.begin(), network.end());
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------

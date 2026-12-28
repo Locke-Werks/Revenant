@@ -142,6 +142,30 @@ TEST_CASE("status is read from its reply and from its event", "[phones]")
     CHECK(state.status()->firewall_error == "no access");
 }
 
+TEST_CASE("the further networks are read, asked for and checked", "[phones]")
+{
+    PhonesState state;
+    REQUIRE(state.take(R"({"event":"status","result":{"listening":[],)"
+                       R"("networks":["10.20.0.0/16","10.0.0.0/8 & calc","192.168.7.0/24"],)"
+                       R"("firewall":{"lan":true,"zerotier":null,"networks":false}}})",
+                       0));
+    CHECK(state.status()->networks == std::vector<std::string>{"10.20.0.0/16", "192.168.7.0/24"});
+    CHECK(state.status()->networks_rule == false);
+    CHECK(firewall_arguments(*state.status()) == L"firewall add 10.20.0.0/16 192.168.7.0/24");
+    CHECK(firewall_arguments(healthy()) == L"firewall add");
+
+    CHECK(state.allow_network("203.0.113.0/24").empty());
+    CHECK(state.network_problem().find("Only private networks") != std::string::npos);
+    const std::string allow = state.allow_network(" 10.30.0.0/16 ");
+    CHECK(op_of(allow) == "allowNetwork");
+    CHECK(allow.find("\"10.30.0.0/16\"") != std::string::npos);
+    CHECK(state.network_problem().empty());
+    REQUIRE(state.take(refused(allow, "The list is full."), 0));
+    CHECK(state.network_problem() == "The list is full.");
+    CHECK(op_of(state.forget_network("10.20.0.0/16")) == "forgetNetwork");
+    CHECK(state.network_problem().empty());
+}
+
 TEST_CASE("lines that mean nothing here change nothing", "[phones]")
 {
     PhonesState state;
@@ -377,6 +401,15 @@ TEST_CASE("the first thing in the way is the one shown", "[phones]")
     status.zerotier_rule.reset();
     CHECK(phones_notice(facts) == PhonesNotice::FirewallMissing);
     CHECK(firewall_words(status).find("from the local network.") != std::string::npos);
+
+    // The rules there do not reach a network that was allowed.
+    status.lan_rule = true;
+    CHECK(phones_notice(facts) == PhonesNotice::None);
+    status.networks_rule = true;
+    CHECK(phones_notice(facts) == PhonesNotice::None);
+    status.networks_rule = false;
+    CHECK(phones_notice(facts) == PhonesNotice::FirewallMissing);
+    CHECK(firewall_words(status).find("every other network") != std::string::npos);
 
     // Rules nobody could read are not rules that are missing.
     status.firewall_error = "no access";

@@ -528,6 +528,88 @@ ColumnLayout {
     }
 
     // ------------------------------------------------------------------
+    // Other networks
+    // ------------------------------------------------------------------
+
+    ColumnLayout {
+        visible: phones.connected
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        spacing: 6
+
+        Words {
+            text: "Other networks that may connect"
+            color: Theme.ink
+            font.pixelSize: Theme.sizeBody
+            font.bold: true
+        }
+        Words {
+            text: "A paired device on this computer's own networks can always connect. Add a "
+                  + "network here when devices reach this computer from another private network "
+                  + "through a router, for example when ZeroTier runs on the router."
+        }
+
+        Repeater {
+            model: phones.networks
+
+            delegate: RowLayout {
+                id: networkRow
+
+                required property string modelData
+
+                Layout.fillWidth: true
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: networkRow.modelData
+                    textFormat: Text.PlainText
+                    color: Theme.ink
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.sizeBody
+                }
+                RButton {
+                    flat: true
+                    text: "remove"
+                    ink: Theme.inkDim
+                    Accessible.name: "remove " + networkRow.modelData
+                    onClicked: phones.forgetNetwork(networkRow.modelData)
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            RTextField {
+                id: networkField
+                Layout.fillWidth: true
+                maximumLength: 40
+                placeholderText: "a network, like 10.20.0.0/16"
+                Accessible.name: "a network to allow"
+                onAccepted: phones.allowNetwork(text)
+            }
+            RButton {
+                text: "allow"
+                enabled: networkField.text.trim().length > 0
+                Accessible.name: "allow this network"
+                onClicked: phones.allowNetwork(networkField.text)
+            }
+        }
+        Words {
+            visible: text.length > 0
+            text: phones.networkProblem
+            color: Theme.inkBad
+        }
+
+        Connections {
+            target: phones
+            function onNetworksChanged() { networkField.clear() }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // The gateway itself
     // ------------------------------------------------------------------
 
