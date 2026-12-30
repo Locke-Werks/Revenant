@@ -369,6 +369,133 @@ TEST_CASE("only an end without close_notify is a cut", "[gateway][tls]")
     }
 }
 
+namespace {
+
+// A socket that works until break_with(), and after that does what Windows does
+// now and then: the write fails first and with its own reason, and the read
+// that was waiting ends later.
+class BreakingSocket final : public kj::AsyncIoStream {
+public:
+    explicit BreakingSocket(kj::Own<kj::AsyncIoStream> inner) : inner_(kj::mv(inner)) {}
+
+    void break_with(const char* send)
+    {
+        send_ = send;
+        inner_read_ = false;
+    }
+    void end_read(const char* why)
+    {
+        reading_->reject(kj::Exception(kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__,
+                                       kj::heapString(why)));
+    }
+
+    kj::Promise<std::size_t> tryRead(void* buffer, std::size_t min, std::size_t max) override
+    {
+        if (inner_read_) {
+            return inner_->tryRead(buffer, min, max);
+        }
+        auto paf = kj::newPromiseAndFulfiller<std::size_t>();
+        reading_ = kj::mv(paf.fulfiller);
+        return kj::mv(paf.promise);
+    }
+    kj::Promise<std::size_t> read(void* buffer, std::size_t min, std::size_t max) override
+    {
+        return tryRead(buffer, min, max);
+    }
+    kj::Promise<void> write(const void* buffer, std::size_t size) override
+    {
+        if (send_ != nullptr) {
+            return kj::Exception(kj::Exception::Type::DISCONNECTED, __FILE__, __LINE__,
+                                 kj::heapString(send_));
+        }
+        return inner_->write(buffer, size);
+    }
+    kj::Promise<void> write(kj::ArrayPtr<const kj::ArrayPtr<const kj::byte>> pieces) override
+    {
+        return inner_->write(pieces);
+    }
+    kj::Promise<void> whenWriteDisconnected() override { return kj::NEVER_DONE; }
+    void shutdownWrite() override { inner_->shutdownWrite(); }
+
+private:
+    kj::Own<kj::AsyncIoStream> inner_;
+    const char* send_ = nullptr;
+    bool inner_read_ = true;
+    kj::Own<kj::PromiseFulfiller<std::size_t>> reading_;
+};
+
+}  // namespace
+
+// 10053 is what a send says of a reset it meets as it arrives, and of a network
+// that went away. A client whose app was ended kept the engine for the first,
+// and one that comes back must not lose it for the second.
+TEST_CASE("a write that fails before the read waits to hear why", "[gateway][tls]")
+{
+    constexpr const char* kAborted =
+        "WSASend(): #10053 An established connection was aborted by the software in your host "
+        "machine.";
+    const auto [read_says, cut] = GENERATE(
+        std::pair{"WSARecv(): #64 The specified network name is no longer available.", true},
+        std::pair{"WSARecv(): #1236 The network connection was aborted by the local system.",
+                  false});
+    INFO(read_says);
+
+    auto identity = make_identity();
+    REQUIRE(identity);
+    auto context = TlsServerContext::create(*identity);
+    REQUIRE(context);
+    auto io = kj::setupAsyncIo();
+    auto listener =
+        io.provider->getNetwork().parseAddress("127.0.0.1", 0).wait(io.waitScope)->listen();
+    const auto port = static_cast<std::uint16_t>(listener->getPort());
+    auto dialled = std::async(std::launch::async, [port] {
+        client::ConnectOptions options;
+        options.raw = true;
+        return TestClient::connect("127.0.0.1", port, 10s, options);
+    });
+    auto broken = kj::heap<BreakingSocket>(listener->accept().wait(io.waitScope));
+    BreakingSocket& socket = *broken;
+    TlsStream stream(*context, kj::mv(broken));
+    stream.handshake().wait(io.waitScope);
+    const auto phone = dialled.get();
+    REQUIRE(phone);
+
+    socket.break_with(kAborted);
+    bool read_failed = false;
+    bool write_failed = false;
+    bool cut_at_write = false;
+    auto reading = stream.read()
+                       .then([](Bytes) {}, [&](kj::Exception&&) { read_failed = true; })
+                       .eagerlyEvaluate(nullptr);
+    auto writing = stream.write(Bytes{'x'})
+                       .then([] {},
+                             [&](kj::Exception&&) {
+                                 write_failed = true;
+                                 cut_at_write = stream.cut_by_peer();
+                             })
+                       .eagerlyEvaluate(nullptr);
+    const auto turn = [&] {
+        io.provider->getTimer().afterDelay(20 * kj::MILLISECONDS).wait(io.waitScope);
+    };
+    turn();
+    CHECK_FALSE(write_failed);
+    SECTION("the read ends")
+    {
+        socket.end_read(read_says);
+        turn();
+        CHECK(read_failed);
+        CHECK(write_failed);
+        CHECK(cut_at_write == cut);
+    }
+    SECTION("nobody reads any more")
+    {
+        reading = nullptr;
+        turn();
+        CHECK(write_failed);
+        CHECK_FALSE(cut_at_write);
+    }
+}
+
 TEST_CASE("a write waits once 64 KiB are in the socket", "[gateway][tls]")
 {
     constexpr std::size_t kTotal = 1024 * 1024;

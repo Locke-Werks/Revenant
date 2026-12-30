@@ -86,7 +86,9 @@ public:
     // failed.
     [[nodiscard]] bool cut_by_peer() const;
 
-    // Resolves when the socket has taken all of it.
+    // Resolves when the socket has taken all of it. When the connection ends, a
+    // write() beside a read() fails after it, so cut_by_peer() is known either
+    // way. Whoever has both going therefore reads until read() has ended.
     [[nodiscard]] kj::Promise<void> write(Bytes data);
     // `data` has to stay where it is until the promise is gone.
     [[nodiscard]] kj::Promise<void> write(ByteView data);
