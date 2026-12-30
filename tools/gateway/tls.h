@@ -79,6 +79,13 @@ public:
     // error, since what came before may have been cut short.
     [[nodiscard]] kj::Promise<Bytes> read();
 
+    // Whether the peer's own system ended the connection, by a FIN or a reset,
+    // without close_notify. That is what is left of a program that was ended,
+    // and a network that went away never looks like it: then nothing arrives,
+    // and what fails is this side giving up. Known once read() or write() has
+    // failed.
+    [[nodiscard]] bool cut_by_peer() const;
+
     // Resolves when the socket has taken all of it.
     [[nodiscard]] kj::Promise<void> write(Bytes data);
     // `data` has to stay where it is until the promise is gone.

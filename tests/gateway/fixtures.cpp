@@ -530,6 +530,9 @@ std::vector<CommandCase> command_cases()
     valid("pong", "", "");
     valid("takeOver", "", R"({"held":true})");
     valid("release", "");
+    valid("exit", "", R"({"engine":"stopped"})");
+    valid("exit", "", R"({"engine":"leftRunning","reason":"notStartedHere"})");
+    valid("exit", "", R"({"engine":"leftRunning","reason":"inUse","holder":"Desktop"})");
     valid("foreground", R"({"on":false})", R"({"on":false})");
     valid("engineInfo", "", engine_info_json(example_engine()));
     valid("restartEngine", "");

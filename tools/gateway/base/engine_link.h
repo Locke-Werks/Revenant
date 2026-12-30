@@ -40,12 +40,20 @@
 //     phone may come back. It also covers the desktop: a desktop on this
 //     engine claims, and a held lease is never stopped under.
 //   - An engine this link did not start is never stopped.
+//   - One that ends while nobody attends (attend()) is not started again for
+//     an ask from before. A phone that is only expected back, because its
+//     connection dropped, has to come back and ask: otherwise an engine the
+//     user ends by hand returns for a phone whose app was closed.
+//   - end_engine() is the phone's own way to end it at once, without the
+//     grace. It is the supervisor's work like the idle stop, and it asks the
+//     lease first, so a desktop that has claimed meanwhile keeps its engine.
 
 #pragma once
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -144,6 +152,21 @@ enum class LinkState : std::uint8_t {
     Refused,
 };
 
+// What end_engine() came to.
+struct EngineEnd {
+    enum class Outcome : std::uint8_t {
+        Stopped,
+        NotRunning,
+        // It runs on, because somebody else started it.
+        NotOurs,
+        // It runs on, because somebody else holds it.
+        InUse,
+    };
+    Outcome outcome = Outcome::NotRunning;
+    // Who holds one that runs on, when somebody does.
+    std::string holder;
+};
+
 struct EngineLinkConfig {
     std::string address = "127.0.0.1";
     std::uint16_t port = 17690;
@@ -233,6 +256,19 @@ public:
 
     [[nodiscard]] LinkState state() const;
 
+    // Whether the phone that asks is connected at this moment. True until told
+    // otherwise. While it is false no engine is started, and an ask made before
+    // is dropped once there is no engine: phone_session() has to be called
+    // again. An engine already coming up is left to come up. Any thread.
+    void attend(bool connected);
+
+    // Ends the engine this link started, unless its lease is held under
+    // another text than `holder`, and drops every ask for one made until now.
+    // A phone_session() called after this waits for it and then gets a new
+    // engine. `done` is called once, on the supervisor thread, and not at all
+    // when the link is destroyed first. Any thread.
+    void end_engine(std::string holder, std::function<void(EngineEnd)> done);
+
     // Releases every phone_session waiting for an engine, now and later, so
     // a shutdown can join the threads waiting in it. Any thread.
     void cancel_waits();
@@ -240,8 +276,8 @@ public:
     // Whether an engine this link started is running. Any thread.
     [[nodiscard]] bool owns_engine() const;
 
-    // How many times the link has stopped an engine of its own for want of a
-    // phone. For tests and the log.
+    // How many times the link has stopped an engine of its own, for want of a
+    // phone or because one asked for it. For tests and the log.
     [[nodiscard]] std::uint32_t idle_stops() const;
 
 private:
@@ -257,6 +293,9 @@ private:
     // Drops the connection and ends the engine this link started. Supervisor
     // thread only.
     void stop_own_engine();
+
+    // Does what one end_engine() asked for. Supervisor thread only.
+    [[nodiscard]] EngineEnd end_for(const std::string& holder);
 
     // Whether the supervisor may start an engine now.
     [[nodiscard]] bool may_launch() const;
@@ -285,7 +324,14 @@ private:
     // and cleared only once the engine is gone, so a claim either lands
     // before the decision (and the stop is not taken) or waits out the stop
     // and starts a new engine. Never a claim on an engine being ended.
+    // Also set from end_engine() on until it is done.
     bool stopping_ = false;                  // guarded by mutex_
+    bool attended_ = true;                   // guarded by mutex_
+    struct End {
+        std::string holder;
+        std::function<void(EngineEnd)> done;
+    };
+    std::deque<End> ends_;                   // guarded by mutex_
     bool cancelled_ = false;                 // guarded by mutex_
     bool poked_ = false;                     // guarded by mutex_
     bool demand_failed_ = false;             // guarded by mutex_

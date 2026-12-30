@@ -93,6 +93,62 @@ void EngineLink::cancel_waits()
     changed_.notify_all();
 }
 
+void EngineLink::attend(bool connected)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    attended_ = connected;
+}
+
+void EngineLink::end_engine(std::string holder, std::function<void(EngineEnd)> done)
+{
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ends_.push_back({std::move(holder), std::move(done)});
+        // From here on a claim waits, so none connects to an engine that is
+        // about to end. One waiting already belongs to whoever gave up.
+        stopping_ = true;
+        demanded_ = false;
+        demand_failed_ = true;
+        poked_ = true;
+    }
+    wake_.notify_all();
+}
+
+EngineEnd EngineLink::end_for(const std::string& holder)
+{
+    using Outcome = EngineEnd::Outcome;
+    const bool ours = launched_ && !process_->exited();
+    // An engine may have come up since the last poll, and somebody may have
+    // claimed it already. Probed first, because a refused connect takes Windows
+    // about two seconds.
+    std::unique_ptr<rpc::Client> look;
+    rpc::Client* link = client();
+    if (link == nullptr && launch::loopback_port_answers(config_.port)) {
+        if (auto connection = new_session(rpc::LoginMode::Observe, kLinkHolder)) {
+            look = std::move(*connection);
+            link = look.get();
+        }
+    }
+    std::optional<rpc::LeaseStatus> lease;
+    if (link != nullptr) {
+        if (auto status = link->lease_status()) {
+            lease = std::move(*status);
+        }
+    }
+    look.reset();
+    // The one that gives up may still be letting go of it.
+    const std::string other =
+        lease && lease->held && lease->holder != holder ? lease->holder : std::string();
+    if (!ours) {
+        return {lease ? Outcome::NotOurs : Outcome::NotRunning, other};
+    }
+    if (!other.empty()) {
+        return {Outcome::InUse, other};
+    }
+    stop_own_engine();
+    return {Outcome::Stopped, {}};
+}
+
 bool EngineLink::owns_engine() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -213,7 +269,7 @@ bool EngineLink::may_launch() const
         return true;
     }
     const std::lock_guard<std::mutex> lock(mutex_);
-    return demanded_;
+    return demanded_ && attended_;
 }
 
 std::optional<std::string> EngineLink::maybe_launch()
@@ -286,7 +342,7 @@ void EngineLink::stop_own_engine()
         published_ = true;
         state_ = LinkState::Waiting;
         detail_ = detail;
-        stopping_ = false;
+        stopping_ = !ends_.empty();
     }
     changed_.notify_all();
     if (callback_) {
@@ -306,6 +362,23 @@ void EngineLink::supervise(const std::stop_token& stop)
 
     while (!stop.stop_requested()) {
         std::unique_lock<std::mutex> lock(mutex_);
+        if (!ends_.empty()) {
+            const End end = std::move(ends_.front());
+            ends_.pop_front();
+            lock.unlock();
+            const EngineEnd came_to = end_for(end.holder);
+            lock.lock();
+            stopping_ = !ends_.empty();
+            lock.unlock();
+            changed_.notify_all();
+            if (came_to.outcome == EngineEnd::Outcome::Stopped) {
+                std::fprintf(stderr,
+                             "revenant-gateway: stopped the engine it started: its client is "
+                             "done with it; the next one starts it again\n");
+            }
+            end.done(came_to);
+            continue;
+        }
         const bool connected = client_ != nullptr;
         const bool ours = launched_;
         lock.unlock();
@@ -397,6 +470,16 @@ void EngineLink::supervise(const std::stop_token& stop)
                 publish(LinkState::Refused, failure.message);
             } else {
                 not_before = {};
+                lock.lock();
+                if (config_.on_demand && !attended_ && !(launched_ && !process_->exited())) {
+                    // There is no engine and whoever asked is not there. The
+                    // ask ends here, so that the engine stays down until the
+                    // phone is back and asks again.
+                    demanded_ = false;
+                    demand_failed_ = true;
+                }
+                lock.unlock();
+                changed_.notify_all();
                 const std::optional<std::string> launch_note = maybe_launch();
                 lock.lock();
                 const bool coming_up = launched_ && !process_->exited();

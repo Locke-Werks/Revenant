@@ -2185,6 +2185,32 @@ void Radio::restart_engine(Reply reply)
     });
 }
 
+void Radio::end_engine(std::string holder, std::function<void(const base::EngineEnd&)> reply)
+{
+    // The link may answer after this object has gone, so nothing of it is kept
+    // but the ticket that says so.
+    auto done = [post = impl_->post, t = impl_->ticket,
+                 reply = std::move(reply)](base::EngineEnd end) {
+        post([t, reply, end = std::move(end)] {
+            if (t->alive) {
+                reply(end);
+            }
+        });
+    };
+    if (impl_->config.end_engine) {
+        impl_->config.end_engine(std::move(holder), std::move(done));
+    } else {
+        done({});
+    }
+}
+
+void Radio::attend(bool connected)
+{
+    if (impl_->config.attend) {
+        impl_->config.attend(connected);
+    }
+}
+
 void Radio::choose_high_rate_audio(std::optional<bool> own)
 {
     if (impl_->config.choose_high_rate_audio) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <kj/debug.h>
@@ -68,6 +69,21 @@ constexpr std::size_t kMaxWaitingAnswers = 4 * 1024;
 [[nodiscard]] kj::Exception disconnected(const std::string& text)
 {
     return failure(kj::Exception::Type::DISCONNECTED, text);
+}
+
+// Whether a socket call failed because the peer sent a reset, and not because
+// this computer gave the connection up (1236, 121 and their kin). kj has the
+// number in the text only. An overlapped call reports 64,
+// ERROR_NETNAME_DELETED, and one that fails at once 10054, WSAECONNRESET.
+[[nodiscard]] bool is_reset(const kj::Exception& e)
+{
+    const std::string_view text = e.getDescription().cStr();
+    for (const std::string_view code : {"#64 ", "#10054 ", "win32 error code: 10054"}) {
+        if (text.find(code) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Refuses, where OpenSSL's default would ask at a console for the password of
@@ -186,6 +202,7 @@ struct TlsStream::Impl {
                                 },
                                 [this](kj::Exception&& e) -> kj::Promise<void> {
                                     pumping = false;
+                                    reset_by_peer = reset_by_peer || is_reset(e);
                                     send_failure = kj::cp(e);
                                     return kj::mv(e);
                                 })
@@ -234,6 +251,10 @@ struct TlsStream::Impl {
                     return failure(kj::Exception::Type::FAILED, "TLS could not hold its input");
                 }
                 return kj::READY_NOW;
+            },
+            [this](kj::Exception&& e) -> kj::Promise<void> {
+                reset_by_peer = reset_by_peer || is_reset(e);
+                return kj::mv(e);
             });
     }
 
@@ -319,6 +340,7 @@ struct TlsStream::Impl {
 
     bool broken = false;
     bool socket_ended = false;
+    bool reset_by_peer = false;
     bool shut = false;
     bool pumping = false;
     kj::Maybe<kj::Exception> send_failure;
@@ -382,6 +404,12 @@ kj::Promise<Bytes> TlsStream::read()
         return disconnected("the TLS connection is no longer usable");
     }
     return impl_->read();
+}
+
+bool TlsStream::cut_by_peer() const
+{
+    return (impl_->socket_ended || impl_->reset_by_peer) &&
+           (SSL_get_shutdown(impl_->ssl.get()) & SSL_RECEIVED_SHUTDOWN) == 0;
 }
 
 kj::Promise<void> TlsStream::write(Bytes data)

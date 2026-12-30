@@ -101,6 +101,7 @@ void usage()
         "  --recording PATH    as if this were the only recording the desktop had\n"
         "                      opened, with nothing typed; needs --no-desktop\n"
         "  --linger-ms N       how long a dropped client keeps the radio\n"
+        "  --ended-linger-ms N the same for one whose app has ended, at most the above\n"
         "  --stalled-ms N      how long a client may take nothing that waits for it");
 }
 
@@ -245,6 +246,12 @@ void usage()
             }
             options.timing.linger = options.timing.linger_with_sound =
                 std::chrono::milliseconds(*ms);
+        } else if (arg == "--ended-linger-ms") {
+            const auto ms = number(value, 600'000);
+            if (!ms) {
+                return wrong("--ended-linger-ms is not a count");
+            }
+            options.timing.linger_ended = std::chrono::milliseconds(*ms);
         } else {
             return wrong("unknown option " + std::string(arg));
         }
@@ -462,6 +469,10 @@ private:
     };
     radio.owns_engine = [&link] { return link->owns_engine(); };
     radio.restart_engine = [engine] { engine->end_for_restart(); };
+    radio.attend = [&link](bool connected) { link->attend(connected); };
+    radio.end_engine = [&link](std::string holder, std::function<void(base::EngineEnd)> done) {
+        link->end_engine(std::move(holder), std::move(done));
+    };
     radio.choose_high_rate_audio = [capture](std::optional<bool> own) {
         capture->choose_high_rate_audio(own);
     };

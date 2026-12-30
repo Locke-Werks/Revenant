@@ -139,10 +139,14 @@ engine the gateway did not start.
 ### Stop
 
 The gateway stops an engine it started once nobody has held the lease for 10 s.
-A client's lease lasts through its linger, so a phone that dropped its
-connection keeps the engine for that long. A desktop on that engine holds the
-lease too and keeps it running. A client that asks during the 10 s cancels the
-stop, and one that asks while the engine is being ended gets a new one.
+A desktop on that engine holds the lease too and keeps it running. A client that
+asks during the 10 s cancels the stop, and one that asks while the engine is being
+ended gets a new one.
+
+It does not wait the 10 s for a client that sends `exit`, or for one that dropped
+its connection and did not come back in time. That time is 10 s when the app has
+ended as far as the gateway can tell, else 30 s, or 60 s with sound
+(gateway-protocol.md, "Linger"). The gateway itself runs on after either.
 
 Stopping ends the engine's Job object, so the engine and anything it started go
 together, and the radio and the GPU are free once it has exited. An engine the
@@ -155,8 +159,10 @@ Every call to the engine has a deadline (rpc.md, "Call deadlines"), and none is
 made from the thread that serves the clients: they run on one for ordinary
 commands and one for slow ones. The gateway probes the engine once a second.
 Three probes in a row without an answer mean the engine is gone, and the gateway
-connects again. An engine it started that exits while a client wants it is
-started again, at most every 5 s. A token the engine refuses is offered again
+connects again. An engine it started that exits while the client that has the
+radio is connected is started again, at most every 5 s. While that client is away
+it stays down, also when it was ended from the Task Manager, until a client
+connects and asks for it. A token the engine refuses is offered again
 every 10 s, so a corrected token file needs no restart.
 
 ## What it takes from the desktop

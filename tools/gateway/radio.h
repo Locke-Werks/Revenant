@@ -32,6 +32,7 @@
 #include "tools/gateway/events.h"
 #include "tools/gateway/part.h"
 #include "tools/gateway/wire.h"
+#include "tools/gateway/base/engine_link.h"
 
 namespace revenant::gateway {
 
@@ -48,6 +49,9 @@ struct RadioConfig {
     // that the link starts it again.
     std::function<bool()> owns_engine;
     std::function<void()> restart_engine;
+    // EngineLink's. May be empty, which is an engine nobody here can end.
+    std::function<void(bool connected)> attend;
+    std::function<void(std::string holder, std::function<void(base::EngineEnd)> done)> end_engine;
     // Whether an engine started from now on makes 96 kHz audio: the client's own
     // choice, or nothing for the desktop's at that moment. The engine that runs
     // is left alone. May be empty.
@@ -145,6 +149,12 @@ public:
     // Refused unless the gateway started the engine. The reply says the engine
     // was ended; on_down and on_held follow.
     void restart_engine(Reply reply);
+    // Ends the engine for the client that had it under this holder text and has
+    // just given it up. Not a task of the lane or the slow thread, which may be
+    // waiting for that very engine. A claim made after this gets a new one.
+    void end_engine(std::string holder, std::function<void(const base::EngineEnd&)> reply);
+    // Whether the client that has the radio is connected.
+    void attend(bool connected);
     // RadioConfig's, any time.
     void choose_high_rate_audio(std::optional<bool> own);
     [[nodiscard]] std::optional<bool> high_rate_audio() const;

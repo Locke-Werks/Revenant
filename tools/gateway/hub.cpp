@@ -176,6 +176,7 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
     seat.foreground = true;
     seat.rate = {};
     seat.gone_since.reset();
+    seat.app_ended = false;
     seat.heard = seat.pinged = seat.taken_at = now;
     seat.taken = line.queue.taken();
     seat.ping_at.reset();
@@ -198,7 +199,13 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
             send_state(seat);
         } else {
             send(seat, engine_event(engine_state_, engine_detail_));
+            if (reclaim_at_) {
+                // The engine went away while this client was. Its receivers are
+                // still kept, and it is here to want them.
+                claim(seat, rpc::LoginMode::Claim, true);
+            }
         }
+        follow_holder();
     } else if (holder_.empty()) {
         // Refused if somebody else has it, and then this client hears who.
         claim(seat, rpc::LoginMode::Claim, false);
@@ -211,7 +218,7 @@ LineId Hub::attach(const Opened& opened, OpenedReply reply, Line& line)
     return seat.id;
 }
 
-void Hub::detach(LineId id)
+void Hub::detach(LineId id, bool cut)
 {
     Seat* seat = seat_of(id);
     if (seat == nullptr) {
@@ -221,9 +228,11 @@ void Hub::detach(LineId id)
     seat->line = nullptr;
     seat->id = 0;
     seat->gone_since = Clock::now();
+    seat->app_ended = cut && seat->foreground;
     if (holder_ != seat->device) {
         seats_.erase(seat->device);
     }
+    follow_holder();
     sync();
     notify();
 }
@@ -239,6 +248,7 @@ void Hub::close(Seat& seat, std::string_view reason)
     std::erase_if(pending_, [&](const auto& entry) { return entry.second.line == seat.id; });
     seat.id = 0;
     seat.gone_since = Clock::now();
+    seat.app_ended = false;
     line->finish(reason);
 }
 
@@ -323,7 +333,9 @@ void Hub::claim(Seat& seat, rpc::LoginMode mode, bool keep)
         set_engine("starting", {});
     }
     choose_audio_rate(seat.device);
-    radio_.claim(mode, holder_text(seat.name), seat.device, keep);
+    follow_holder();
+    claimed_as_ = holder_text(seat.name);
+    radio_.claim(mode, claimed_as_, seat.device, keep);
 }
 
 void Hub::let_go()
@@ -347,6 +359,40 @@ void Hub::let_go()
     wished_.clear();
     outside_ = {};
     when_ready_.clear();
+    follow_holder();
+}
+
+void Hub::end_engine(Respond reply)
+{
+    radio_.end_engine(claimed_as_, [this, reply = std::move(reply)](const base::EngineEnd& end) {
+        using Outcome = base::EngineEnd::Outcome;
+        const bool runs = end.outcome == Outcome::NotOurs || end.outcome == Outcome::InUse;
+        if (!runs && holder_.empty()) {
+            set_engine("down", {});
+        }
+        JsonObject result;
+        result.add_string("engine", runs                               ? "leftRunning"
+                                    : end.outcome == Outcome::Stopped ? "stopped"
+                                                                       : "notRunning");
+        if (runs) {
+            result.add_string("reason",
+                              end.outcome == Outcome::NotOurs ? "notStartedHere" : "inUse");
+        }
+        if (!end.holder.empty()) {
+            result.add_string("holder", end.holder);
+        }
+        reply(result.str());
+    });
+}
+
+void Hub::follow_holder()
+{
+    const Seat* seat = holder();
+    const bool here = seat != nullptr && seat->line != nullptr;
+    if (here != attended_) {
+        attended_ = here;
+        radio_.attend(here);
+    }
 }
 
 void Hub::announce()
@@ -471,7 +517,8 @@ void Hub::on_down(const std::string& detail)
     wished_.clear();
     if (Seat* seat = holder()) {
         seat->sound.stop();
-        // Asked for again for as long as somebody is there to want it.
+        // Asked for again for as long as somebody is there to want it, or else
+        // when it is back.
         reclaim_at_ = Clock::now() + kReclaim;
     }
     set_engine("down", detail);
@@ -895,9 +942,18 @@ void Hub::run(Seat& seat, const Command& command)
         at_once(refuse(code::kNoLease, "This device does not have the radio."));
         return;
     }
-    if (op == "release") {
-        at_once("{}");
+    if (op == "release" || op == "exit") {
+        const bool exits = op == "exit";
+        Respond when_ended;
+        if (exits) {
+            when_ended = begin(seat, command);
+        } else {
+            at_once("{}");
+        }
         let_go();
+        if (exits) {
+            end_engine(std::move(when_ended));
+        }
         seat.sent_lease = lease_event("inUse");
         seat.sent_vrx.clear();
         send(seat, lease_event("lost"));
@@ -1431,7 +1487,10 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
     bool closed = false;
     for (auto& [device, seat] : seats_) {
         if (seat->line == nullptr) {
-            const auto wait = seat->sound.on ? timing_.linger_with_sound : timing_.linger;
+            auto wait = seat->sound.on ? timing_.linger_with_sound : timing_.linger;
+            if (seat->app_ended) {
+                wait = std::min(wait, timing_.linger_ended);
+            }
             if (!seat->gone_since || now - *seat->gone_since >= wait) {
                 gone.push_back(device);
             }
@@ -1459,14 +1518,22 @@ std::chrono::milliseconds Hub::tick(Clock::time_point now)
         }
     }
     for (const std::string& device : gone) {
+        const bool had_it = holder_ == device;
         forget(device);
+        if (had_it) {
+            // It has had all the time there is to come back, so the engine does
+            // not wait for the link's own grace on top.
+            end_engine([](const Answer<std::string>&) {});
+        }
     }
     if (closed) {
         sync();
         notify();
     }
+    follow_holder();
 
-    if (Seat* seat = holder(); seat != nullptr && reclaim_at_ && now >= *reclaim_at_) {
+    if (Seat* seat = holder();
+        seat != nullptr && seat->line != nullptr && reclaim_at_ && now >= *reclaim_at_) {
         claim(*seat, rpc::LoginMode::Claim, true);
     }
     if (held_ && due(radio_due_, 100ms)) {

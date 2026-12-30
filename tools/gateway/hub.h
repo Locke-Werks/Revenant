@@ -7,6 +7,11 @@
 // it for a while, so a phone that changes from Wi-Fi to ZeroTier goes on where
 // it was. When another paired client takes over, the receivers pass to it.
 //
+// THE ENGINE GOES WITH THE CLIENT. One that sends `exit`, or stays away until its
+// time is up, has the engine ended, if this gateway started it and nobody else
+// has claimed it. While the client is away an engine that ends stays down, and
+// the client that comes back asks for it again.
+//
 // THREADS. Everything here is called on the gateway's loop. Radio brings the
 // engine's answers there.
 
@@ -39,6 +44,9 @@ namespace revenant::gateway {
 struct HubTiming {
     std::chrono::milliseconds linger{30'000};
     std::chrono::milliseconds linger_with_sound{60'000};
+    // For a client whose app has ended, as far as can be told: at most the
+    // above. Seat::app_ended says when that is.
+    std::chrono::milliseconds linger_ended{10'000};
     std::chrono::milliseconds ping{15'000};
     // After `foreground` turns on, when nothing has been heard since.
     std::chrono::milliseconds early_ping{5'000};
@@ -78,7 +86,8 @@ public:
     // but the session's part, and then the state. The line stays the caller's,
     // who calls detach() before it goes, unless the hub has finished it.
     LineId attach(const Opened& opened, OpenedReply reply, Line& line);
-    void detach(LineId id);
+    // `cut` is TlsStream::cut_by_peer().
+    void detach(LineId id, bool cut = false);
     // One message from the client. False when it cannot be answered and the
     // connection has to close.
     [[nodiscard]] bool message(LineId id, std::string_view json);
@@ -147,6 +156,10 @@ private:
         Sound sound;
         Radio::PassbandWishes passbands;
         std::optional<Clock::time_point> gone_since;
+        // The connection was cut while the client was in the foreground. A phone
+        // may take the connections of an app it has suspended, and the app then
+        // comes back; one in the foreground is not suspended.
+        bool app_ended = false;
         Clock::time_point heard{};
         std::uint64_t taken = 0;  // of the line's queue, and since when
         Clock::time_point taken_at{};
@@ -206,6 +219,11 @@ private:
     [[nodiscard]] Seat* listener();
     void claim(Seat& seat, rpc::LoginMode mode, bool keep);
     void let_go();
+    // Ends the engine for the client that let_go() was for. `reply` gets the
+    // result of `exit`.
+    void end_engine(Respond reply);
+    // Tells the engine link whether the holder is connected.
+    void follow_holder();
     // Tells every connected client that does not have the radio who does.
     void announce();
     void set_engine(std::string state, std::string detail);
@@ -258,11 +276,18 @@ private:
 
     // The device that has the radio or is waiting for the answer to its claim.
     std::string holder_;
+    // The holder text of the last claim. The device's name may have changed since,
+    // and the lease keeps the text it was taken under.
+    std::string claimed_as_;
     bool held_ = false;
     std::string held_since_;
     // Whose receivers the radio still keeps after it lost the engine.
     std::string kept_for_;
+    // When to ask again for an engine that went away. Waits for the holder to be
+    // connected.
     std::optional<Clock::time_point> reclaim_at_;
+    // What follow_holder() said last, which is how EngineLink starts out.
+    bool attended_ = true;
     // Whoever has it when it is none of this gateway's clients.
     rpc::LeaseStatus outside_;
     std::string engine_state_ = "down";

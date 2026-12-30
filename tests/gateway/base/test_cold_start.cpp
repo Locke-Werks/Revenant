@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -43,6 +44,7 @@ namespace {
 
 namespace rpc = revenant::rpc;
 using namespace std::chrono_literals;
+using revenant::gateway::base::EngineEnd;
 using revenant::gateway::base::EngineLink;
 using revenant::gateway::base::EngineLinkConfig;
 using revenant::gateway::base::EngineProcess;
@@ -360,6 +362,93 @@ TEST_CASE("an engine the gateway did not start is never stopped", "[gpu][gateway
     auto still = desktop_engine.connect_as(rpc::LoginMode::Observe, "check");
     INFO(revenant::test::message_of(still));
     CHECK(still.has_value());
+}
+
+TEST_CASE("nothing is started for a phone that is not there", "[gpu][gateway][coldstart]")
+{
+    REVENANT_NEEDS_GPU();
+    ColdRig rig(10s);
+    rig.link->attend(false);
+    // The ask ends without an engine, long before demand_wait.
+    const auto asked = Clock::now();
+    CHECK_FALSE(rig.link->phone_session(rpc::LoginMode::Claim, "phone").has_value());
+    CHECK(Clock::now() - asked < 15s);
+    CHECK(rig.process.starts == 0);
+
+    // Being back is not asking.
+    rig.link->attend(true);
+    std::this_thread::sleep_for(3s);
+    CHECK(rig.process.starts == 0);
+    auto phone = rig.claim("phone");
+    CHECK(rig.process.starts == 1);
+}
+
+namespace {
+
+[[nodiscard]] EngineEnd end_engine(EngineLink& link, const std::string& holder)
+{
+    // Shared, so that an answer after a failed wait has somewhere to go.
+    auto answer = std::make_shared<std::promise<EngineEnd>>();
+    auto future = answer->get_future();
+    link.end_engine(holder, [answer](EngineEnd end) { answer->set_value(std::move(end)); });
+    REQUIRE(future.wait_for(20s) == std::future_status::ready);
+    return future.get();
+}
+
+}  // namespace
+
+TEST_CASE("an engine is ended at once for the phone that had it", "[gpu][gateway][coldstart]")
+{
+    REVENANT_NEEDS_GPU();
+    ColdRig rig(60s);
+    CHECK(end_engine(*rig.link, "phone").outcome == EngineEnd::Outcome::NotRunning);
+
+    // Its own hold on the lease does not keep it.
+    auto phone = rig.claim("phone");
+    CHECK(end_engine(*rig.link, "phone").outcome == EngineEnd::Outcome::Stopped);
+    CHECK(rig.process.stops == 1);
+    CHECK_FALSE(rig.link->owns_engine());
+    phone.reset();
+
+    // It stays down until somebody asks again.
+    std::this_thread::sleep_for(1s);
+    CHECK(rig.process.starts == 1);
+    auto next = rig.claim("phone");
+    CHECK(rig.process.starts == 2);
+}
+
+TEST_CASE("an engine somebody else holds or started is not ended", "[gpu][gateway][coldstart]")
+{
+    REVENANT_NEEDS_GPU();
+    SECTION("holds")
+    {
+        ColdRig rig(60s);
+        rig.claim("phone").reset();
+        auto desktop = rig.link->new_session(rpc::LoginMode::TakeOver, "Desktop");
+        INFO(revenant::test::message_of(desktop));
+        REQUIRE(desktop.has_value());
+        const EngineEnd end = end_engine(*rig.link, "phone");
+        CHECK(end.outcome == EngineEnd::Outcome::InUse);
+        CHECK(end.holder == "Desktop");
+        CHECK(rig.process.stops == 0);
+        CHECK((*desktop)->info().has_value());
+        // And the next phone does not wait for a stop that never came.
+        CHECK(rig.link->phone_session(rpc::LoginMode::TakeOver, "phone").has_value());
+        CHECK(rig.process.starts == 1);
+    }
+    SECTION("started")
+    {
+        const std::uint16_t port = unused_port();
+        revenant::test::Harness desktop_engine;
+        const auto opened = desktop_engine.open(engine_options(port));
+        INFO(revenant::test::message_of(opened));
+        REQUIRE(opened.has_value());
+        ColdRig rig(60s, port);
+        auto phone = rig.claim("phone");
+        CHECK(end_engine(*rig.link, "phone").outcome == EngineEnd::Outcome::NotOurs);
+        CHECK(rig.process.stops == 0);
+        CHECK(phone->info().has_value());
+    }
 }
 
 TEST_CASE("a claim at the end of the grace either cancels the stop or follows it",

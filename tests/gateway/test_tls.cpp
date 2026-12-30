@@ -88,6 +88,8 @@ public:
 
     Identity identity;
     std::uint16_t port = 0;
+    // The stream's, once there is an outcome().
+    std::atomic<bool> cut_by_peer{false};
 
 private:
     void run(const Handler& handler, std::promise<std::uint16_t>& ready)
@@ -115,8 +117,12 @@ private:
                 })
                 .then([&] { return handler(*stream); })
                 .then([&] { return stream->shutdown(); })
-                .then([&] { finished_.set_value({}); },
+                .then([&] {
+                          cut_by_peer = stream->cut_by_peer();
+                          finished_.set_value({});
+                      },
                       [&](kj::Exception&& e) {
+                          cut_by_peer = stream != nullptr && stream->cut_by_peer();
                           finished_.set_value(std::string("error: ") + e.getDescription().cStr());
                       })
                 .eagerlyEvaluate(nullptr);
@@ -333,6 +339,34 @@ TEST_CASE("an end without close_notify is not a clean one", "[gateway][tls]")
     auto phone = server.connect();
     phone->drop();
     CHECK(server.outcome().find("error: ") == 0);
+    CHECK(server.cut_by_peer);
+}
+
+// What tells an app that was ended from one that hangs up.
+TEST_CASE("only an end without close_notify is a cut", "[gateway][tls]")
+{
+    SECTION("a goodbye")
+    {
+        Server server(echo);
+        server.connect()->close();
+        static_cast<void>(server.outcome());
+        CHECK_FALSE(server.cut_by_peer);
+    }
+    SECTION("a reset while the gateway writes")
+    {
+        const Bytes endless = pattern(kFiveMiB, 7);
+        Server server([&](TlsStream& stream) {
+            KJ_ASSERT(stream.limit_send_buffer().has_value());
+            return stream.write(ByteView(endless));
+        });
+        client::ConnectOptions options;
+        options.receive_buffer = 8 * 1024;
+        auto phone = server.connect(options);
+        REQUIRE(phone->wait_raw(64 * 1024));
+        phone->drop();
+        CHECK(server.outcome().find("error: ") == 0);
+        CHECK(server.cut_by_peer);
+    }
 }
 
 TEST_CASE("a write waits once 64 KiB are in the socket", "[gateway][tls]")

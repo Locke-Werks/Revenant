@@ -258,6 +258,7 @@ client can put either back.
 | `pong` | yes | none | no reply; answers `ping` |
 | `takeOver` | yes | none | `{held:true}`, after the `lease` and state events of the new session |
 | `release` | yes | none | `{}`; gives the engine up at once instead of after the linger |
+| `exit` | yes | none | S. `{engine, reason?, holder?}`; `release`, and the engine is ended at once, see [Exit](#limits-and-rules) |
 | `foreground` | yes | `on` | `{on}`; off stops spectrum, passband and `meter`, and keeps sound |
 | `engineInfo` | yes | none | `{running, startedByGateway, startable, device: {name, driverVersion, vendor}, grid: {channels, tapsPerBranch, decimation}, sourceRateHz, channelRateHz, channelSpacingHz, spectrum: {bins, binWidthHz} or null, realtimeFactor, pacedBy, ringSeconds}`; only the first three when the engine has told nothing yet; `startable` is that this gateway can start an engine, whoever started the present one |
 | `restartEngine` | yes | none | S. `{}`; refused unless the gateway started the engine |
@@ -675,11 +676,54 @@ same as `stopping`.
 `inUse` names the `holder`, and `since` when it is known. `inUse` without a
 `holder` means nobody holds the engine now and `takeOver` would get it at once.
 The gateway keeps a client that is `inUse` told of changes. `lost` without a
-`holder` follows the client's own `release`.
+`holder` follows the client's own `release` or `exit`.
 
-**Linger.** When a connection drops, its session keeps the engine for 30 s, or
-60 s if sound was on. `resume` within that time continues it: same receivers,
-same ids, same settings. After it, the receivers go and the engine is free.
+**Exit.** `exit` is for a client that is being closed by its user. It gives the
+radio up as `release` does, and then ends the engine at once if this gateway
+started it. The gateway itself keeps running, so the client can connect again
+and gets a new engine when it does. `engine` in the reply is one of:
+
+- `stopped`: the engine was ended, and it is gone when the reply comes.
+- `notRunning`: there was none.
+- `leftRunning`: it runs on. `reason` is `notStartedHere` when the desktop or
+  somebody else started it, and `inUse` when somebody else has claimed it since.
+  `holder` names who has it, when somebody does.
+
+`lease` `lost` without a `holder` comes first, then `engine` `down` when no
+engine is left, then the reply, usually within a second. The connection stays
+open, and the client closes it. The gateway carries the command out also when the
+connection ends right after it, so an app that has only a moment left sends it,
+then close_notify, and waits for nothing. Only the client that has the radio can
+do this; any other gets `no_lease`, which changes nothing. A gateway up to v0.13.2
+answers `unknown_op`; a client then sends `release`, after which such a gateway
+ends its engine within about 10 s.
+
+**Linger.** When a connection drops, its session keeps the engine for a while.
+`resume` within that time continues it: same receivers, same ids, same settings.
+After it, the receivers go, and an engine this gateway started is ended at once.
+How long depends on how the connection ended:
+
+| how it ended | what it can be | kept for |
+| --- | --- | --- |
+| nothing arrives any more, until `silent`, `stalled` or an error on this computer | the network is gone or has changed, or the app is suspended | 30 s, 60 s if sound was on |
+| close_notify | the app runs and hung up itself, for example to connect over another network | the same |
+| the client's system closed or reset it without close_notify, and the client was in the background | the app was ended, or it was suspended and the system took its connections | the same |
+| the same, and the client was in the foreground | the app was ended or crashed; one in the foreground is not suspended | 10 s |
+
+"In the background" is what the client last said with `foreground`; a new
+connection starts in the foreground. So that the right wait applies, a client
+sends `foreground` off when it goes to the background, and close_notify whenever
+it closes a connection itself. An app that is ended in the background cannot be
+told from one that is suspended. One that still runs there, because it plays
+sound, sends `exit` when its system tells it that it is being ended.
+
+A gateway up to v0.13.2 keeps every session for the 30 or 60 s, and the engine for
+10 s more.
+
+While the client is away, an engine that ends, also one that the user ends by
+hand, is not started again. The client that comes back in time is told `engine`
+`down`, then `starting`, and gets its receivers back on a new engine. The engine
+of a client that is connected is started again at once.
 
 A client that connects again within the linger without its token, or with an old
 one, still finds its receivers. `resumed` is then false, and its views and sound
@@ -687,8 +731,9 @@ start off. When another paired client takes over, the receivers, their modes and
 their levels pass to it.
 
 **Engine.** When no engine runs, the gateway starts one for the first client that
-holds the lease and stops it 10 s after the lease is free. It never stops an
-engine it did not start.
+holds the lease. It ends that engine at `exit`, at the end of a linger, and
+otherwise, as after `release`, 10 s after the lease is free. It never stops an
+engine it did not start, nor one that somebody else holds.
 
 **Sources.** `openSource` accepts the uris `listSources` names, and the synthetic
 scenes with at most 1000 `emitters` and `bursts` and no percent escapes. A file

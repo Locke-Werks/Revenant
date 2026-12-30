@@ -1256,6 +1256,125 @@ TEST_CASE("an engine killed while its client is away stays down until it is back
     CHECK(engine_of(*rig.gateway) != 0);
 }
 
+TEST_CASE("an engine that dies under a connected client is started again", "[session]")
+{
+    Rig rig({}, true);
+    const Phone phone = rig.pair("Test phone");
+    const std::int64_t vrx = listen_on_own_engine(phone);
+    const std::size_t mark = phone->event_mark();
+    kill_engine(*rig.gateway);
+    const auto back = phone->wait_event("vrx", {}, Millis(60'000), mark);
+    REQUIRE(back.has_value());
+    CHECK(back->json.get("vrx").integer() == vrx);
+    CHECK(engine_of(*rig.gateway) != 0);
+}
+
+TEST_CASE("exit ends the engine the gateway started and not the gateway", "[session]")
+{
+    Rig rig({}, true);
+    Phone phone = rig.pair("Test phone");
+    static_cast<void>(listen_on_own_engine(phone));
+    const DWORD first = engine_of(*rig.gateway);
+    REQUIRE(first != 0);
+
+    // One that does not have the radio ends nothing.
+    const Phone other = rig.pair("Test tablet");
+    REQUIRE(lease(other, "inUse"));
+    CHECK(other->call("exit").code == "no_lease");
+    CHECK(engine_of(*rig.gateway) == first);
+
+    const std::size_t mark = phone->event_mark();
+    const Reply done = phone->call("exit", "{}", Millis(20'000));
+    INFO(done.code << " " << done.message);
+    REQUIRE(done.ok);
+    CHECK(done.result.get("engine").string() == "stopped");
+    CHECK_FALSE(done.result.has("reason"));
+    // It is gone by the time the reply says so.
+    CHECK(engine_of(*rig.gateway) == 0);
+    const auto lost = phone->wait_event("lease", {}, kSoon, mark);
+    REQUIRE(lost.has_value());
+    CHECK(lost->json.get("state").string() == "lost");
+    CHECK_FALSE(lost->json.get("holder").is_string());
+    CHECK(phone->wait_event(
+                   "engine", [](const Json& j) { return j.get("state").string() == "down"; },
+                   kSoon, mark)
+              .has_value());
+    CHECK(phone->call("exit").code == "no_lease");
+    phone->close();
+
+    // Nobody asks, so it stays down, and the gateway is there for the next one.
+    Sleep(3000);
+    CHECK(engine_of(*rig.gateway) == 0);
+    CHECK_FALSE(rig.gateway->ended(Millis(0)));
+    const Reply in = rig.come_back(phone);
+    REQUIRE(in.ok);
+    CHECK_FALSE(in.result.get("resumed").boolean(true));
+    REQUIRE(phone->wait_event(
+                     "lease", [](const Json& j) { return j.get("state").string() == "held"; },
+                     Millis(60'000))
+                .has_value());
+    CHECK(engine_of(*rig.gateway) != 0);
+
+    // An app on its way out does not wait for the reply.
+    phone->send_command("exit");
+    phone->close();
+    CHECK(engine_gone(*rig.gateway, Millis(8'000)));
+}
+
+TEST_CASE("exit leaves an engine that somebody else started", "[session]")
+{
+    Rig rig;
+    const Phone phone = rig.pair("Test phone");
+    REQUIRE(lease(phone, "held"));
+    const Reply done = phone->call("exit", "{}", Millis(20'000));
+    INFO(done.code << " " << done.message);
+    REQUIRE(done.ok);
+    CHECK(done.result.get("engine").string() == "leftRunning");
+    CHECK(done.result.get("reason").string() == "notStartedHere");
+    CHECK_FALSE(rig.engine->ended(Millis(1000)));
+    // Given up all the same.
+    CHECK(rig.engine_client(rpc::LoginMode::Claim, "Desktop").has_value());
+}
+
+TEST_CASE("a client whose app was ended does not keep the engine", "[session]")
+{
+    // The other waits are the ordinary ones, 30 s and more.
+    Rig rig({"--ended-linger-ms", "500"}, true);
+    Phone phone = rig.pair("Test phone");
+    static_cast<void>(listen_on_own_engine(phone));
+    const DWORD first = engine_of(*rig.gateway);
+
+    // A goodbye is from an app that still runs.
+    phone->close();
+    Sleep(4000);
+    CHECK(engine_of(*rig.gateway) == first);
+    Reply in = rig.come_back(phone);
+    REQUIRE(in.ok);
+    CHECK(in.result.get("resumed").boolean());
+
+    // In the background a cut may be the phone's doing, and the app comes back.
+    REQUIRE(phone->call("foreground", R"({"on":false})").ok);
+    phone->drop();
+    Sleep(4000);
+    CHECK(engine_of(*rig.gateway) == first);
+    in = rig.come_back(phone);
+    REQUIRE(in.ok);
+    CHECK(in.result.get("resumed").boolean());
+
+    phone->drop();
+    CHECK(engine_gone(*rig.gateway, Millis(8'000)));
+}
+
+TEST_CASE("the engine ends with the time its client had to come back", "[session]")
+{
+    Rig rig({"--linger-ms", "300"}, true);
+    const Phone phone = rig.pair("Test phone");
+    static_cast<void>(listen_on_own_engine(phone));
+    phone->close();
+    // Short of the 10 s the link itself would wait.
+    CHECK(engine_gone(*rig.gateway, Millis(8'000)));
+}
+
 TEST_CASE("the top of the widest view is not empty", "[session]")
 {
     // One station 8 kHz below the top of the band, which the engine's bins have

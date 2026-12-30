@@ -174,6 +174,7 @@ constexpr Operation kOperations[] = {
     {"pong", {}},
     {"takeOver", {}, true},
     {"release", {}},
+    {"exit", {}, true},
     {"foreground", kOnOnly},
     {"engineInfo", {}},
     {"restartEngine", {}, true},

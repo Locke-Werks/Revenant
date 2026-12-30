@@ -265,7 +265,7 @@ private:
         }
         leaving_ = true;
         if (line_ != 0) {
-            server_.hub_.detach(std::exchange(line_, 0));
+            server_.hub_.detach(std::exchange(line_, 0), stream_.cut_by_peer());
         }
         server_.loop_.post([server = &server_, id = id_] { server->drop(id); });
     }
