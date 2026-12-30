@@ -52,23 +52,37 @@ Expected<std::unique_ptr<WidebandTap>> WidebandTap::create(const WidebandTapConf
     if (source_rate <= 0) {
         return fail("a wideband tap needs an open source with a known rate");
     }
-    const dsp::SampleRate out_rate = config.output_rate == 0 ? source_rate : config.output_rate;
+    const bool by_decimation = config.decimation != 0;
+    if (by_decimation && config.output_rate != 0) {
+        return fail(std::format(
+            "a wideband tap takes an output rate or a decimation and was given both, {} S/s and "
+            "{}; leave one at zero",
+            config.output_rate, config.decimation));
+    }
+    if (by_decimation && static_cast<std::int64_t>(config.decimation) > source_rate) {
+        return fail(std::format(
+            "a wideband tap cannot decimate {} S/s by {}, which leaves less than one sample a "
+            "second",
+            source_rate, config.decimation));
+    }
+    dsp::SampleRate out_rate = config.output_rate == 0 ? source_rate : config.output_rate;
+    if (by_decimation) {
+        const auto divisor = static_cast<std::int64_t>(config.decimation);
+        out_rate = (source_rate + divisor / 2) / divisor;
+    }
     if (out_rate <= 0 || out_rate > source_rate) {
         return fail(std::format(
             "a wideband tap delivers at most the source rate, {} S/s, and {} was asked for",
             source_rate, out_rate));
     }
-    if (source_rate % out_rate != 0) {
+    if (!by_decimation && source_rate % out_rate != 0) {
         return fail(std::format(
             "a wideband tap decimates by a whole number and {} S/s does not divide the source "
             "rate of {} S/s; ask for {} divided by an integer",
             out_rate, source_rate, source_rate));
     }
-    const std::int64_t half = source_rate / 2;
-    if (config.offset < -half || config.offset > half) {
-        return fail(std::format(
-            "a wideband tap's offset of {} Hz is outside the source's span of plus or minus {} Hz",
-            config.offset, half));
+    if (Status inside = check_offset(config.offset, source_rate); !inside) {
+        return std::unexpected(inside.error());
     }
     const std::size_t width = source::bytes_per_sample(format);
     if (width == 0) {
@@ -79,10 +93,10 @@ Expected<std::unique_ptr<WidebandTap>> WidebandTap::create(const WidebandTapConf
     }
 
     std::unique_ptr<WidebandTap> tap(new WidebandTap());
-    tap->config_ = config;
     tap->source_rate_ = source_rate;
     tap->output_rate_ = out_rate;
-    tap->decimation_ = static_cast<std::uint32_t>(source_rate / out_rate);
+    tap->decimation_ = by_decimation ? config.decimation
+                                     : static_cast<std::uint32_t>(source_rate / out_rate);
     tap->format_ = format;
     tap->bytes_per_sample_ = width;
     tap->sink_ = std::move(sink);
@@ -99,10 +113,18 @@ Expected<std::unique_ptr<WidebandTap>> WidebandTap::create(const WidebandTapConf
         // Capped at what the designer takes; a decimation past about 80 gets
         // a shorter filter and a wider transition, which is still well inside
         // the stopband at the fold for any rate a decoder asks for.
-        std::uint32_t count = std::min<std::uint32_t>(kTapsPerDecimation * tap->decimation_,
-                                                      dsp::kMaxAudioTaps - 1);
+        auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+            std::uint64_t{kTapsPerDecimation} * tap->decimation_, dsp::kMaxAudioTaps - 1));
         count |= 1U;
-        auto designed = dsp::design_audio_taps(count, source_rate, out_rate, kAttenuationDb);
+        // Zero takes the designer's 0.45 of the output rate, which puts the
+        // whole slope below the fold and costs the flat band a tenth. A
+        // consumer that states its decimation was told how much is flat, so
+        // its slope is centred on the fold instead: what aliases lands between
+        // 0.45 and 0.5, outside the band promised. Just under the fold because
+        // the designer refuses the fold itself.
+        const double cutoff = by_decimation ? 0.4999 * static_cast<double>(out_rate) : 0.0;
+        auto designed =
+            dsp::design_audio_taps(count, source_rate, out_rate, kAttenuationDb, cutoff);
         if (!designed) {
             return std::unexpected(designed.error());
         }
@@ -110,18 +132,39 @@ Expected<std::unique_ptr<WidebandTap>> WidebandTap::create(const WidebandTapConf
         tap->history_.assign(2 * tap->taps_.size(), 0.0F);
     }
 
-    if (config.offset != 0) {
-        const double radians = -2.0 * std::numbers::pi * static_cast<double>(config.offset) /
-                               static_cast<double>(source_rate);
-        tap->step_re_ = std::cos(radians);
-        tap->step_im_ = std::sin(radians);
-    }
+    tap->wanted_offset_.store(config.offset, std::memory_order_relaxed);
+    tap->aim(config.offset);
 
     tap->worker_ = std::thread([raw = tap.get()] { raw->run(); });
     return tap;
 }
 
 WidebandTap::~WidebandTap() { (void)stop(); }
+
+Status WidebandTap::check_offset(dsp::Hertz offset, dsp::SampleRate source_rate) {
+    const std::int64_t half = source_rate / 2;
+    if (offset < -half || offset > half) {
+        return fail(std::format(
+            "a wideband tap's offset of {} Hz is outside the source's span of plus or minus {} Hz",
+            offset, half));
+    }
+    return {};
+}
+
+void WidebandTap::set_offset(dsp::Hertz offset) noexcept {
+    wanted_offset_.store(offset, std::memory_order_relaxed);
+}
+
+void WidebandTap::aim(dsp::Hertz offset) {
+    offset_ = offset;
+    const double radians = -2.0 * std::numbers::pi * static_cast<double>(offset) /
+                           static_cast<double>(source_rate_);
+    step_re_ = std::cos(radians);
+    step_im_ = std::sin(radians);
+    nco_re_ = 1.0;
+    nco_im_ = 0.0;
+    since_renorm_ = 0;
+}
 
 void WidebandTap::push(const source::SourceBlock& block, dsp::Hertz center) noexcept {
     if (failed_.load(std::memory_order_acquire)) {
@@ -201,6 +244,16 @@ void WidebandTap::run() {
 void WidebandTap::process(std::span<const std::byte> packed, std::size_t samples) {
     out_.clear();
 
+    // Read once, so one pass is mixed and labelled at one offset. The phase of
+    // the decimator is kept: the output index counts input samples and those
+    // went on arriving.
+    const dsp::Hertz wanted = wanted_offset_.load(std::memory_order_relaxed);
+    if (wanted != offset_) {
+        aim(wanted);
+        std::fill(history_.begin(), history_.end(), 0.0F);
+        retune_unreported_ = true;
+    }
+
     // A loss is applied at the start of the pass that follows it. That is
     // exact when the ring was drained before the drop, which is the case a
     // drop happens in (the ring was full because this thread was behind, and
@@ -219,9 +272,9 @@ void WidebandTap::process(std::span<const std::byte> packed, std::size_t samples
         // The NCO must advance by the lost samples too, or every chunk after
         // a drop sits at the wrong phase. Exact by angle rather than by
         // stepping: the gap can be millions of samples.
-        if (config_.offset != 0) {
+        if (offset_ != 0) {
             const double turns = std::fmod(
-                -static_cast<double>(config_.offset) * static_cast<double>(lost_in) /
+                -static_cast<double>(offset_) * static_cast<double>(lost_in) /
                     static_cast<double>(source_rate_),
                 1.0);
             const double radians = 2.0 * std::numbers::pi * turns;
@@ -273,7 +326,7 @@ void WidebandTap::process(std::span<const std::byte> packed, std::size_t samples
         }
         p += bytes_per_sample_;
 
-        if (config_.offset != 0) {
+        if (offset_ != 0) {
             const double mi = static_cast<double>(i) * nco_re_ - static_cast<double>(q) * nco_im_;
             const double mq = static_cast<double>(i) * nco_im_ + static_cast<double>(q) * nco_re_;
             i = static_cast<float>(mi);
@@ -325,9 +378,12 @@ void WidebandTap::process(std::span<const std::byte> packed, std::size_t samples
     WidebandChunk chunk;
     chunk.start = chunk_start;
     chunk.rate = output_rate_;
-    chunk.center = centre == 0 ? 0 : centre + config_.offset;
+    chunk.decimation = decimation_;
+    chunk.center = centre == 0 ? 0 : centre + offset_;
     chunk.iq = out_;
     chunk.dropped_before = lost_out;
+    chunk.retuned = retune_unreported_;
+    retune_unreported_ = false;
     try {
         if (auto handed = sink_(chunk); !handed) {
             error_ = std::unexpected(handed.error());

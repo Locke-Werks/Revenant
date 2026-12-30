@@ -65,6 +65,15 @@ struct WidebandTapConfig {
     // takes the source rate.
     dsp::SampleRate output_rate = 0;
 
+    // The whole-number decimation stated directly, for a consumer that can
+    // take a rate that is not a whole number of hertz. output_rate must then
+    // be zero. The band from minus to plus 0.45 of the output rate is flat and
+    // free of aliases, which is wider than output_rate's filter gives: that one
+    // is already 6 dB down at 0.45. Past a decimation of about 80 the filter is
+    // at its longest and the slope starts to reach in. Zero leaves the choice
+    // to output_rate.
+    std::uint32_t decimation = 0;
+
     // How much of the stream the ring holds before it starts dropping, in
     // seconds at the source rate.
     double ring_seconds = 0.5;
@@ -74,7 +83,11 @@ struct WidebandChunk {
     // Index of the first output frame, in output samples from the tap's
     // start. Advances by frames() per chunk plus any loss.
     dsp::SampleIndex start = 0;
+
+    // Rounded to the nearest whole number when the decimation does not divide
+    // the source rate. The exact rate is the source rate over decimation.
     dsp::SampleRate rate = 0;
+    std::uint32_t decimation = 1;
 
     // Absolute frequency at DC in this chunk: the source centre at the time
     // plus the tap's offset. Zero when the source block said nothing about
@@ -87,6 +100,10 @@ struct WidebandChunk {
     // Output frames lost immediately before this chunk because the ring was
     // full. start already accounts for them.
     std::uint64_t dropped_before = 0;
+
+    // The first chunk at an offset set_offset() asked for. Nothing filtered at
+    // the old offset is in it or in any chunk after it.
+    bool retuned = false;
 
     [[nodiscard]] std::uint64_t frames() const { return iq.size() / 2; }
 };
@@ -111,10 +128,24 @@ public:
     // reported by error().
     void push(const source::SourceBlock& block, dsp::Hertz center) noexcept;
 
+    // Moves the frequency that sits at DC. Any thread. The worker takes it up
+    // at the start of its next pass, restarts the filter and the mixer, and
+    // marks the next chunk retuned. The offset already in use does nothing.
+    //
+    // Not checked here, because there is nobody to tell: ask check_offset()
+    // first, as Engine::retune_wideband_tap does.
+    void set_offset(dsp::Hertz offset) noexcept;
+
+    // Whether an offset lies inside the span of a source at this rate.
+    [[nodiscard]] static Status check_offset(dsp::Hertz offset, dsp::SampleRate source_rate);
+
     // Joins the worker. Idempotent. Returns the first error the sink or the
     // tap itself raised, if any.
     Status stop();
 
+    [[nodiscard]] dsp::SampleRate source_rate() const { return source_rate_; }
+
+    // Rounded as WidebandChunk::rate is.
     [[nodiscard]] dsp::SampleRate output_rate() const { return output_rate_; }
     [[nodiscard]] std::uint32_t decimation() const { return decimation_; }
     [[nodiscard]] std::size_t filter_taps() const { return taps_.size(); }
@@ -128,7 +159,10 @@ private:
     void run();
     void process(std::span<const std::byte> packed, std::size_t samples);
 
-    WidebandTapConfig config_{};
+    // Points the mixer at an offset, from phase zero. The worker's, and
+    // create()'s before there is a worker.
+    void aim(dsp::Hertz offset);
+
     dsp::SampleRate source_rate_ = 0;
     dsp::SampleRate output_rate_ = 0;
     std::uint32_t decimation_ = 1;
@@ -140,8 +174,11 @@ private:
     std::atomic<std::uint64_t> dropped_{0};
     std::atomic<std::uint64_t> pending_drop_{0};
     std::atomic<dsp::Hertz> center_{0};
+    std::atomic<dsp::Hertz> wanted_offset_{0};
 
     // Worker state.
+    dsp::Hertz offset_ = 0;
+    bool retune_unreported_ = false;  // a pass can end with no chunk to mark
     std::vector<float> taps_;
     std::vector<float> history_;  // 2 * taps_.size(), interleaved, circular
     std::size_t history_pos_ = 0;

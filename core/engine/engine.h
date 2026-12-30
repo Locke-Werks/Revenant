@@ -2009,6 +2009,12 @@ public:
     // ended on one. A token that is not attached is an error.
     [[nodiscard]] virtual Status detach_wideband_tap(WidebandTapId id) = 0;
 
+    // Moves an attached tap to another offset without a gap in its count. The
+    // first chunk at the new offset is marked retuned. Refused outside the
+    // source's span, as attaching there is, and the tap then stays where it
+    // was. Not pure, so an engine that has no taps to move need not say so.
+    [[nodiscard]] virtual Status retune_wideband_tap(WidebandTapId id, dsp::Hertz offset);
+
     // Routes one receiver's passband to a callback, and is the per-receiver
     // opt-in: until a sink is attached that receiver records no transform and
     // holds no buffers for one. An empty sink detaches and frees them again.

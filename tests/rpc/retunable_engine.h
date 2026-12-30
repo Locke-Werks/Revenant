@@ -151,6 +151,10 @@ public:
     [[nodiscard]] Status detach_wideband_tap(engine::WidebandTapId id) override {
         return inner_->detach_wideband_tap(id);
     }
+    [[nodiscard]] Status retune_wideband_tap(engine::WidebandTapId id,
+                                             dsp::Hertz offset) override {
+        return inner_->retune_wideband_tap(id, offset);
+    }
     [[nodiscard]] Status set_spectrum_sink(engine::SpectrumSink sink) override {
         return inner_->set_spectrum_sink(std::move(sink));
     }

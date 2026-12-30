@@ -70,6 +70,9 @@ find_package(codec2 CONFIG REQUIRED)
 # constant here would have no citation to give. vocoder_plugin.cpp is the
 # loader that turns a third-party DLL into one of those implementations, and
 # decode/vocoder_abi.h is the C contract such a DLL implements.
+# signal_decoder_plugin.cpp is the same kind of loader for a DLL that takes a
+# receiver's wideband samples and gives back audio, programs and text;
+# decode/signal_decoder_abi.h is its contract.
 #
 # plugin/ is the engine plugin ABI: plugin/engine_plugin_abi.h is the C
 # contract, engine_plugin.cpp loads plugins and runs each on a thread of its
@@ -209,6 +212,7 @@ add_library(revenant_core STATIC
     decode/varicode.cpp
     decode/vocoder.cpp
     decode/vocoder_plugin.cpp
+    decode/signal_decoder_plugin.cpp
     detect/detector.cpp
     detect/front_end.cpp
     detect/groups.cpp

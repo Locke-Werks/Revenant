@@ -1442,6 +1442,25 @@ public:
         return gone->stop();
     }
 
+    [[nodiscard]] Status retune_wideband_tap(WidebandTapId id, dsp::Hertz offset) override {
+        // No lifecycle lock: the span checked is the tap's own source's, which
+        // the tap holds and which never changes under it.
+        const std::shared_ptr<const WidebandList> taps = wideband_live_.load();
+        for (const auto& entry : *taps) {
+            if (entry.first != id) {
+                continue;
+            }
+            if (Status inside = WidebandTap::check_offset(offset, entry.second->source_rate());
+                !inside) {
+                return std::unexpected(
+                    with_context(inside.error(), "Engine::retune_wideband_tap"));
+            }
+            entry.second->set_offset(offset);
+            return {};
+        }
+        return fail(std::format("Engine::retune_wideband_tap: tap {} is not attached", id));
+    }
+
     // Every tap, for close_source. Errors are dropped: the source is going
     // and each consumer learns that from its own end of the stream.
     void drop_wideband_taps() {
@@ -2474,6 +2493,13 @@ std::uint32_t default_channel_count(dsp::SampleRate rate) {
     // Its own refusal is about one mode's channel plan rather than about
     // kWidestReceiverHz, so it needs the width as an argument.
     return channel_count_for(rate, kWidestReceiverHz);
+}
+
+Status Engine::retune_wideband_tap(WidebandTapId id, dsp::Hertz offset) {
+    return fail(std::format(
+        "this engine cannot move a wideband tap, so tap {} was not retuned to an offset of {} Hz; "
+        "detach it and attach another there",
+        id, offset));
 }
 
 Expected<std::unique_ptr<Engine>> Engine::create(const EngineConfig& config) {

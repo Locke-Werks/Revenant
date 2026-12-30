@@ -159,6 +159,7 @@ add_executable(revenant_engine_tests
     test_audio_egress.cpp
     test_audio_fanout.cpp
     test_wideband_tap.cpp
+    test_wideband_tap_plugin.cpp
     test_audio_wasapi.cpp
     test_calibration.cpp
     test_channel_ring.cpp
