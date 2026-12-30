@@ -22,6 +22,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -40,6 +41,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
 
 using namespace revenant::gateway;
 using namespace revenant::gateway::test;
@@ -470,6 +472,63 @@ public:
     REQUIRE(pcm.has_value());
     CHECK(pcm->lost == 0);
     return measure_tone(pcm->channel(0)).rms;
+}
+
+// The engine this gateway has started and that still runs, or 0.
+[[nodiscard]] DWORD engine_of(const Child& gateway)
+{
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    REQUIRE(all != INVALID_HANDLE_VALUE);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof entry;
+    DWORD found = 0;
+    for (BOOL more = Process32FirstW(all, &entry); more != 0; more = Process32NextW(all, &entry)) {
+        if (entry.th32ParentProcessID == gateway.pid &&
+            std::wstring_view(entry.szExeFile) == L"revenant-engine.exe") {
+            found = entry.th32ProcessID;
+        }
+    }
+    CloseHandle(all);
+    return found;
+}
+
+[[nodiscard]] bool engine_gone(const Child& gateway, Millis within)
+{
+    const auto deadline = Clock::now() + within;
+    while (engine_of(gateway) != 0) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        Sleep(50);
+    }
+    return true;
+}
+
+// As from the Task Manager.
+void kill_engine(const Child& gateway)
+{
+    const DWORD pid = engine_of(gateway);
+    REQUIRE(pid != 0);
+    const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    REQUIRE(process != nullptr);
+    CHECK(TerminateProcess(process, 1) != 0);
+    CHECK(WaitForSingleObject(process, 10'000) == WAIT_OBJECT_0);
+    CloseHandle(process);
+}
+
+// Has the radio on an engine the gateway had to start, with one receiver on the
+// scene. The receiver's vrx.
+[[nodiscard]] std::int64_t listen_on_own_engine(const Phone& phone)
+{
+    REQUIRE(phone->wait_event(
+                     "lease", [](const Json& j) { return j.get("state").string() == "held"; },
+                     Millis(60'000))
+                .has_value());
+    const Reply opened = phone->call(
+        "openSource", R"({"uri":")" + std::string(kScene) + "\"}", Millis(60'000));
+    INFO(opened.code << " " << opened.message);
+    REQUIRE(opened.ok);
+    return add_cw(phone);
 }
 
 }  // namespace
@@ -1167,6 +1226,34 @@ TEST_CASE("an engine the gateway started is restarted for the client", "[session
     // What the client hears stays as it was.
     REQUIRE(phone->call("audio", R"({"on":true,"vrx":)" + std::to_string(vrx) + "}").ok);
     CHECK(phone->wait_frames(FrameType::Sound, 20, kSoon));
+}
+
+TEST_CASE("an engine killed while its client is away stays down until it is back", "[session]")
+{
+    Rig rig({}, true);
+    Phone phone = rig.pair("Test phone");
+    const std::int64_t vrx = listen_on_own_engine(phone);
+
+    phone->close();
+    REQUIRE(rig.gone(0));
+    kill_engine(*rig.gateway);
+    // Longer than the 5 s a link leaves between two starts, and well inside the
+    // time the client keeps the radio.
+    const auto until = Clock::now() + 9s;
+    bool came_back = false;
+    while (!came_back && Clock::now() < until) {
+        came_back = engine_of(*rig.gateway) != 0;
+        Sleep(50);
+    }
+    CHECK_FALSE(came_back);
+
+    const Reply in = rig.come_back(phone);
+    REQUIRE(in.ok);
+    CHECK(in.result.get("resumed").boolean());
+    const auto back = phone->wait_event("vrx", {}, Millis(60'000));
+    REQUIRE(back.has_value());
+    CHECK(back->json.get("vrx").integer() == vrx);
+    CHECK(engine_of(*rig.gateway) != 0);
 }
 
 TEST_CASE("the top of the widest view is not empty", "[session]")
