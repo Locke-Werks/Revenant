@@ -337,6 +337,12 @@ carries the reasoning for each of these inline; the summary:
   folder as far as it trusts the executable beside it:
   `core/decode/vocoder_plugin.h` says why nothing can do better. The radio
   panel's vocoders section lists what the engine loaded and refused.
+- **No signal decoder plugins.** On the vocoders' terms in every respect, in
+  `{ProgramFiles}\Revenant\signal-decoders`. An update leaves both folders and
+  what is in them alone: neither is in the payload, and Forge writes and
+  removes only what an installer declares, so nothing in `installer.toml` has
+  to name them. An uninstall leaves them too. `docs/plugins.md`, "Signal
+  decoder plugins", says what one does.
 - **No engine plugins.** The payload carries an empty `plugins` folder beside
   `revenant-engine.exe`. `plugins/CMakeLists.txt` builds none at present; one
   added there must also be named in `scripts/stage-payload.ps1` and in the

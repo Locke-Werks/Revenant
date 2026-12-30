@@ -1,3 +1,14 @@
+# Plugins
+
+Revenant loads three kinds, each a DLL behind a plain C header with a version
+of its own, each from its own folder beside `revenant-engine.exe`:
+
+| Kind | Contract | Folder | What it does |
+| --- | --- | --- | --- |
+| Engine plugin | `core/plugin/engine_plugin_abi.h` | `plugins` | Watches the engine and drives it. The rest of this page, from the next heading |
+| Signal decoder | `core/decode/signal_decoder_abi.h` | `signal-decoders` | Takes a receiver's signal and gives back audio, programs and text. "Signal decoder plugins", below |
+| Vocoder | `core/decode/vocoder_abi.h` | `vocoders` | Turns a digital voice mode's codec frames into speech. `docs/ambe.md` |
+
 # Engine plugins
 
 An engine plugin is a DLL the engine loads at startup and runs beside itself.
@@ -10,9 +21,6 @@ the brief for somebody writing a plugin. This page is the summary.
 
 A plugin that only watches, and can run in another process, is usually better
 as an RPC client (`docs/rpc.md`). A plugin is for the case where it is not.
-
-Voice codecs are a separate interface, `core/decode/vocoder_abi.h`, loaded from
-the `vocoders` folder. Nothing here changes it.
 
 ## Where they load from
 
@@ -172,3 +180,97 @@ runner against them. `tests/rpc/test_rpc_engine_plugins.cpp` runs the good
 fixture against a live server: it opens a P25 receiver on a synthetic capture,
 hears the decoded headers, is refused a client's receiver, and loses its own
 receiver when the server stops.
+
+# Signal decoder plugins
+
+A signal decoder plugin is handed the complex samples around a receiver and
+gives back audio, a list of programs, and text such as the station and title.
+It is for a broadcast that carries digital audio in or beside the signal a
+receiver is tuned to, and needs more of the band than the receiver's own
+channel. Revenant ships none.
+
+`core/decode/signal_decoder_abi.h` is the contract, and its comments are the
+brief for somebody writing one.
+
+## Where they load from
+
+Every `.dll` in `signal-decoders` beside `revenant-engine.exe`, scanned once at
+startup, on the vocoders' terms: the folder is as trusted as the executable,
+and the loader validates a contract and does not contain a hostile file. A file
+is refused when it does not load, an entry point is missing, the ABI version
+differs, `describe` fails, or what it describes makes no sense. The engine
+prints a line per file under `signal decoders`, `Session.signalDecoders`
+carries the same report, and the radio panel shows it.
+
+The installer neither creates that folder nor touches what is in it, so a
+plugin put there survives an update. `docs/packaging.md` has the detail.
+
+## What a plugin says of itself
+
+`describe` gives a name, a version, the modes it serves by the names Revenant
+uses (`wfm`, `nfm`, ...), the width it needs around the receiver's centre, the
+sample rates it takes as a lowest, a preferred and a highest, and the rate and
+channels of its audio.
+
+## The samples
+
+- 32-bit float I and Q, centred on the receiver, from before the receiver's own
+  filter.
+- The rate is the source's divided by a whole number, the nearest to the
+  preferred rate inside the plugin's range. It comes as a fraction and need not
+  be a whole number of hertz: the plugin resamples if it wants an exact one.
+- The declared width arrives flat. Where that cannot be done the decoder is
+  refused in words: the source is too slow, no whole division of its rate falls
+  in the range, or the receiver is too near the edge of what the radio
+  receives. A receiver tuned to the edge while a decoder runs makes it wait,
+  with the reason in its status, until it is tuned back.
+- `first_frame` counts from the first block and includes what was lost. A block
+  after a loss carries the GAP flag and how many frames went, and the first
+  block after a change of tuning carries RETUNE.
+
+## Threads
+
+Each decoder has a thread of its own, and every call for it is made there,
+`create` and `destroy` included. About a second of signal waits in front of it.
+A plugin slower than the signal loses blocks, is told of the gap, and the count
+is `blocksDropped` in the status. It cannot hold up the radio, the receiver's
+audio, a client, or another decoder.
+
+## The audio
+
+While the plugin reports audio, it takes the place of the receiver's own for
+everybody listening: the desktop, the gateway and a phone. The stream keeps the
+rate and channels it had, so nothing on the way has to know.
+
+- It comes in once 0.3 s is held. A plugin that hands over longer bursts than
+  that runs dry once or twice, and each time more is held, up to 2 s.
+- Both ways are a 40 ms crossfade.
+- It is brought to the level the receiver's own audio had, within 12 dB.
+- With no lock, or when the plugin falls behind or fails, the receiver's own
+  audio is heard. After a change of program there is silence instead, for up to
+  4 s, because the receiver's own audio is a different program.
+- The receiver's squelch does not close over it.
+
+Recordings, speech to text, RDS and the other decoders read the receiver
+itself and are unaffected.
+
+## Turning one on
+
+The receiver's audio section shows a control when a loaded plugin serves its
+mode: on or off, the lock, the program, the station and the title. Over RPC it
+is `Session.setSignalDecoder` and the three calls beside it, in `docs/rpc.md`.
+A time-shift receiver has none, because the source's samples from then are not
+kept at full width.
+
+## Licence
+
+The same question as for the engine plugin header, and as undecided. The header
+says so.
+
+## Tests
+
+`tests/plugin/signal_decoder_test_plugin.cpp` is a small working plugin, built
+once more per defect. `tests/plugin/test_signal_decoder_plugin.cpp` drives the
+loader against them, `tests/rpc/test_plugin_signal_audio.cpp` the joining of the
+two audio streams, and `tests/rpc/test_rpc_signal_decoder.cpp` the whole path
+on a live engine.

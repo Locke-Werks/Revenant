@@ -388,7 +388,9 @@ The engine loads vocoder plugins from a folder named `vocoders` beside
 `revenant-engine.exe` when it starts, which in a build tree is
 `build\<preset>\tools\engined\vocoders`, and prints what it loaded and what it
 refused. None is built or shipped here; `core/decode/vocoder_plugin.h` is the
-loader and `core/decode/vocoder_abi.h` the contract.
+loader and `core/decode/vocoder_abi.h` the contract. Signal decoder plugins
+load the same way from `signal-decoders` beside it, against
+`core/decode/signal_decoder_abi.h`; `docs/plugins.md` describes them.
 
 ### Running the client's tests
 
