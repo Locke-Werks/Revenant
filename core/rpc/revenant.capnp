@@ -4119,6 +4119,44 @@ interface Session {
     # false. One of the three calls an observe session may make, so a probe or
     # an idle gateway can say who is using the radio without taking it.
     leaseStatus @50 () -> (held :Bool, holder :Text, since :Text);
+
+    # SIGNAL DECODER PLUGINS, added on 2026-12-30. A plugin that reads the
+    # source's samples around a receiver, wider than its channel, and gives
+    # back audio, programs to choose from and text. core/decode/
+    # signal_decoder_abi.h is the contract and docs/plugins.md the overview.
+    #
+    # What the engine found at startup in the "signal-decoders" folder beside
+    # revenant-engine. A client talking to an older engine gets the four calls
+    # here refused as unimplemented and shows no control for them.
+    signalDecoders @51 () -> (plugins :SignalDecoderPlugins);
+
+    # Turns a decoder on or off for one receiver. plugin is a name out of
+    # signalDecoders, or empty for the first that serves the receiver's mode.
+    # Ignored when turning off, which is not an error on a receiver that has
+    # none.
+    #
+    # While it is on and has audio, subscribeAudio on that receiver carries the
+    # decoder's audio in place of the receiver's own, at the receiver's own
+    # rate and channels, and goes back to the receiver's when it has none.
+    # Nothing on the audio surface says which it is; signalDecoderStatus does.
+    # Recordings, RDS and every decoder go on reading the receiver itself.
+    #
+    # Refused, in words, when no loaded plugin serves the mode, when the source
+    # cannot deliver a rate the plugin accepts, when the receiver sits too near
+    # the edge of the span, and on a time-shift receiver. Turning on what is
+    # already on with the same plugin changes nothing. A retune keeps it on; it
+    # ends with the receiver.
+    setSignalDecoder @52 (vrx :UInt64, on :Bool, plugin :Text)
+        -> (status :SignalDecoderStatus);
+
+    # Picks a program by the id SignalDecoderStatus.programs gives it. Refused
+    # with no decoder on, or for an id not in the list. The answer says the
+    # choice was taken, and the status's program moves when the plugin has.
+    selectSignalProgram @53 (vrx :UInt64, program :UInt32) -> ();
+
+    # What a receiver's decoder is doing. A poll, twice a second at the most.
+    # A receiver with none on answers with on false rather than an error.
+    signalDecoderStatus @54 (vrx :UInt64) -> (status :SignalDecoderStatus);
 }
 
 struct TimeShiftLimits {
@@ -4396,6 +4434,90 @@ struct VocoderPlugins {
     status @3 :Text;
 
     files @4 :List(VocoderPluginFile);
+}
+
+# One .dll the signal decoder scan looked at, loaded or not.
+struct SignalDecoderFile {
+    # The file's name, without the folder.
+    file @0 :Text;
+    loaded @1 :Bool;
+
+    # Why it did not load, by the words VocoderPluginFile.refusal uses.
+    refusal @2 :Text;
+
+    # The loader's sentence for this file, set whether it loaded or not.
+    detail @3 :Text;
+
+    # What the plugin declared, empty and zero when it did not load. modes are
+    # demodulator names.
+    name @4 :Text;
+    version @5 :Text;
+    modes @6 :List(Text);
+    bandwidthHz @7 :Float64;
+    minSampleRate @8 :Float64;
+    preferredSampleRate @9 :Float64;
+    maxSampleRate @10 :Float64;
+}
+
+struct SignalDecoderPlugins {
+    # False when this engine process never scanned.
+    scanned @0 :Bool;
+    directory @1 :Text;
+    directoryPresent @2 :Bool;
+
+    # The loader's one line for an operator. Never empty when scanned.
+    status @3 :Text;
+
+    files @4 :List(SignalDecoderFile);
+}
+
+struct SignalDecoderProgram {
+    id @0 :UInt32;
+
+    # Empty until the signal has said.
+    name @1 :Text;
+}
+
+struct SignalDecoderStatus {
+    # False when no decoder is on for this receiver. Everything below but
+    # fault is then empty.
+    on @0 :Bool;
+
+    # The plugin's name.
+    plugin @1 :Text;
+
+    locked @2 :Bool;
+
+    # The listener is hearing the decoder rather than the receiver.
+    audible @3 :Bool;
+
+    # 0 to 1, or negative when the plugin gives none.
+    quality @4 :Float32;
+
+    programs @5 :List(SignalDecoderProgram);
+    hasProgram @6 :Bool;
+    program @7 :UInt32;
+
+    station @8 :Text;
+    slogan @9 :Text;
+    title @10 :Text;
+    artist @11 :Text;
+    album @12 :Text;
+    genre @13 :Text;
+    message @14 :Text;
+
+    # The plugin's own line for the operator, or the host's when the decoder
+    # is on and cannot run where the receiver is now.
+    note @15 :Text;
+
+    # Why the last decoder on this receiver ended by itself, with on false.
+    # Cleared when one is turned on.
+    fault @16 :Text;
+
+    # The rate it is fed at, samples a second, and the blocks it was too slow
+    # to take.
+    sampleRate @17 :Float64;
+    blocksDropped @18 :UInt64;
 }
 
 # ---------------------------------------------------------------------------

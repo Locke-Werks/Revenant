@@ -76,6 +76,7 @@ add_library(revenant_rpc_server STATIC
     convert.cpp
     listen.cpp
     server.cpp
+    signal_decoder_run.cpp
 )
 
 target_link_libraries(revenant_rpc_server

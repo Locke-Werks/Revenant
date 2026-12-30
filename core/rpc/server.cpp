@@ -353,6 +353,7 @@
 #include "core/rpc/decoders.h"
 #include "core/rpc/listen.h"
 #include "core/rpc/plugin_voice.h"
+#include "core/rpc/signal_decoder_run.h"
 #include "core/rpc/voice_audio.h"
 #include "core/source/capabilities.h"
 #include "core/source/registry.h"
@@ -959,6 +960,13 @@ struct AudioRoute {
     std::unique_ptr<P25AudioStream> voice;
     std::unique_ptr<PluginVoiceStream> plugin_stream;
     VoiceChunk voice_out;
+
+    // A signal decoder on this receiver, whose audio stands in for the
+    // receiver's own while it has any. Under `lock`; null on a voice route.
+    // The server's map or its retiring list always holds it too, so the last
+    // reference, whose release waits for the plugin, is never this one.
+    std::shared_ptr<SignalDecoderRun> signal;
+    std::vector<float> signal_out;
 
     // The retune fence, on exactly RdsRoute::epoch_target's terms. A chunk
     // below the target goes out as silence rather than being decoded.
@@ -1608,6 +1616,23 @@ public:
     // ServerOptions::vocoders, null when the host did not scan.
     [[nodiscard]] const decode::VocoderPluginSet* vocoders() const { return vocoders_; }
 
+    // ServerOptions::signal_decoders, null when the host did not scan.
+    [[nodiscard]] const decode::SignalDecoderSet* signal_set() const { return signal_set_; }
+
+    // Signal decoder plugins on receivers. Event loop thread, all of them.
+    [[nodiscard]] Expected<SignalDecoderStatus> set_signal_decoder(engine::VrxId vrx, bool on,
+                                                                   const std::string& plugin);
+    [[nodiscard]] Status select_signal_program(engine::VrxId vrx, std::uint32_t program);
+    [[nodiscard]] Expected<SignalDecoderStatus> signal_decoder_status(engine::VrxId vrx);
+
+    // The receiver, or the front end under it, has moved.
+    void follow_signal_decoder(engine::VrxId vrx);
+    void end_signal_decoder(engine::VrxId vrx);
+
+    // Lets go of decoders that have ended, once nobody hears them and the
+    // plugin has come back.
+    void reap_signal_decoders();
+
     // Engine completion thread.
     [[nodiscard]] Status on_frame(const engine::SpectrumFrame& frame);
 
@@ -2131,6 +2156,25 @@ private:
 
     engine::Engine& engine_;
     const decode::VocoderPluginSet* vocoders_ = nullptr;
+    const decode::SignalDecoderSet* signal_set_ = nullptr;
+
+    // One signal decoder on a receiver. A decoder that ended by itself keeps
+    // its slot, with the tap gone, so that its reason can be read.
+    struct SignalSlot {
+        std::shared_ptr<SignalDecoderRun> run;
+        engine::WidebandTapId tap = 0;
+    };
+
+    // Turned off, and kept until the plugin has returned from its last call
+    // and the listener has been faded back.
+    struct RetiringSignal {
+        std::uint32_t vrx = 0;
+        std::shared_ptr<SignalDecoderRun> run;
+    };
+
+    // Event loop thread only.
+    std::map<std::uint32_t, SignalSlot> signal_slots_;
+    std::vector<RetiringSignal> signal_retiring_;
 
     // One per module in engine_plugins_, in the same order, so a Command's
     // plugin index is a position in both. Reserved before the first runner
@@ -3941,6 +3985,52 @@ public:
         return kj::READY_NOW;
     }
 
+    kj::Promise<void> signalDecoders(SignalDecodersContext context) override {
+        write_signal_decoder_plugins(context.getResults().initPlugins(), owner_.signal_set());
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> setSignalDecoder(SetSignalDecoderContext context) override {
+        auto params = context.getParams();
+        auto id = to_vrx_id(params.getVrx());
+        if (!id) {
+            return to_exception(id.error());
+        }
+        const std::string plugin =
+            params.hasPlugin() ? std::string(params.getPlugin().cStr()) : std::string();
+        auto status = owner_.set_signal_decoder(*id, params.getOn(), plugin);
+        if (!status) {
+            return to_exception(status.error());
+        }
+        write_signal_decoder_status(context.getResults().initStatus(), *status);
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> selectSignalProgram(SelectSignalProgramContext context) override {
+        auto params = context.getParams();
+        auto id = to_vrx_id(params.getVrx());
+        if (!id) {
+            return to_exception(id.error());
+        }
+        if (auto chosen = owner_.select_signal_program(*id, params.getProgram()); !chosen) {
+            return to_exception(chosen.error());
+        }
+        return kj::READY_NOW;
+    }
+
+    kj::Promise<void> signalDecoderStatus(SignalDecoderStatusContext context) override {
+        auto id = to_vrx_id(context.getParams().getVrx());
+        if (!id) {
+            return to_exception(id.error());
+        }
+        auto status = owner_.signal_decoder_status(*id);
+        if (!status) {
+            return to_exception(status.error());
+        }
+        write_signal_decoder_status(context.getResults().initStatus(), *status);
+        return kj::READY_NOW;
+    }
+
     kj::Promise<void> enginePlugins(EnginePluginsContext context) override {
         const plugin::EnginePluginSet* const set = owner_.engine_plugins();
         // A bool array rather than std::vector<bool>, which has no data().
@@ -4160,6 +4250,7 @@ struct ServerImpl::Connections {
 
 Status ServerImpl::start(const ServerOptions& options) {
     vocoders_ = options.vocoders;
+    signal_set_ = options.signal_decoders;
 
     if (const auto root = engine_.capture_root(); root.has_value()) {
         std::error_code ec;
@@ -5220,6 +5311,7 @@ void ServerImpl::after_vrx_removed(engine::VrxId vrx, kj::StringPtr reason) {
     // The clients, on the same terms: the owner they are told is the record's.
     announce_vrx_removed(vrx, reason);
 
+    end_signal_decoder(vrx);
     end_audio_for_vrx(vrx, reason);
 
     // And the decoder, which needs no message: rdsStation is a poll, so the
@@ -5433,6 +5525,7 @@ void ServerImpl::forget_across_retune() {
         reset_rds_for_vrx(id, status->tuning_epoch);
         reset_decoded_for_vrx(id, *status);
         reset_audio_for_vrx(id, status->tuning_epoch);
+        follow_signal_decoder(id);
     }
 }
 
@@ -5931,6 +6024,7 @@ kj::Promise<void> ServerImpl::pump() {
     drain_plugin_commands();
     drain_trunk();  // P25 trunk following
     follow_engine_retunes();
+    reap_signal_decoders();
 
     // Reconciled on the pump's own heartbeat, which is the spectrum's frame
     // rate while a source is open, and at most twice a second: often enough
@@ -6264,8 +6358,20 @@ Status ServerImpl::on_audio_chunk(AudioRoute& route, const engine::AudioChunk& c
     // voice route below read `samples`, the receiver's output as the
     // demodulator made it. AudioChunk::heard says why there are two.
     if (!route.carries_voice()) {
-        queue_audio(route, chunk.heard, chunk.start, static_cast<std::uint32_t>(chunk.rate),
-                    static_cast<std::uint16_t>(chunk.channels), chunk.squelch_open);
+        std::span<const float> heard = chunk.heard;
+        bool open = chunk.squelch_open;
+        if (route.signal != nullptr) {
+            // The same frames at the same rate and channels, so no subscriber
+            // is told of a change. The squelch judges the receiver's own
+            // audio, so it does not close over a decoder that is locked.
+            if (route.signal->mix(heard, chunk.channels, static_cast<std::uint32_t>(chunk.rate),
+                                  open, route.signal_out)) {
+                open = true;
+            }
+            heard = route.signal_out;
+        }
+        queue_audio(route, heard, chunk.start, static_cast<std::uint32_t>(chunk.rate),
+                    static_cast<std::uint16_t>(chunk.channels), open);
 
         // Speech to text, copied to a lane and segmented there: this is the
         // completion thread. A full lane drops the chunk on a clocked source,
@@ -6653,6 +6759,10 @@ Expected<std::shared_ptr<AudioRoute>> ServerImpl::ensure_audio_route(
             route->plugin_voice = PluginVoiceMode::Dmr;
         }
         route->epoch_target = status.tuning_epoch;
+        if (const auto slot = signal_slots_.find(key);
+            slot != signal_slots_.end() && !route->carries_voice()) {
+            route->signal = slot->second.run;
+        }
 
         // attach rather than set, which is the whole point of the seam in
         // core/engine/engine.h: a recording or a loudspeaker already on this
@@ -7551,7 +7661,196 @@ void ServerImpl::end_subscription(const std::shared_ptr<Subscription>& subscript
     refresh_subscriber_summary();
 }
 
+// ---------------------------------------------------------------------------
+// Signal decoder plugins
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Why a decoder cannot run on a receiver at `center`, or empty when it can.
+[[nodiscard]] std::string signal_decoder_out_of_span(const decode::SignalDecoderInfo& info,
+                                                     dsp::Hertz center,
+                                                     dsp::SampleRate source_rate) {
+    const double edge = std::abs(static_cast<double>(center)) + info.bandwidth_hz / 2.0;
+    if (edge <= static_cast<double>(source_rate) / 2.0) {
+        return {};
+    }
+    return std::format("{} needs {:.0f} kHz around the receiver, and part of that is outside what "
+                       "the radio is receiving; tune the radio closer to the station",
+                       info.name, info.bandwidth_hz / 1000.0);
+}
+
+}  // namespace
+
+Expected<SignalDecoderStatus> ServerImpl::set_signal_decoder(engine::VrxId vrx, bool on,
+                                                             const std::string& plugin) {
+    const auto status = engine_.vrx_status(vrx);
+    if (!status) {
+        return std::unexpected(status.error());
+    }
+    if (!on) {
+        end_signal_decoder(vrx);
+        return SignalDecoderStatus{};
+    }
+
+    const std::string_view mode = engine::demod_name(status->params.demod);
+    const decode::SignalDecoderInfo* const info =
+        signal_set_ == nullptr || !engine::produces_audio(status->params.demod)
+            ? nullptr
+            : signal_set_->find(plugin, mode);
+    if (info == nullptr) {
+        return fail(plugin.empty()
+                        ? std::format("no signal decoder plugin is loaded that serves {}", mode)
+                        : std::format("no loaded signal decoder plugin called {} serves {}", plugin,
+                                      mode));
+    }
+    if (engine_.is_timeshift_vrx(vrx)) {
+        return fail(std::format("{} reads the radio as it arrives, and this receiver plays what "
+                                "was held earlier",
+                                info->name));
+    }
+    if (const auto slot = signal_slots_.find(vrx.value); slot != signal_slots_.end()) {
+        if (SignalDecoderStatus now = slot->second.run->status();
+            now.on && now.plugin == info->name) {
+            return now;
+        }
+    }
+
+    const engine::EngineInfo source = engine_.info();
+    auto rate = decode::choose_signal_decoder_rate(*info, source.source_rate);
+    if (!rate) {
+        return std::unexpected(rate.error());
+    }
+    const dsp::Hertz center = status->params.center;
+    if (std::string why = signal_decoder_out_of_span(*info, center, source.source_rate);
+        !why.empty()) {
+        return fail(std::move(why));
+    }
+
+    const std::scoped_lock held(sink_lock_);
+    if (sink_closed_) {
+        return fail("this server is stopping and will install no further sinks");
+    }
+    end_signal_decoder(vrx);
+
+    SignalDecoderRun::Config config;
+    config.set = signal_set_;
+    config.info = *info;
+    config.rate = *rate;
+    config.center_hz = source.source_center == 0 ? 0 : source.source_center + center;
+    config.audio_rate = static_cast<std::uint32_t>(status->effective_audio_rate());
+    auto run = std::make_shared<SignalDecoderRun>(std::move(config));
+
+    engine::WidebandTapConfig tap_config;
+    tap_config.offset = center;
+    tap_config.decimation = rate->decimation;
+    auto tap = engine_.attach_wideband_tap(
+        tap_config, [run](const engine::WidebandChunk& chunk) -> Status {
+            run->feed(chunk);
+            return {};
+        });
+    if (!tap) {
+        run->request_stop();
+        signal_retiring_.push_back({vrx.value, std::move(run)});
+        return std::unexpected(tap.error());
+    }
+    signal_slots_[vrx.value] = {run, *tap};
+
+    if (const auto route = audio_routes_.find(vrx.value); route != audio_routes_.end()) {
+        const std::scoped_lock owned(route->second->lock);
+        // One that is still fading out keeps its place until it is done;
+        // reap_signal_decoders hands over.
+        if (!route->second->carries_voice() && route->second->signal == nullptr) {
+            route->second->signal = run;
+        }
+    }
+    return run->status();
+}
+
+Status ServerImpl::select_signal_program(engine::VrxId vrx, std::uint32_t program) {
+    const auto slot = signal_slots_.find(vrx.value);
+    if (slot == signal_slots_.end() || !slot->second.run->status().on) {
+        return fail(std::format("receiver {} has no signal decoder on", vrx.value));
+    }
+    if (!slot->second.run->select(program)) {
+        return fail(std::format("{} has no program {} on this station",
+                                slot->second.run->info().name, program));
+    }
+    return {};
+}
+
+Expected<SignalDecoderStatus> ServerImpl::signal_decoder_status(engine::VrxId vrx) {
+    if (const auto slot = signal_slots_.find(vrx.value); slot != signal_slots_.end()) {
+        return slot->second.run->status();
+    }
+    if (const auto known = engine_.vrx_status(vrx); !known) {
+        return std::unexpected(known.error());
+    }
+    return SignalDecoderStatus{};
+}
+
+void ServerImpl::follow_signal_decoder(engine::VrxId vrx) {
+    const auto slot = signal_slots_.find(vrx.value);
+    if (slot == signal_slots_.end() || slot->second.tap == 0) {
+        return;
+    }
+    const auto status = engine_.vrx_status(vrx);
+    if (!status) {
+        return;
+    }
+    SignalDecoderRun& run = *slot->second.run;
+    const dsp::Hertz center = status->params.center;
+    std::string why = signal_decoder_out_of_span(run.info(), center, engine_.info().source_rate);
+    if (why.empty()) {
+        // Nothing moves, and the decoder hears of nothing, when the retune was
+        // of the filter alone.
+        static_cast<void>(engine_.retune_wideband_tap(slot->second.tap, center));
+    }
+    run.set_blocked(std::move(why));
+}
+
+void ServerImpl::end_signal_decoder(engine::VrxId vrx) {
+    const auto slot = signal_slots_.find(vrx.value);
+    if (slot == signal_slots_.end()) {
+        return;
+    }
+    if (slot->second.tap != 0) {
+        // Refused only when the source closed and took the tap with it.
+        static_cast<void>(engine_.detach_wideband_tap(slot->second.tap));
+    }
+    slot->second.run->request_stop();
+    signal_retiring_.push_back({vrx.value, std::move(slot->second.run)});
+    signal_slots_.erase(slot);
+}
+
+void ServerImpl::reap_signal_decoders() {
+    for (auto& [vrx, slot] : signal_slots_) {
+        if (slot.tap != 0 && slot.run->finished()) {
+            static_cast<void>(engine_.detach_wideband_tap(slot.tap));
+            slot.tap = 0;
+        }
+    }
+    std::erase_if(signal_retiring_, [this](const RetiringSignal& entry) {
+        if (const auto route = audio_routes_.find(entry.vrx); route != audio_routes_.end()) {
+            const std::scoped_lock owned(route->second->lock);
+            if (route->second->signal == entry.run) {
+                if (entry.run->audible()) {
+                    return false;
+                }
+                const auto next = signal_slots_.find(entry.vrx);
+                route->second->signal =
+                    next == signal_slots_.end() ? nullptr : next->second.run;
+            }
+        }
+        return entry.run->finished();
+    });
+}
+
 void ServerImpl::release_source_state(kj::StringPtr reason) {
+    while (!signal_slots_.empty()) {
+        end_signal_decoder(engine::VrxId{signal_slots_.begin()->first});
+    }
+
     // Audio first, because it is the only one of the four that tells the
     // client. A subscriber holding an AudioSubscription hears the stream end
     // with this reason in it; a spectrum or passband subscriber finds out by
@@ -8941,6 +9240,7 @@ Status ServerImpl::after_vrx_retuned(engine::VrxId vrx, const engine::VrxParams&
 
     // And a P25 receiver's voice, which is a decoder in an audio route.
     reset_audio_for_vrx(vrx, status->tuning_epoch);
+    follow_signal_decoder(vrx);
 
     emit_plugin_event(vrx_event(RV_ENGINE_EVENT_VRX_CHANGED, vrx), vrx);
     announce_vrx_changed(vrx);
@@ -9953,6 +10253,15 @@ void ServerImpl::stop() {
     passband_sinks_.clear();
     passband_nodes_.clear();
 
+    // Every signal decoder: the taps first, then the audio routes below let go
+    // of theirs, then each plugin is waited for.
+    for (auto& [vrx, slot] : signal_slots_) {
+        if (slot.tap != 0) {
+            static_cast<void>(engine_.detach_wideband_tap(slot.tap));
+        }
+        slot.run->request_stop();
+    }
+
     // The same, for every receiver this server was carrying audio from. Each
     // route's owner is cleared under its own lock, which is what makes a
     // sink call already inside on_audio_chunk finish before this returns.
@@ -9965,8 +10274,11 @@ void ServerImpl::stop() {
         entry.second->tap = nullptr;
         entry.second->tap_work = nullptr;
         entry.second->tap_lane = nullptr;
+        entry.second->signal = nullptr;
     }
     audio_routes_.clear();
+    signal_slots_.clear();
+    signal_retiring_.clear();
 
     // Every tap inert, under its own lock, so a chunk already being segmented
     // on a lane finishes before this returns and a later one finds null.

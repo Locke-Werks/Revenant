@@ -1723,6 +1723,61 @@ struct VocoderPlugins {
     std::vector<VocoderPluginFile> files;
 };
 
+// Signal decoder plugins, and what one is doing on a receiver. The schema's
+// SignalDecoderPlugins and SignalDecoderStatus say what each field means;
+// core/decode/signal_decoder_plugin.h is the loader.
+struct SignalDecoderFile {
+    std::string file;
+    bool loaded = false;
+    std::string refusal;
+    std::string detail;
+    std::string name;
+    std::string version;
+    std::vector<std::string> modes;
+    double bandwidth_hz = 0.0;
+    double min_sample_rate = 0.0;
+    double preferred_sample_rate = 0.0;
+    double max_sample_rate = 0.0;
+};
+
+struct SignalDecoderPlugins {
+    bool scanned = false;
+    std::string directory;
+    bool directory_present = false;
+    std::string status;
+    std::vector<SignalDecoderFile> files;
+};
+
+struct SignalDecoderProgram {
+    std::uint32_t id = 0;
+    std::string name;
+
+    friend bool operator==(const SignalDecoderProgram&, const SignalDecoderProgram&) = default;
+};
+
+struct SignalDecoderStatus {
+    bool on = false;
+    std::string plugin;
+    bool locked = false;
+    bool audible = false;
+    float quality = -1.0F;
+    std::vector<SignalDecoderProgram> programs;
+    std::optional<std::uint32_t> program;
+    std::string station;
+    std::string slogan;
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string genre;
+    std::string message;
+    std::string note;
+    std::string fault;
+    double sample_rate = 0.0;
+    std::uint64_t blocks_dropped = 0;
+
+    friend bool operator==(const SignalDecoderStatus&, const SignalDecoderStatus&) = default;
+};
+
 // The engine plugins the engine found at startup. The schema's EnginePlugins
 // says what each field means; core/plugin/engine_plugin.h is the loader.
 struct EnginePluginFile {

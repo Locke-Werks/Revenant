@@ -42,6 +42,8 @@ public:
     std::vector<rpc::DecoderInfo> decoder_list;
     rpc::VocoderPlugins vocoders;
     rpc::EnginePlugins plugins;
+    rpc::SignalDecoderPlugins signal_plugins;
+    std::map<std::uint64_t, rpc::SignalDecoderStatus> signal_statuses;
     rpc::TrunkStatusInfo trunk;
     rpc::TrunkRuleSet trunk_rules;
     rpc::CaptureCatalog catalog;
@@ -315,6 +317,50 @@ public:
     Expected<rpc::EnginePlugins> engine_plugins() override
     {
         return answer("engine_plugins", plugins);
+    }
+    Expected<rpc::SignalDecoderPlugins> signal_decoders() override
+    {
+        return answer("signal_decoders", signal_plugins);
+    }
+    Expected<rpc::SignalDecoderStatus> set_signal_decoder(std::uint64_t vrx, bool on,
+                                                          const std::string& plugin) override
+    {
+        note("set_signal_decoder", vrx, on, plugin);
+        if (!receivers.contains(vrx)) {
+            return fail("no such receiver");
+        }
+        if (auto wrong = refusal("set_signal_decoder")) {
+            return std::unexpected(*wrong);
+        }
+        rpc::SignalDecoderStatus status;
+        status.on = on;
+        if (on) {
+            status.plugin = plugin;
+        }
+        signal_statuses[vrx] = status;
+        return status;
+    }
+    Status select_signal_program(std::uint64_t vrx, std::uint32_t program) override
+    {
+        note("select_signal_program", vrx, program);
+        const auto it = signal_statuses.find(vrx);
+        if (it == signal_statuses.end() || !it->second.on) {
+            return fail("this receiver has no signal decoder on");
+        }
+        if (auto wrong = refusal("select_signal_program")) {
+            return std::unexpected(*wrong);
+        }
+        it->second.program = program;
+        return {};
+    }
+    Expected<rpc::SignalDecoderStatus> signal_decoder_status(std::uint64_t vrx) override
+    {
+        if (!receivers.contains(vrx)) {
+            return fail("no such receiver");
+        }
+        const auto it = signal_statuses.find(vrx);
+        return answer("signal_decoder_status",
+                      it == signal_statuses.end() ? rpc::SignalDecoderStatus{} : it->second);
     }
 
     Status set_trunk_follow(std::uint64_t vrx, bool on, std::uint32_t most) override

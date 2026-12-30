@@ -28,6 +28,7 @@
 
 #include "core/decode/rds_bits.h"
 #include "core/decode/rds_groups.h"
+#include "core/decode/signal_decoder_plugin.h"
 #include "core/decode/vocoder_plugin.h"
 #include "core/plugin/engine_plugin.h"
 #include "core/detect/detector.h"
@@ -300,6 +301,13 @@ void write_decoder_info(schema::DecoderInfo::Builder out, std::string_view name,
 // The scan the engine process took at startup, or `scanned` false for null.
 void write_vocoder_plugins(schema::VocoderPlugins::Builder out,
                            const decode::VocoderPluginSet* set);
+
+// The signal decoder scan, or `scanned` false for null.
+void write_signal_decoder_plugins(schema::SignalDecoderPlugins::Builder out,
+                                  const decode::SignalDecoderSet* set);
+
+void write_signal_decoder_status(schema::SignalDecoderStatus::Builder out,
+                                 const SignalDecoderStatus& status);
 
 // The engine plugin scan, or `scanned` false for null. `running` is indexed
 // like set->modules(), which is the loaded reports in order.

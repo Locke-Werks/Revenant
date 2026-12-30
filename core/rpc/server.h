@@ -163,6 +163,7 @@
 #include "core/transcribe/transcriber.h"
 
 namespace revenant::decode {
+class SignalDecoderSet;
 class VocoderPluginSet;
 }
 
@@ -231,6 +232,11 @@ struct ServerOptions {
     // is unmapped when the set goes. Null is a host that did not scan, which
     // the call reports as unscanned rather than as an empty folder.
     const decode::VocoderPluginSet* vocoders = nullptr;
+
+    // The signal decoder plugins the engine process scanned at startup, under
+    // the same lifetime rule. Null serves none, and Session.signalDecoders
+    // reports it as unscanned.
+    const decode::SignalDecoderSet* signal_decoders = nullptr;
 
     // The engine plugins the engine process scanned at startup, under the
     // same lifetime rule as vocoders. The server runs each one that loaded,

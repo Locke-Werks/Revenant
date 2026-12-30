@@ -1564,6 +1564,11 @@ public:
     [[nodiscard]] Expected<std::vector<DecoderInfo>> decoders() override;
     [[nodiscard]] Expected<VocoderPlugins> vocoder_plugins() override;
     [[nodiscard]] Expected<EnginePlugins> engine_plugins() override;
+    [[nodiscard]] Expected<SignalDecoderPlugins> signal_decoders() override;
+    [[nodiscard]] Expected<SignalDecoderStatus> set_signal_decoder(
+        std::uint64_t vrx, bool on, const std::string& plugin) override;
+    [[nodiscard]] Status select_signal_program(std::uint64_t vrx, std::uint32_t program) override;
+    [[nodiscard]] Expected<SignalDecoderStatus> signal_decoder_status(std::uint64_t vrx) override;
     // P25 trunk following.
     [[nodiscard]] Status set_trunk_follow(std::uint64_t vrx, bool on,
                                           std::uint32_t max_followers) override;
@@ -3124,6 +3129,100 @@ Expected<EnginePlugins> ClientImpl::engine_plugins() {
             return out;
         });
     }, kSlowCallDeadline);
+}
+
+// Signal decoder plugins.
+namespace {
+
+[[nodiscard]] SignalDecoderStatus read_signal_decoder_status(
+    schema::SignalDecoderStatus::Reader in) {
+    SignalDecoderStatus out;
+    out.on = in.getOn();
+    out.plugin = read_text(in.getPlugin());
+    out.locked = in.getLocked();
+    out.audible = in.getAudible();
+    out.quality = in.getQuality();
+    for (const auto row : in.getPrograms()) {
+        out.programs.push_back(SignalDecoderProgram{row.getId(), read_text(row.getName())});
+    }
+    if (in.getHasProgram()) {
+        out.program = in.getProgram();
+    }
+    out.station = read_text(in.getStation());
+    out.slogan = read_text(in.getSlogan());
+    out.title = read_text(in.getTitle());
+    out.artist = read_text(in.getArtist());
+    out.album = read_text(in.getAlbum());
+    out.genre = read_text(in.getGenre());
+    out.message = read_text(in.getMessage());
+    out.note = read_text(in.getNote());
+    out.fault = read_text(in.getFault());
+    out.sample_rate = in.getSampleRate();
+    out.blocks_dropped = in.getBlocksDropped();
+    return out;
+}
+
+}  // namespace
+
+Expected<SignalDecoderPlugins> ClientImpl::signal_decoders() {
+    return on_loop("signalDecoders", [](LoopState& state) {
+        return state.session.signalDecodersRequest().send().then([](auto&& response) {
+            const auto in = response.getPlugins();
+            SignalDecoderPlugins out;
+            out.scanned = in.getScanned();
+            out.directory = read_text(in.getDirectory());
+            out.directory_present = in.getDirectoryPresent();
+            out.status = read_text(in.getStatus());
+            for (const auto row : in.getFiles()) {
+                SignalDecoderFile file;
+                file.file = read_text(row.getFile());
+                file.loaded = row.getLoaded();
+                file.refusal = read_text(row.getRefusal());
+                file.detail = read_text(row.getDetail());
+                file.name = read_text(row.getName());
+                file.version = read_text(row.getVersion());
+                for (const auto mode : row.getModes()) {
+                    file.modes.push_back(read_text(mode));
+                }
+                file.bandwidth_hz = row.getBandwidthHz();
+                file.min_sample_rate = row.getMinSampleRate();
+                file.preferred_sample_rate = row.getPreferredSampleRate();
+                file.max_sample_rate = row.getMaxSampleRate();
+                out.files.push_back(std::move(file));
+            }
+            return out;
+        });
+    }, kSlowCallDeadline);
+}
+
+Expected<SignalDecoderStatus> ClientImpl::set_signal_decoder(std::uint64_t vrx, bool on,
+                                                             const std::string& plugin) {
+    return on_loop("setSignalDecoder", [vrx, on, plugin](LoopState& state) {
+        auto request = state.session.setSignalDecoderRequest();
+        request.setVrx(vrx);
+        request.setOn(on);
+        request.setPlugin(plugin.c_str());
+        return request.send().then(
+            [](auto&& response) { return read_signal_decoder_status(response.getStatus()); });
+    }, kSlowCallDeadline);
+}
+
+Status ClientImpl::select_signal_program(std::uint64_t vrx, std::uint32_t program) {
+    return on_loop("selectSignalProgram", [vrx, program](LoopState& state) {
+        auto request = state.session.selectSignalProgramRequest();
+        request.setVrx(vrx);
+        request.setProgram(program);
+        return request.send().ignoreResult();
+    });
+}
+
+Expected<SignalDecoderStatus> ClientImpl::signal_decoder_status(std::uint64_t vrx) {
+    return on_loop("signalDecoderStatus", [vrx](LoopState& state) {
+        auto request = state.session.signalDecoderStatusRequest();
+        request.setVrx(vrx);
+        return request.send().then(
+            [](auto&& response) { return read_signal_decoder_status(response.getStatus()); });
+    });
 }
 
 // P25 trunk following.

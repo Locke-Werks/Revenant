@@ -1205,4 +1205,69 @@ void write_vocoder_plugins(schema::VocoderPlugins::Builder out,
     }
 }
 
+void write_signal_decoder_plugins(schema::SignalDecoderPlugins::Builder out,
+                                  const decode::SignalDecoderSet* set) {
+    if (set == nullptr) {
+        out.setScanned(false);
+        return;
+    }
+    out.setScanned(true);
+    out.setDirectory(path_text(set->directory()));
+    out.setDirectoryPresent(set->directory_present());
+    out.setStatus(set->status_line());
+
+    const auto reports = set->reports();
+    auto files = out.initFiles(static_cast<unsigned>(reports.size()));
+    for (unsigned i = 0; i < files.size(); ++i) {
+        const decode::SignalDecoderReport& report = reports[i];
+        auto file = files[i];
+        file.setFile(path_text(report.path.filename()));
+        file.setLoaded(report.loaded);
+        file.setRefusal(std::string(decode::plugin_refusal_name(report.refusal)));
+        file.setDetail(report.detail);
+        if (!report.info) {
+            continue;
+        }
+
+        const decode::SignalDecoderInfo& info = *report.info;
+        file.setName(info.name);
+        file.setVersion(info.version);
+        auto modes = file.initModes(static_cast<unsigned>(info.modes.size()));
+        for (unsigned j = 0; j < modes.size(); ++j) {
+            modes.set(j, info.modes[j].c_str());
+        }
+        file.setBandwidthHz(info.bandwidth_hz);
+        file.setMinSampleRate(info.min_rate);
+        file.setPreferredSampleRate(info.preferred_rate);
+        file.setMaxSampleRate(info.max_rate);
+    }
+}
+
+void write_signal_decoder_status(schema::SignalDecoderStatus::Builder out,
+                                 const SignalDecoderStatus& status) {
+    out.setOn(status.on);
+    out.setPlugin(status.plugin);
+    out.setLocked(status.locked);
+    out.setAudible(status.audible);
+    out.setQuality(status.quality);
+    auto programs = out.initPrograms(static_cast<unsigned>(status.programs.size()));
+    for (unsigned i = 0; i < programs.size(); ++i) {
+        programs[i].setId(status.programs[i].id);
+        programs[i].setName(status.programs[i].name);
+    }
+    out.setHasProgram(status.program.has_value());
+    out.setProgram(status.program.value_or(0));
+    out.setStation(status.station);
+    out.setSlogan(status.slogan);
+    out.setTitle(status.title);
+    out.setArtist(status.artist);
+    out.setAlbum(status.album);
+    out.setGenre(status.genre);
+    out.setMessage(status.message);
+    out.setNote(status.note);
+    out.setFault(status.fault);
+    out.setSampleRate(status.sample_rate);
+    out.setBlocksDropped(status.blocks_dropped);
+}
+
 }  // namespace revenant::rpc

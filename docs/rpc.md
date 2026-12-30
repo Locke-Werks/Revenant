@@ -1269,6 +1269,34 @@ with its last page, message or line still open and reads it arriving ahead of
 `ended()`. P25, TETRA, AX.25 and M17 hold nothing a client could read at the
 end of a stream, and a flush of one appends nothing.
 
+### Signal decoder plugins, per receiver
+
+A signal decoder plugin reads the source's samples around a receiver, wider
+than its channel, and gives back audio, programs to choose from and text.
+`core/decode/signal_decoder_abi.h` is the contract. Four calls carry it, since
+2026-12-30:
+
+- `Session.signalDecoders` reports what the engine found at startup in the
+  `signal-decoders` folder beside it, a row per file, with the reason for any
+  refusal and what each loaded plugin declared.
+- `Session.setSignalDecoder` turns one on or off for a receiver and answers
+  with its status. An empty name takes the first plugin that serves the
+  receiver's mode. It is refused in words when the plugin cannot run there.
+- `Session.selectSignalProgram` picks a program by an id from the status.
+- `Session.signalDecoderStatus` is a poll, twice a second at the most. Nothing
+  is pushed. A receiver with no decoder on answers with `on` false, and `fault`
+  says why the last one ended if it ended by itself.
+
+While a decoder has audio, `subscribeAudio` on that receiver carries it in
+place of the receiver's own, and goes back when it has none. The rate and
+channels of the subscription do not change, and only `audible` in the status
+says which one is heard. Recordings, RDS and every other decoder go on reading
+the receiver itself.
+
+The calls are additions, methods @51 to @54. A client older than them never
+notices, and hears the decoder's audio when one is on. An engine older than
+them refuses each as unimplemented.
+
 ### The front end can be pointed somewhere else
 
 `Session::setSourceCenter` retunes the source and answers with the centre the
@@ -2271,7 +2299,7 @@ phone gateway's event loop included.
 | --- | --- |
 | Everything not listed below (`rpc::kCallDeadline`) | 5 s |
 | `add_vrx`, `set_calibration`: they wait on a GPU that may be busy with speech to text (`rpc::kGpuCallDeadline`) | 15 s |
-| `list_sources`, `open_source`, `close_source`, `set_transcription`, `capture_catalog`, `capture_search`, `capture_occupancy`, `start_timeshift_replay`, `vocoder_plugins`, `engine_plugins`, `set_plugin_receivers`, `subscribe_decoded`, `subscribe_wideband_decoded` (`rpc::kSlowCallDeadline`) | 60 s |
+| `list_sources`, `open_source`, `close_source`, `set_transcription`, `capture_catalog`, `capture_search`, `capture_occupancy`, `start_timeshift_replay`, `vocoder_plugins`, `engine_plugins`, `signal_decoders`, `set_signal_decoder`, `set_plugin_receivers`, `subscribe_decoded`, `subscribe_wideband_decoded` (`rpc::kSlowCallDeadline`) | 60 s |
 | Periodic polls, by the caller's choice (`rpc::kPollDeadline`) | 2 s |
 
 How it works: `on_loop` races the call's promise against the loop's timer with

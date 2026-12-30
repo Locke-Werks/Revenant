@@ -196,6 +196,9 @@ struct HarnessOptions {
     // it alive past the harness.
     const decode::VocoderPluginSet* vocoders = nullptr;
 
+    // ServerOptions::signal_decoders, on the same terms.
+    const decode::SignalDecoderSet* signal_decoders = nullptr;
+
     // ServerOptions::engine_plugins and plugin_log, passed through, under the
     // same ownership rule.
     const plugin::EnginePluginSet* engine_plugins = nullptr;

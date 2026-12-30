@@ -97,6 +97,7 @@ Status Harness::open(const HarnessOptions& options) {
     server_options.token.assign(token.begin(), token.end());
     server_options.port = options.port;
     server_options.vocoders = options.vocoders;
+    server_options.signal_decoders = options.signal_decoders;
     server_options.engine_plugins = options.engine_plugins;
     server_options.plugin_log = options.plugin_log;
     server_options.transcribe_prepare = options.transcribe_prepare;

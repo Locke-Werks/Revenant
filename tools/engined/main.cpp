@@ -122,6 +122,7 @@
 
 #include "core/capture/limits.h"
 #include "core/dsp/types.h"
+#include "core/decode/signal_decoder_plugin.h"
 #include "core/decode/vocoder_plugin.h"
 #include "core/engine/engine.h"
 #include "core/plugin/engine_plugin.h"
@@ -1307,6 +1308,9 @@ void print_engine_block(const engine::Engine& eng)
     // refused is in the set and printed below.
     const decode::VocoderPluginSet vocoders = decode::scan_vocoder_plugins({});
 
+    // The signal decoder plugins, on the same terms.
+    const decode::SignalDecoderSet signal_decoders = decode::scan_signal_decoders({});
+
     // The engine plugins, on the same terms and for the same reason declared
     // here: the server runs them, and their code must stay mapped until the
     // server has stopped every one.
@@ -1319,6 +1323,7 @@ void print_engine_block(const engine::Engine& eng)
 
     rpc::ServerOptions server_options;
     server_options.vocoders = &vocoders;
+    server_options.signal_decoders = &signal_decoders;
     server_options.engine_plugins = &engine_plugins;
 
     // A plugin logs from its own thread, so one line at a time.
@@ -1368,6 +1373,10 @@ void print_engine_block(const engine::Engine& eng)
     std::println("vocoders        {}", vocoders.status_line());
     // The loader's sentence per file, which names the file itself.
     for (const decode::VocoderPluginReport& report : vocoders.reports()) {
+        std::println("                {}", report.detail);
+    }
+    std::println("signal decoders {}", signal_decoders.status_line());
+    for (const decode::SignalDecoderReport& report : signal_decoders.reports()) {
         std::println("                {}", report.detail);
     }
     std::println("plugins         {}", engine_plugins.status_line());

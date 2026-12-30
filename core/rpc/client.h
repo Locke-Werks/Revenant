@@ -68,6 +68,7 @@ namespace revenant::rpc {
 // (list_sources paying a libusb timeout per absent dongle, open_source and close_source on a slow dongle, set_transcription loading a
 // model, the capture catalog, search and occupancy reads over a long
 // recording, start_timeshift_replay, the vocoder and engine plugin scans,
+// signal_decoders, set_signal_decoder, which may start a plugin,
 // set_plugin_receivers, and subscribe_decoded and its wideband twin, which may
 // load a vocoder plugin the first time) get kSlowCallDeadline. add_vrx and
 // set_calibration wait on a GPU that may be busy with speech to text and get
@@ -707,6 +708,17 @@ public:
     // The engine plugins the engine found when it started, under the same
     // rule for an older engine.
     [[nodiscard]] virtual Expected<EnginePlugins> engine_plugins() = 0;
+
+    // Signal decoder plugins, Session.signalDecoders and the three beside it.
+    // An older engine refuses each as unimplemented. set_signal_decoder with an
+    // empty plugin takes the first that serves the receiver's mode.
+    [[nodiscard]] virtual Expected<SignalDecoderPlugins> signal_decoders() = 0;
+    [[nodiscard]] virtual Expected<SignalDecoderStatus> set_signal_decoder(
+        std::uint64_t vrx, bool on, const std::string& plugin) = 0;
+    [[nodiscard]] virtual Status select_signal_program(std::uint64_t vrx,
+                                                       std::uint32_t program) = 0;
+    [[nodiscard]] virtual Expected<SignalDecoderStatus> signal_decoder_status(
+        std::uint64_t vrx) = 0;
 
     // P25 trunk following, Session.setTrunkFollow and the two beside it.
     // max_followers zero keeps the engine's current count.

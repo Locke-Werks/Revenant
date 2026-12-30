@@ -65,6 +65,7 @@ if(TARGET revenant_rpc_server)
         test_rpc_transcribe.cpp
         test_rpc_voice.cpp
         test_plugin_voice.cpp
+        test_plugin_signal_audio.cpp
     )
 
     target_link_libraries(revenant_rpc_tests PRIVATE
@@ -117,6 +118,20 @@ inline constexpr const char* kRpcTestEnginePluginOldAbi = R"($<TARGET_FILE:rv_te
             "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
         add_dependencies(revenant_rpc_tests rv_test_engine_plugin_good
                          rv_test_engine_plugin_oldabi)
+    endif()
+
+    # A signal decoder plugin on a live engine, against the fixtures
+    # tests/plugin builds. Their paths come in the header generated there.
+    if(TARGET revenant_signal_decoder_fixture_paths)
+        target_sources(revenant_rpc_tests PRIVATE test_rpc_signal_decoder.cpp)
+        target_link_libraries(revenant_rpc_tests PRIVATE revenant_signal_decoder_fixture_paths)
+        add_dependencies(revenant_rpc_tests
+            rv_test_signal_decoder_good
+            rv_test_signal_decoder_oldabi
+            rv_test_signal_decoder_refuse
+            rv_test_signal_decoder_slow
+            rv_test_signal_decoder_fails
+            rv_test_signal_decoder_toofast)
     endif()
 
     # One detection per talker on tools/siggen/voice.h's scene, and what the
