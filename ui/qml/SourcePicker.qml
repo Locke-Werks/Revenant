@@ -762,6 +762,110 @@ ColumnLayout {
         }
     }
 
+    // The signal decoders the engine loaded when it started, each with the
+    // modes it reads, and every file it refused, with the reason. Laid out
+    // like the vocoders above. Shown only when the engine reports a scan, so
+    // an older engine has no line here.
+    ColumnLayout {
+        id: signalDecoders
+
+        property bool expanded: false
+
+        Layout.fillWidth: true
+        spacing: 4
+        visible: engineLink.connected && engineLink.signalDecoderPluginStatus.length > 0
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            RButton {
+                flat: true
+                ink: Theme.inkDim
+                text: "signal decoders"
+                iconName: signalDecoders.expanded ? "chevron-down" : "chevron-right"
+                label: "signal decoders"
+                onClicked: signalDecoders.expanded = !signalDecoders.expanded
+            }
+
+            Label {
+                Layout.minimumWidth: 0
+                Layout.fillWidth: true
+                text: engineLink.signalDecoderPluginCount > 0
+                      ? engineLink.signalDecoderPluginCount + " loaded  \u00b7  "
+                        + engineLink.signalDecoderPluginStatus
+                      : engineLink.signalDecoderPluginStatus
+                color: engineLink.signalDecoderPluginCount > 0 ? Theme.ink : Theme.inkDim
+                font.pixelSize: Theme.sizeSmall
+                elide: Text.ElideRight
+            }
+        }
+
+        // The whole line, wrapped, once opened: it names the folder.
+        Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            visible: signalDecoders.expanded
+            text: engineLink.signalDecoderPluginStatus
+            color: Theme.inkDim
+            font.pixelSize: Theme.sizeSmall
+            wrapMode: Text.WrapAnywhere
+        }
+
+        Repeater {
+            model: signalDecoders.expanded ? engineLink.signalDecoderPluginFiles : []
+
+            ColumnLayout {
+                id: signalDecoderFile
+
+                required property var modelData
+
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: signalDecoderFile.modelData.file + "  \u00b7  "
+                          + (signalDecoderFile.modelData.loaded
+                             ? "loaded" : signalDecoderFile.modelData.refusal)
+                    color: signalDecoderFile.modelData.loaded ? Theme.ink : Theme.inkWarn
+                    font.pixelSize: Theme.sizeSmall
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                // What the plugin called itself, and the modes it reads.
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: signalDecoderFile.modelData.loaded
+                    leftPadding: 12
+                    text: signalDecoderFile.modelData.name
+                          + (signalDecoderFile.modelData.version.length > 0
+                             ? " " + signalDecoderFile.modelData.version : "")
+                          + ", " + signalDecoderFile.modelData.serves
+                    color: Theme.ink
+                    font.family: Theme.monoFont
+                    font.pixelSize: Theme.sizeSmall
+                    elide: Text.ElideRight
+                }
+
+                // The loader's sentence, which says what to do about a refusal.
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    visible: !signalDecoderFile.modelData.loaded
+                    leftPadding: 12
+                    text: signalDecoderFile.modelData.detail
+                    color: Theme.inkDim
+                    font.pixelSize: Theme.sizeSmall
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
     // What the last open or close said when it refused. Its own row rather
     // than beside the button, because a registry refusal names the backends
     // it does know and that sentence is longer than a status strip.

@@ -12,7 +12,8 @@
 // USAGE
 //
 //   revenant-ui [address] [port] [--every-nth N] [--smoke-seconds N]
-//               [--receiver FREQ:MODE ...] [--decode NAME] [--rds] [--auto-dv]
+//               [--receiver FREQ:MODE ...] [--decode NAME] [--rds]
+//               [--signal-decoder] [--auto-dv]
 //               [--auto-voice]
 //               [--grab-receivers FILE] [--palette QUERY] [--keymap]
 //               [--grab-main FILE] [--frame-stats FILE] [--maximise]
@@ -56,7 +57,8 @@
 // rack is photographed. --decode names a decoder to attach to the first,
 // or auto, and switches decoding on. --rds switches the RDS section on for
 // the first, which on a wfm one raises it to the composite rate as the switch
-// in the window does. --auto-dv turns the rack's auto DV switch on, so a
+// in the window does. --signal-decoder turns the first one's signal decoder
+// plugin on, once the engine says one reads its mode. --auto-dv turns the rack's auto DV switch on, so a
 // measured run carries the receivers it opens, and --auto-voice does the same
 // for auto voice. --grab-receivers pops the
 // receivers out of the main window, where a smoke run otherwise leaves them docked, and writes the
@@ -247,7 +249,8 @@ void filter_accessibility_update(QAccessibleEvent* event)
 // USAGE at the top of this file, for --help and an unknown option.
 constexpr const char* kUsage =
     "usage: revenant-ui [address] [port] [--every-nth N] [--smoke-seconds N]\n"
-    "                   [--receiver FREQ:MODE ...] [--decode NAME] [--rds] [--auto-dv]\n"
+    "                   [--receiver FREQ:MODE ...] [--decode NAME] [--rds]\n"
+    "                   [--signal-decoder] [--auto-dv]\n"
     "                   [--auto-voice]\n"
     "                   [--grab-receivers FILE] [--grab-main FILE] [--grab-size WxH]\n"
     "                   [--palette QUERY] [--keymap] [--frame-stats FILE] [--maximise]\n"
@@ -614,6 +617,7 @@ int main(int argc, char* argv[])
     QStringList startup_receivers;
     QString startup_decoder;
     bool startup_rds = false;
+    bool startup_signal_decoder = false;
     bool startup_auto_dv = false;
     bool startup_auto_voice = false;
     QString grab_receivers;
@@ -662,6 +666,10 @@ int main(int argc, char* argv[])
         }
         if (args[i] == QStringLiteral("--rds")) {
             startup_rds = true;
+            continue;
+        }
+        if (args[i] == QStringLiteral("--signal-decoder")) {
+            startup_signal_decoder = true;
             continue;
         }
         if (args[i] == QStringLiteral("--auto-dv")) {
@@ -995,6 +1003,20 @@ int main(int argc, char* argv[])
     // stay what they asked for.
     if (startup_rds || !smoke) {
         link.setRdsWanted(true);
+    }
+    // Not sticky, unlike RDS: the switch is the receiver's and exists once the
+    // engine has said a plugin reads its mode. Pressed once, so a decoder that
+    // ends by itself stays off with its reason showing.
+    if (startup_signal_decoder) {
+        QObject::connect(
+            &link, &revenant::ui::EngineLink::signalDecoderChanged, &link,
+            [&link, pressed = false]() mutable {
+                if (!pressed && link.signalDecoderAvailable()) {
+                    pressed = true;
+                    link.setSignalDecoderOn(true);
+                }
+            },
+            Qt::QueuedConnection);
     }
     if (startup_auto_dv) {
         link.setAutoDv(true);

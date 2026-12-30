@@ -180,6 +180,7 @@
 #include "models/receiver_scroll.h"
 #include "models/receiver_tuning.h"
 #include "models/scroll_tune.h"
+#include "models/signal_decoder.h"
 #include "models/span_view.h"
 #include "models/capture_note.h"
 #include "models/front_end_note.h"
@@ -1706,6 +1707,51 @@ class EngineLink : public QObject {
     Q_PROPERTY(QVariantList pluginFiles READ pluginFiles NOTIFY pluginsChanged)
     Q_PROPERTY(int pluginCount READ pluginCount NOTIFY pluginsChanged)
 
+    // The signal decoder plugins the engine loaded at startup, read once per
+    // connection. signalDecoderPluginStatus is the loader's one line, and
+    // empty when the engine did not scan or is older than the call.
+    // signalDecoderPluginFiles is one map per .dll the engine looked at: file,
+    // name, version, loaded, refusal, detail and serves, a line of the modes
+    // it reads. signalDecoderPluginCount is the plugins loaded.
+    Q_PROPERTY(QString signalDecoderPluginStatus READ signalDecoderPluginStatus
+                   NOTIFY signalDecoderPluginsChanged)
+    Q_PROPERTY(QVariantList signalDecoderPluginFiles READ signalDecoderPluginFiles
+                   NOTIFY signalDecoderPluginsChanged)
+    Q_PROPERTY(int signalDecoderPluginCount READ signalDecoderPluginCount
+                   NOTIFY signalDecoderPluginsChanged)
+
+    // The signal decoder on the pane's receiver, models/signal_decoder.h.
+    // Available when a loaded plugin reads the receiver's mode and the
+    // receiver is not on the time-shift replay; everything else is empty when
+    // it is not. The switch belongs to the receiver and stays with it across a
+    // rebuild and a reconnection. signalDecoderQuality is 0 to 1, negative for
+    // none. signalDecoderPrograms is a list of {id, name}, the name being
+    // "Program <id>" until the signal has given one, and
+    // signalDecoderProgramIndex is where the current one is in it, or -1.
+    // signalDecoderFault is why the decoder went off by itself, or why a
+    // program was refused.
+    Q_PROPERTY(bool signalDecoderAvailable READ signalDecoderAvailable NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderName READ signalDecoderName NOTIFY signalDecoderChanged)
+    Q_PROPERTY(bool signalDecoderOn READ signalDecoderOn WRITE setSignalDecoderOn
+                   NOTIFY signalDecoderChanged)
+    Q_PROPERTY(bool signalDecoderLocked READ signalDecoderLocked NOTIFY signalDecoderChanged)
+    Q_PROPERTY(bool signalDecoderAudible READ signalDecoderAudible NOTIFY signalDecoderChanged)
+    Q_PROPERTY(double signalDecoderQuality READ signalDecoderQuality NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderLockText READ signalDecoderLockText
+                   NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderLockDetail READ signalDecoderLockDetail
+                   NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QVariantList signalDecoderPrograms READ signalDecoderPrograms
+                   NOTIFY signalDecoderProgramsChanged)
+    Q_PROPERTY(int signalDecoderProgramIndex READ signalDecoderProgramIndex
+                   NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderStation READ signalDecoderStation NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderTitle READ signalDecoderTitle NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderArtist READ signalDecoderArtist NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderTrack READ signalDecoderTrack NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderNote READ signalDecoderNote NOTIFY signalDecoderChanged)
+    Q_PROPERTY(QString signalDecoderFault READ signalDecoderFault NOTIFY signalDecoderChanged)
+
     Q_PROPERTY(bool decodeWanted READ decodeWanted WRITE setDecodeWanted NOTIFY decodeChanged)
 
     // What the menu shows, which is the operator's pick when this receiver
@@ -3102,6 +3148,51 @@ public:
     [[nodiscard]] QVariantList pluginFiles() const;
     [[nodiscard]] int pluginCount() const;
 
+    // Signal decoder plugins. Implemented in ui/models/signal_decoder_link.cpp.
+    [[nodiscard]] QString signalDecoderPluginStatus() const;
+    [[nodiscard]] QVariantList signalDecoderPluginFiles() const;
+    [[nodiscard]] int signalDecoderPluginCount() const;
+    [[nodiscard]] bool signalDecoderAvailable() const { return signal_view_.available; }
+    [[nodiscard]] QString signalDecoderName() const {
+        return QString::fromStdString(signal_view_.name);
+    }
+    [[nodiscard]] bool signalDecoderOn() const { return signal_view_.on; }
+    void setSignalDecoderOn(bool on);
+    [[nodiscard]] bool signalDecoderLocked() const { return signal_view_.locked; }
+    [[nodiscard]] bool signalDecoderAudible() const { return signal_view_.audible; }
+    [[nodiscard]] double signalDecoderQuality() const {
+        return static_cast<double>(signal_view_.quality);
+    }
+    [[nodiscard]] QString signalDecoderLockText() const {
+        return QString::fromStdString(signal_view_.lock_text);
+    }
+    [[nodiscard]] QString signalDecoderLockDetail() const {
+        return QString::fromStdString(signal_view_.lock_detail);
+    }
+    [[nodiscard]] QVariantList signalDecoderPrograms() const;
+    [[nodiscard]] int signalDecoderProgramIndex() const { return signal_view_.program_index; }
+    [[nodiscard]] QString signalDecoderStation() const {
+        return QString::fromStdString(signal_view_.station);
+    }
+    [[nodiscard]] QString signalDecoderTitle() const {
+        return QString::fromStdString(signal_view_.title);
+    }
+    [[nodiscard]] QString signalDecoderArtist() const {
+        return QString::fromStdString(signal_view_.artist);
+    }
+    [[nodiscard]] QString signalDecoderTrack() const {
+        return QString::fromStdString(signal_view_.track);
+    }
+    [[nodiscard]] QString signalDecoderNote() const {
+        return QString::fromStdString(signal_view_.note);
+    }
+    [[nodiscard]] QString signalDecoderFault() const {
+        return QString::fromStdString(signal_view_.fault);
+    }
+
+    // Picks a program on the pane's receiver by its id in the list above.
+    Q_INVOKABLE void selectSignalProgram(quint32 program);
+
     [[nodiscard]] bool decodeWanted() const { return decode_wanted_.load(); }
     void setDecodeWanted(bool wanted);
 
@@ -3382,6 +3473,13 @@ signals:
     void decodeChanged();
     void vocodersChanged();
     void pluginsChanged();
+
+    // The engine's signal decoder list, the pane's decoder, and that decoder's
+    // list of programs, which has its own so an open menu is not rebuilt each
+    // time a title changes.
+    void signalDecoderPluginsChanged();
+    void signalDecoderChanged();
+    void signalDecoderProgramsChanged();
 
     // The switch, its status, or whether the engine offers it moved.
     void transcriptionChanged();
@@ -5249,6 +5347,53 @@ private:
 
     // Qt thread: takes that answer and notifies pluginsChanged.
     void adopt_plugins();
+
+    // ------------------------------------------------------------------
+    // Signal decoders. Implemented in ui/models/signal_decoder_link.cpp;
+    // models/signal_decoder.h has the rules.
+    // ------------------------------------------------------------------
+
+    // Supervisor thread. The engine's plugins once per connection; then every
+    // switch reconciled against the receivers as they are now, with a status
+    // poll twice a second for those that are on.
+    void poll_signal_decoders();
+    void apply_signal_decoders();
+
+    // Supervisor thread. The connection or the source went, and the decoders
+    // with it. forget_decoded calls it.
+    void forget_signal_decoders();
+    void note_signal_decoders();
+    [[nodiscard]] SignalDecoderLive signal_live(std::uint64_t key) const;
+
+    // Qt thread. The list, then the reports, handed over; and the one place
+    // that posts what is wanted and redraws the pane's view.
+    void adopt_signal_plugins();
+    void adopt_signal_decoders();
+    void refresh_signal_decoders();
+    [[nodiscard]] SignalDecoderChoice* signal_choice(std::uint64_t key);
+
+    // Supervisor thread only.
+    bool signal_plugins_asked_ = false;
+    bool signal_decoders_served_ = false;
+    std::vector<SignalDecoderRun> signal_runs_;
+    std::vector<SignalDecoderReport> noted_signal_reports_;
+    std::chrono::steady_clock::time_point signal_polled_at_{};
+
+    // Between the two, all guarded by decoded_mutex_. The wants are read on
+    // every pass, and decode_work_pending_ is what wakes the supervisor.
+    rpc::SignalDecoderPlugins handover_signal_plugins_;
+    bool has_signal_plugins_handover_ = false;
+    std::vector<SignalDecoderWant> requested_signal_wants_;
+    std::vector<SignalDecoderReport> handover_signal_reports_;
+    bool has_signal_reports_handover_ = false;
+
+    // Qt thread only. The switches by rack key, and what the pane draws.
+    rpc::SignalDecoderPlugins signal_plugins_;
+    std::vector<SignalDecoderChoice> signal_choices_;
+    std::uint64_t signal_serial_ = 0;
+    std::vector<SignalDecoderWant> posted_signal_wants_;
+    std::vector<SignalDecoderReport> signal_reports_;
+    SignalDecoderView signal_view_;
 
     // Supervisor thread. Cancels every decoder subscription this client
     // holds, before its receiver is removed, so the engine's ended() keeps

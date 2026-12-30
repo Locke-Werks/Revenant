@@ -313,6 +313,12 @@ ColumnLayout {
         }
     }
 
+    // A decoder that plays in place of this receiver, where a plugin reads it.
+    SignalDecoderControl {
+        Layout.fillWidth: true
+        visible: pane.shown && engineLink.signalDecoderAvailable
+    }
+
     // The three depths, so the derivation is on screen. The
     // grant is what the engine holds and what the ring is sized
     // from; the last figure is the sink's own buffer, which is

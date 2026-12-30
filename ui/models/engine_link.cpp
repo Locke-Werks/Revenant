@@ -242,6 +242,7 @@ EngineLink::EngineLink(QObject* parent) : QObject(parent)
     // a choice, which is what the per-receiver reconcile is about. Compared
     // before anything is posted; see post_transcribe_wants.
     connect(this, &EngineLink::rackChanged, this, &EngineLink::post_transcribe_wants);
+    connect(this, &EngineLink::rackChanged, this, &EngineLink::refresh_signal_decoders);
     connect(&fake_transcripts_, &QTimer::timeout, this, &EngineLink::feed_fake_transcript);
 
     // What a double click's second press measures its first against.
@@ -449,6 +450,8 @@ void EngineLink::supervise()
             apply_cw_captions();
             poll_vocoder_plugins();
             poll_engine_plugins();
+            poll_signal_decoders();
+            apply_signal_decoders();
             apply_trunk();  // P25 trunk following
             apply_transcription(false);
             apply_vrx_events(false);
@@ -597,6 +600,8 @@ void EngineLink::supervise()
             apply_cw_captions();
             poll_vocoder_plugins();
             poll_engine_plugins();
+            poll_signal_decoders();
+            apply_signal_decoders();
             apply_trunk();  // P25 trunk following
 
             // The probe pass reads the recogniser's status as well, which is

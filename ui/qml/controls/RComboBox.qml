@@ -23,6 +23,8 @@ ComboBox {
 
     contentItem: Text {
         text: control.displayText
+        // Plain, because a list can hold names that came off the air.
+        textFormat: Text.PlainText
         font: control.font
         color: control.enabled ? Theme.ink : Theme.inkOff
         verticalAlignment: Text.AlignVCenter
@@ -62,6 +64,7 @@ ComboBox {
         contentItem: Text {
             text: typeof row.modelData === "string" ? row.modelData
                   : row.modelData[control.textRole]
+            textFormat: Text.PlainText
             font: control.font
             color: control.currentIndex === row.index ? Theme.accent : Theme.ink
             verticalAlignment: Text.AlignVCenter

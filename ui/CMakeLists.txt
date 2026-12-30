@@ -278,6 +278,8 @@ qt_add_executable(revenant_ui
     models/recording_link.h
     models/recording_plan.h
     models/recording_status.h
+    models/signal_decoder.h
+    models/signal_decoder_link.cpp
     models/capture_note.h
     models/capture_browser.h
     models/capture_link.cpp
@@ -398,6 +400,7 @@ qt_add_qml_module(revenant_ui
         qml/CallsPane.qml
         qml/TrunkPanel.qml
         qml/AudioPane.qml
+        qml/SignalDecoderControl.qml
         qml/ClickReadout.qml
         qml/TopBar.qml
         qml/TuneBar.qml
@@ -864,6 +867,7 @@ if(REVENANT_UI_TESTS)
             tests/test_recording_status.cpp
             tests/test_ruler.cpp
             tests/test_scroll_tune.cpp
+            tests/test_signal_decoder.cpp
             tests/test_source_choice.cpp
             tests/test_source_pacing.cpp
             tests/test_span_markers.cpp

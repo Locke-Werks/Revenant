@@ -569,6 +569,7 @@ void EngineLink::forget_decoded()
     decoder_infos_fault_.clear();
     vocoders_asked_ = false;
     plugins_asked_ = false;
+    forget_signal_decoders();
     call_feeds_.clear();
     call_feeds_ended_.clear();
     posted_call_feed_count_ = 0;
