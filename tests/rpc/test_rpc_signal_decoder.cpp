@@ -397,7 +397,13 @@ TEST_CASE("a signal decoder plugin follows its receiver's tuning", "[gpu][rpc][p
     CHECK(says(status, "tune the radio"));
 
     REQUIRE(client.set_vrx_params(vrx, receiver()).has_value());
-    const auto back = at(kCenter + kReceiverCenter, 2);
+    // Once or twice here too: a chunk cut before the receiver came back may
+    // still arrive after it, and then both that one and the next are a move.
+    const auto back_once = at(kCenter + kReceiverCenter, 2);
+    const auto back_twice = at(kCenter + kReceiverCenter, 3);
+    const auto back = [&](const rpc::SignalDecoderStatus& s) {
+        return back_once(s) || back_twice(s);
+    };
     status = wait_for(client, vrx, back);
     INFO("back again: " << status.note << status.fault);
     CHECK(back(status));
@@ -406,11 +412,12 @@ TEST_CASE("a signal decoder plugin follows its receiver's tuning", "[gpu][rpc][p
     // comes out the same, and the plugin is told that the signal was broken.
     // Once or twice: the source and the receiver on it move one after the
     // other.
+    const int retunes = back_twice(status) ? 3 : 2;
     const auto centre = client.set_source_center(kCenter + 1'000'000);
     INFO(test::message_of(centre));
     REQUIRE(centre.has_value());
-    const auto source_moved = [once = at(kCenter + kReceiverCenter, 3),
-                               twice = at(kCenter + kReceiverCenter, 4)](
+    const auto source_moved = [once = at(kCenter + kReceiverCenter, retunes + 1),
+                               twice = at(kCenter + kReceiverCenter, retunes + 2)](
                                   const rpc::SignalDecoderStatus& s) {
         return once(s) || twice(s);
     };
