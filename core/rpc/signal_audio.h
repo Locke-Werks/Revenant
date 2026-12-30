@@ -12,8 +12,14 @@
 //
 // THE LEVEL. A plugin's audio is at whatever level the station sent it, and
 // the receiver's own at the level its modulation gave. What the listener has
-// been hearing sets the level, so the decoder's audio is brought to the same
-// mean power, within 12 dB, before it comes in, and follows slowly after that.
+// been hearing sets the level, and the decoder's audio is brought to the same
+// mean power, as far as 12 dB either way reaches. A program's first moments
+// say little about how loud it is, so it comes in no louder than it was sent,
+// and lower if what is held is already too loud. From there it is turned up
+// slowly, and down as fast as it is too loud: what is held is looked at before
+// it is heard. The gain never takes a peak past full scale. It is lowered
+// smoothly over a fade's length before the peak is due, out of what is held
+// anyway, so none of this adds delay.
 //
 // TWO CLOCKS. The station's audio clock and the radio's sample clock differ by
 // some parts in a million, so over an hour the held audio would run dry or
@@ -22,7 +28,8 @@
 //
 // THREADS. push, flush and release_hold are the decoder thread's; mix is
 // whichever thread the receiver's audio arrives on. The lock between them is
-// held only to copy samples.
+// held only to copy samples and to measure the few tenths of a second about to
+// be heard.
 
 #pragma once
 
@@ -56,6 +63,21 @@ inline constexpr double kSignalHeldSeconds = 4.0;
 inline constexpr double kSignalHoldSeconds = 4.0;
 
 inline constexpr double kSignalMaxGain = 4.0;
+
+// How fast the gain moves, in decibels a second. Up is too slow to be heard as
+// a move. Down is a little faster, for a program that is louder than its
+// beginning was, and much faster for as long as what is about to be heard is
+// kSignalTooLoud times the level it should have. Speech and most music swing
+// by less than that around their mean, so they do not pump the gain.
+inline constexpr double kSignalUpRate = 0.5;
+inline constexpr double kSignalDownRate = 3.0;
+inline constexpr double kSignalTooLoudRate = 20.0;
+inline constexpr double kSignalTooLoud = 1.6;  // 4 dB
+
+// How much of what is held is measured for that: about as long as the ear
+// takes to judge how loud something is.
+inline constexpr double kSignalAheadSeconds = 0.4;
+
 inline constexpr double kSignalSteer = 0.001;
 
 // Any rate to any rate, stereo, with a ratio that can be steered while it runs.
@@ -207,6 +229,7 @@ public:
         leave();
         wet_power_ = 0.0;
         wet_seconds_ = 0.0;
+        fresh_program_ = true;
         if (hold && !closed_) {
             // Only where the decoder was being heard: with the receiver's own
             // audio playing there is no reason to interrupt it.
@@ -266,10 +289,10 @@ public:
         } else if (end_ == 0 && have >= depth_ + count) {
             playing_ = true;
             silence_ = 0;
-            set_gain(true, count);
+            start_gain(count);
         }
         if (playing_) {
-            set_gain(false, count);
+            set_gain(count);
             steer(have, count);
         }
 
@@ -297,6 +320,8 @@ public:
             float left = 0.0F;
             float right = 0.0F;
             if (sounding) {
+                gain_ = move_ < 1.0 ? std::max(gain_ * move_, goal_)
+                                    : std::min(gain_ * move_, goal_);
                 const double gain = gain_ * law(wet_);
                 left = level(held_[2 * head_], gain);
                 right = level(held_[2 * head_ + 1], gain);
@@ -355,22 +380,85 @@ private:
         mean += (power - mean) * std::min(1.0, length / seconds);
     }
 
-    void set_gain(bool now, std::size_t count) {
-        // Below -60 dBFS either side is a pause and says nothing about level.
-        constexpr double kQuiet = 1e-6;
-        if (dry_power_ < kQuiet || wet_power_ < kQuiet) {
-            return;
+    // Below -60 dBFS either side is a pause and says nothing about level.
+    static constexpr double kQuiet = 1e-6;
+
+    // The gain that brings `power` to the level the listener has been hearing.
+    [[nodiscard]] double matching(double power) const {
+        return std::clamp(std::sqrt(dry_power_ / std::max(power, kQuiet)), 1.0 / kSignalMaxGain,
+                          kSignalMaxGain);
+    }
+
+    // The most gain that what is about to be heard may have without being
+    // plainly too loud.
+    [[nodiscard]] double loudest_gain() const {
+        const std::size_t ahead = std::min(depth_held(), frames(kSignalAheadSeconds));
+        double power = 0.0;
+        for (std::size_t i = 2 * head_; i < 2 * (head_ + ahead); ++i) {
+            power += static_cast<double>(held_[i]) * static_cast<double>(held_[i]);
         }
-        const double want =
-            std::clamp(std::sqrt(dry_power_ / wet_power_), 1.0 / kSignalMaxGain, kSignalMaxGain);
-        if (now) {
-            gain_ = want;
-            return;
+        power /= static_cast<double>(std::max<std::size_t>(1, 2 * ahead));
+        return std::min(kSignalTooLoud * matching(power), kSignalMaxGain);
+    }
+
+    // The most gain that keeps the next `count` frames within full scale. What
+    // was sent past full scale is not the gain's to mend, and one broken sample
+    // must not turn a program down.
+    [[nodiscard]] double peak_gain(std::size_t count) const {
+        const std::size_t ahead = std::min(depth_held(), count);
+        double peak = 1.0 / kSignalMaxGain;
+        for (std::size_t i = 2 * head_; i < 2 * (head_ + ahead); ++i) {
+            peak = std::max(peak, std::abs(static_cast<double>(held_[i])));
         }
-        // Half a decibel a second at the most, too slow to be heard as a move.
-        const double seconds = static_cast<double>(count) / static_cast<double>(out_rate_);
-        const double limit = std::pow(10.0, 0.5 * seconds / 20.0);
-        gain_ = std::clamp(want, gain_ / limit, gain_ * limit);
+        return 1.0 / std::min(peak, 1.0);
+    }
+
+    // The decoder's audio is still silent here, so the gain may jump. A program
+    // that only ran dry for a moment comes back with the gain it had.
+    void start_gain(std::size_t count) {
+        if (fresh_program_) {
+            gain_ = 1.0;
+            fresh_program_ = false;
+        }
+        if (dry_power_ >= kQuiet && wet_power_ >= kQuiet) {
+            gain_ = std::min({gain_, matching(wet_power_), loudest_gain()});
+        }
+        gain_ = std::min(gain_, peak_gain(count + fade_));
+        duck_ = 1.0;
+    }
+
+    // Where the gain goes over the next `count` frames, and by what factor a
+    // frame.
+    void set_gain(std::size_t count) {
+        // A chunk and a fade: a peak the last chunk did not see is at least a
+        // fade away, which is how long the gain takes to get out of its way.
+        const double cap = peak_gain(count + fade_);
+        double rate = 0.0;
+        goal_ = gain_;
+        if (dry_power_ >= kQuiet && wet_power_ >= kQuiet) {
+            const double want = matching(wet_power_);
+            const double most = loudest_gain();
+            if (gain_ > most) {
+                goal_ = most;
+                rate = -kSignalTooLoudRate;
+            } else if (gain_ > want) {
+                goal_ = want;
+                rate = -kSignalDownRate;
+            } else {
+                goal_ = std::max(gain_, std::min({want, most, cap}));
+                rate = kSignalUpRate;
+            }
+        }
+        move_ = std::pow(10.0, rate / 20.0 / static_cast<double>(out_rate_));
+        if (gain_ > cap) {
+            // Held at its steepest until it is there. Starting the fade over
+            // with every chunk would bring the gain down too late.
+            duck_ = std::min(duck_, std::pow(cap / gain_, 1.0 / static_cast<double>(fade_)));
+            move_ = std::min(move_, duck_);
+            goal_ = cap;
+        } else {
+            duck_ = 1.0;
+        }
     }
 
     void steer(std::size_t have, std::size_t count) {
@@ -443,7 +531,16 @@ private:
     double wet_ = 0.0;
     double dry_ = 1.0;
 
+    // The gain, where it is going, the factor a frame that takes it there, and
+    // the steepest of those for a peak on its way.
     double gain_ = 1.0;
+    double goal_ = 1.0;
+    double move_ = 1.0;
+    double duck_ = 1.0;
+
+    // Nothing of this program has been heard yet.
+    bool fresh_program_ = true;
+
     double wet_power_ = 0.0;
     double wet_seconds_ = 0.0;
     double dry_power_ = 0.0;
